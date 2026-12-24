@@ -1,0 +1,119 @@
+import PhoneLink
+import SwiftUI
+
+/// Changes the bar: the tabs in it can be moved, taken out, named and given a symbol, and a page
+/// of Home or any file of the drive can be put in.
+struct TabsEditor: View {
+    @Environment(Phone.self) private var phone
+    @Environment(\.dismiss) private var dismiss
+    /// A file is being chosen.
+    @State private var choosing = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(phone.bar.tabs) { tab in
+                        // Not a list being edited, whose rows open nothing when pressed.
+                        NavigationLink(value: tab) {
+                            HStack {
+                                Label(tab.title, systemImage: tab.icon)
+                                Spacer()
+                                if tab.canGo {
+                                    Button("Remove \(tab.title)", systemImage: "minus.circle.fill") {
+                                        withAnimation { phone.bar.remove(tab.id) }
+                                    }
+                                    .labelStyle(.iconOnly)
+                                    .buttonStyle(.borderless)
+                                    .tint(.red)
+                                }
+                            }
+                        }
+                    }
+                    .onMove { phone.bar.move(from: $0, to: $1) }
+                } footer: {
+                    Text("Tap a tab to change its name and icon. Hold it and drag to move it.")
+                }
+                Section {
+                    ForEach(phone.bar.off) { tab in
+                        adding(tab.title, tab.icon) { withAnimation { phone.bar.add(tab.id) } }
+                    }
+                    adding("Choose a File…", "doc.badge.plus") { choosing = true }
+                } header: {
+                    Text("Add")
+                } footer: {
+                    if phone.bar.isFull { Text("The bar holds five. Take one out to add another.") }
+                }
+                .disabled(phone.bar.isFull)
+            }
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .navigationTitle("Edit Tabs")
+            .toolbar { Button("Done") { dismiss() } }
+            .navigationDestination(for: BarTab.self) { TabLook(tab: $0) }
+        }
+        .sheet(isPresented: $choosing) {
+            NavigationStack {
+                DrivePicker(folder: nil) { item in
+                    if let path = phone.drivePath(of: item.id) { phone.bar.add(file: path) }
+                    choosing = false
+                }
+                .toolbar { Button("Cancel") { choosing = false } }
+            }
+        }
+    }
+
+    private func adding(_ title: String, _ symbol: String, add: @escaping () -> Void) -> some View {
+        Button(action: add) {
+            HStack {
+                Label(title, systemImage: symbol)
+                Spacer()
+                Image(systemName: "plus.circle.fill").foregroundStyle(phone.bar.isFull ? .gray : .green)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .tint(.primary)
+        .accessibilityLabel("Add \(title)")
+    }
+}
+
+/// The name and the symbol of one tab.
+private struct TabLook: View {
+    let tab: BarTab
+    @Environment(Phone.self) private var phone
+    @State private var name = ""
+
+    var body: some View {
+        Form {
+            TextField(tab.ownName, text: $name)
+                .accessibilityIdentifier("Name")
+                .onChange(of: name) { _, name in phone.bar.name(tab.id, name) }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 52), spacing: 8)], spacing: 8) {
+                ForEach(BarTab.symbols, id: \.self) { symbol in
+                    let chosen = symbol == now.icon
+                    Button {
+                        phone.bar.symbol(tab.id, symbol)
+                    } label: {
+                        Image(systemName: symbol).font(.title3).frame(width: 52, height: 48)
+                            .background(
+                                chosen ? AnyShapeStyle(.tint.opacity(0.2)) : AnyShapeStyle(.clear),
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(chosen ? .isSelected : [])
+                }
+            }
+            .padding(.vertical, 6)
+        }
+        .navigationTitle(now.title)
+        #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .onAppear { name = tab.name ?? "" }
+    }
+
+    /// The tab as it is now: `tab` is as it was when it was pressed.
+    private var now: BarTab { phone.bar.tabs.first { $0.id == tab.id } ?? tab }
+}

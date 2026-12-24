@@ -91,6 +91,12 @@ struct Keep {
         nonmutating set { keep(newValue, as: "followed") }
     }
 
+    /// The tabs of the bar.
+    var bar: Bar {
+        get { kept("bar") ?? Bar() }
+        nonmutating set { keep(newValue, as: "bar") }
+    }
+
     /// The inbox, in the order its rows came.
     var notes: [Note] {
         get { kept("notes") ?? [] }
@@ -147,6 +153,7 @@ struct Keep {
     func forget() {
         computer = nil
         followed = []
+        bar = Bar()
         notes = []
         chats = []
         told = [:]

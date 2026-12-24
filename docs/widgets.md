@@ -104,6 +104,17 @@ Northroom on a [paired phone](phone-link.md) opens on **Home**: the same widgets
 under another. The short ones come first. You pin, move and take them off on your computer, and the
 phone follows at once. It needs your computer on, with Northroom 1.16.0 or later open.
 
+Each page of Home after the first is a tab of its own at the foot of the phone. Put your trading
+widgets on the second page and the phone has a tab for trading. To change the tabs, press **Edit
+Tabs** at the end of the phone's Home:
+
+- Press a tab to give it another name or icon. Hold it and drag to move it.
+- Press the red minus to take a tab out. The widgets of a page without a tab stand on Home.
+- Press **Choose a File…** to give any file a tab, such as a page your agent keeps up to date.
+
+There can be five tabs, and Home and Inbox always stay. When Files has no tab, open it at the end of
+Home. The tabs are kept on the phone, so your computer looks the same as before.
+
 - A widget is as wide as the phone and about as tall as on your computer. When its page holds more, it
   grows to show it, up to 900 points; after that it scrolls inside.
 - The page gets `data-nr-widget` there too, but no `--nr-` colours, so give each one a fallback:

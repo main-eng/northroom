@@ -8,6 +8,8 @@ import SwiftUI
 /// by its kind.
 struct FileScreen: View {
     let item: Item
+    /// It is a tab of its own, not opened over another.
+    var inTab = false
     @Environment(Phone.self) private var phone
 
     @State private var sharing = false
@@ -49,7 +51,7 @@ struct FileScreen: View {
         .navigationTitle(item.name)
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar(.hidden, for: .tabBar)
+            .toolbar(inTab ? .automatic : .hidden, for: .tabBar)
         #endif
         .safeAreaInset(edge: .bottom, spacing: 0) { TypeOverBar(file: item.id) }
         .navigationDestination(item: $linked) { LinkedScreen(file: $0) }

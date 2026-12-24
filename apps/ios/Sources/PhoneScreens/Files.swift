@@ -3,12 +3,20 @@ import SwiftUI
 
 /// The computer's drive, a folder at a time, from the top.
 struct FilesScreen: View {
+    /// It is open over another screen, and closes.
+    var closes = false
+    @Environment(\.dismiss) private var dismiss
     @State private var path = NavigationPath()
     @State private var asking: Item?
 
     var body: some View {
         NavigationStack(path: $path) {
             FolderScreen(folder: nil, name: nil, asking: $asking)
+                .toolbar {
+                    if closes {
+                        ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+                    }
+                }
                 .navigationDestination(for: String.self) { SessionScreen(session: $0) }
                 .navigationDestination(for: UUID.self) { ChatScreen(chat: $0) }
                 .navigationDestination(for: Item.self) { item in

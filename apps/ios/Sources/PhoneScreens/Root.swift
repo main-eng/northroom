@@ -1,12 +1,11 @@
 import PhoneLink
 import SwiftUI
 
-/// The whole app: the scan screen until a computer is paired, then its Home, the inbox and its
-/// files.
+/// The whole app: the scan screen until a computer is paired, then the tabs of the person's bar
+/// (`Bar`): its Home, the inbox, its files and what else they put there.
 public struct Root: View {
-    private enum Tab { case home, inbox, files }
-
-    @State private var tab = Tab.home
+    /// The tab in sight, by its id.
+    @State private var tab = BarTab.home.id
     @State private var phone = Phone()
     @State private var lock = Lock()
     @Environment(\.scenePhase) private var phase
@@ -21,17 +20,22 @@ public struct Root: View {
                 LockedScreen(lock: lock)
             } else {
                 TabView(selection: $tab) {
-                    HomeScreen().tabItem { Label("Home", systemImage: "house") }.tag(Tab.home)
-                    InboxScreen().tabItem { Label("Inbox", systemImage: "tray") }
-                        .badge(phone.waiting).tag(Tab.inbox)
-                    FilesScreen().tabItem { Label("Files", systemImage: "folder") }.tag(Tab.files)
+                    ForEach(phone.bar.tabs) { tab in
+                        screen(of: tab)
+                            .tabItem { Label(tab.title, systemImage: tab.icon) }
+                            .badge(tab.what == .inbox ? phone.waiting : 0)
+                            .tag(tab.id)
+                    }
+                }
+                .onChange(of: phone.bar.tabs.map(\.id)) { _, ids in
+                    if !ids.contains(tab) { tab = BarTab.home.id }
                 }
             }
         }
         .modifier(Skinned(looks: phone.looks))
         .environment(phone)
         .onChange(of: Notices.shared.tapped, initial: true) { _, session in
-            if session != nil { tab = .inbox }
+            if session != nil { tab = BarTab.inbox.id }
         }
         // The system camera opens a scanned pairing link here too.
         .onOpenURL { url in Task { await phone.pair(link: url.absoluteString) } }
@@ -51,6 +55,16 @@ public struct Root: View {
         }
         .onChange(of: lock.open) { _, open in
             if open { Task { await phone.wake() } }
+        }
+    }
+
+    @ViewBuilder private func screen(of tab: BarTab) -> some View {
+        switch tab.what {
+        case .home, .page: HomeScreen(tab: tab)
+        case .inbox: InboxScreen()
+        case .files: FilesScreen()
+        case .file(let path):
+            NavigationStack { LinkedScreen(file: LinkedFile(path: path), inTab: true) }
         }
     }
 }

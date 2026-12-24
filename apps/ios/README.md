@@ -8,7 +8,7 @@ Sources/PhoneLink/         reading a pairing link, the messages, the connection 
 Sources/PhoneScreens/      the screens: scan, Home, inbox, chat, sessions, one session, files
 Sources/phone-link-check/  a device with no screen, for checking a running Northroom
 Tests/PhoneLinkTests/      the link and the messages, read and written
-Tests/PhoneScreensTests/   Markdown blocks, chat commands and follow-up history
+Tests/PhoneScreensTests/   Markdown blocks, chat commands, follow-up history and the tabs
 App/                       the app itself: its entry and the `northroom://` link it opens
 UITests/                   the whole app against a running Northroom
 scripts/                   the phone's drawing beside the computer's (compare-drawings.sh)
@@ -31,6 +31,10 @@ xcrun simctl openurl booted '<northroom://pair?… link>'
 The app opens on the computer's Home: the pages pinned there, live, one under another
 ([docs/widgets.md](../../docs/widgets.md), _On your phone_). A link in one opens its file here, or a
 website in that site's app. Pin and arrange them on the computer.
+
+Each page of Home after the first has a tab (`Tabs.swift`). Edit Tabs, at the end of Home, names,
+moves, removes and adds tabs (`TabsEditor.swift`). The phone keeps them until the computer is
+forgotten.
 
 ## Start a conversation
 
@@ -135,6 +139,9 @@ with charts, such as `core/tests/fixtures/charts/xlsxwriter.xlsx`), and last tur
 `TEST_RUNNER_NR_PROGRAM=http://127.0.0.1:<port>/`, where
 `bun scripts/program-notice.ts <that Northroom's data folder> --serve <port>` runs: it sends
 notices of each level through Apple's test service and rings an alarm with the app closed.
+`TabsTests` needs a Home of two pages. `TEST_RUNNER_NR_TAB` is the title of the second page's tab, and
+`TEST_RUNNER_NR_TAB_FILE=<folder>|<file>` is a page to give a tab. It renames, moves, removes and
+adds tabs and opens the app again.
 
 ```bash
 TEST_RUNNER_NR_PAIR_LINK='<northroom://pair?… link>' xcodebuild test \

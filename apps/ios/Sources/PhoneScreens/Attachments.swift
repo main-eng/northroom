@@ -193,7 +193,8 @@ struct MessageComposer: View {
     }
 }
 
-private struct DrivePicker: View {
+/// Chooses a file of the drive.
+struct DrivePicker: View {
     let folder: Item?
     let picked: (Item) -> Void
     @Environment(Phone.self) private var phone

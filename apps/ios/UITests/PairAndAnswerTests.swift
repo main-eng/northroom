@@ -890,6 +890,131 @@ final class HomeTests: XCTestCase {
     }
 }
 
+/// The phone's bar, against a running Northroom whose Home has two pages: the second has a tab,
+/// and the person names it, takes Files out, puts a file in and moves it, which stays so when the
+/// app opens again.
+///
+/// Needs a computer showing Connect Device…. Pass its pairing link as `TEST_RUNNER_NR_PAIR_LINK`;
+/// without it the test is skipped. `NR_TAB` is the name the second page's tab has by itself, and
+/// `NR_TAB_FILE` a folder at the top of the drive and an HTML file in it.
+final class TabsTests: XCTestCase {
+    @MainActor
+    func testTheBarFollowsHomeAndIsChanged() throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let link = given["NR_PAIR_LINK"], let url = URL(string: link), let page = given["NR_TAB"],
+            let file = given["NR_TAB_FILE"]?.split(separator: "|").map(String.init), file.count == 2
+        else { throw XCTSkip("no pairing link, tab or file given") }
+        let own = (file[1] as NSString).deletingPathExtension
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES"]
+        app.launch()
+        XCUIDevice.shared.system.open(url)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for name in ["Open", "Allow"] {
+            let button = springboard.buttons[name]
+            if button.waitForExistence(timeout: 6) { button.tap() }
+        }
+
+        let bar = app.tabBars.firstMatch
+        XCTAssertTrue(bar.buttons[page].waitForExistence(timeout: 40), "the second page has a tab")
+        let widgets = app.webViews
+        XCTAssertTrue(widgets.firstMatch.waitForExistence(timeout: 15), "Home's widgets run")
+        sleep(3)
+        keep("1 home")
+        bar.buttons[page].tap()
+        XCTAssertTrue(widgets.staticTexts.firstMatch.waitForExistence(timeout: 15), "so do the page's")
+        sleep(3)
+        keep("2 the page")
+        bar.buttons["Home"].tap()
+        XCTAssertTrue(widgets.buttons.firstMatch.waitForExistence(timeout: 15), "Home's run again")
+        sleep(2)
+        keep("3 home again")
+
+        openEditor(in: app)
+        keep("4 edit tabs")
+        row(page, in: app).staticTexts[page].tap()
+        let name = app.textFields["Name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5), "a tab opens to be changed")
+        name.tap()
+        name.typeText("Markets")
+        app.buttons["bolt"].tap()
+        keep("5 its name and symbol")
+        app.navigationBars.buttons["Edit Tabs"].tap()
+        XCTAssertTrue(row("Markets", in: app).waitForExistence(timeout: 5), "it has its name")
+
+        app.buttons["Remove Files"].tap()
+        XCTAssertTrue(app.buttons["Add Files"].waitForExistence(timeout: 5), "Files can be put back")
+        app.buttons["Add Choose a File…"].tap()
+        for name in file {
+            let row = app.staticTexts[name].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 10), "\(name) is listed")
+            row.tap()
+        }
+        let added = row(own, in: app)
+        XCTAssertTrue(added.waitForExistence(timeout: 5), "the file is in the bar")
+        let onto = row("Markets", in: app).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
+        added.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 1, thenDragTo: onto, withVelocity: .slow, thenHoldForDuration: 0.5)
+        sleep(1)
+        keep("6 changed")
+        app.buttons["Done"].tap()
+
+        let now = ["Home", own, "Markets", "Inbox"]
+        XCTAssertEqual(bar.buttons.allElementsBoundByIndex.map(\.label), now)
+        bar.buttons[own].tap()
+        XCTAssertTrue(app.navigationBars[file[1]].waitForExistence(timeout: 10), "the file is its tab")
+        XCTAssertTrue(widgets.staticTexts.firstMatch.waitForExistence(timeout: 15), "and runs")
+        XCTAssertTrue(bar.isHittable, "over the bar, which stays")
+        sleep(2)
+        keep("7 the file's tab")
+
+        bar.buttons["Home"].tap()
+        showFoot(in: app)
+        app.buttons["Files"].tap()
+        XCTAssertTrue(app.staticTexts[file[0]].waitForExistence(timeout: 10), "Files opens over Home")
+        keep("8 files")
+        app.buttons["Close"].tap()
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(bar.buttons["Markets"].waitForExistence(timeout: 20))
+        XCTAssertEqual(bar.buttons.allElementsBoundByIndex.map(\.label), now, "it stays so")
+        sleep(6)
+        keep("9 opened again")
+    }
+
+    /// The row of the tab `name`.
+    @MainActor
+    private func row(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        app.cells.containing(.staticText, identifier: name).firstMatch
+    }
+
+    /// Scrolls Home to its end, where the bar is changed.
+    @MainActor
+    private func showFoot(in app: XCUIApplication) {
+        let edit = app.buttons["Edit Tabs"]
+        for _ in 0..<12 where !(edit.exists && edit.isHittable) { app.swipeUp() }
+        XCTAssertTrue(edit.isHittable, "Home ends with the button that changes the bar")
+    }
+
+    @MainActor
+    private func openEditor(in app: XCUIApplication) {
+        showFoot(in: app)
+        keep("3b the foot of Home")
+        app.buttons["Edit Tabs"].tap()
+        XCTAssertTrue(app.navigationBars["Edit Tabs"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func keep(_ name: String) {
+        let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        picture.name = name
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
+}
+
 /// The phone's own views of files against a running Northroom whose drive is a copy of the
 /// sample files: a page typed in as it is laid out and its changes taken back three steps, a
 /// file with a view of its own shown as its source, a table's cell changed three times and

@@ -116,6 +116,10 @@ public final class Phone {
     public private(set) var lived: [String: Lived] = [:]
     /// The pages pinned to the computer's Home, once it has said (`Home`).
     public internal(set) var home: [PinnedPage]?
+    /// The tabs of this phone's bar.
+    var bar: Bar {
+        didSet { keep.bar = bar }
+    }
     /// How tall what each of them holds is, by its path, once it was drawn here.
     var holds: [String: CGFloat] = [:]
     /// Those of them that run here, the one that came into sight longest ago first.
@@ -239,6 +243,7 @@ public final class Phone {
     public init() {
         computer = keep.computer
         followed = keep.followed
+        bar = keep.bar
         notes = keep.notes
         agent = keep.agent
         // A turn that was waiting when the app last closed has no one waiting for it now.
@@ -302,6 +307,7 @@ public final class Phone {
         lastActivity = [:]
         sessions = []
         home = nil
+        bar = Bar()
         widgetsRun = []
         holds = [:]
         lived = [:]

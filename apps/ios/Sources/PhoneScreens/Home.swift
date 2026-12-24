@@ -1,34 +1,46 @@
 import PhoneLink
 import SwiftUI
 
-/// The computer's Home on the phone: the pages pinned there, running live, one under another.
-/// The short ones come first, so the first screen holds as many as it can. They are pinned,
-/// moved and taken off on the computer.
+/// The computer's Home on the phone, or one page of it that has a tab of its own: the widgets
+/// pinned there, running live, one under another. The short ones come first, so the first screen
+/// holds as many as it can. They are pinned, moved and taken off on the computer.
 struct HomeScreen: View {
+    let tab: BarTab
     @Environment(Phone.self) private var phone
     @Environment(\.openURL) private var openURL
     /// The file a widget opened.
     @State private var linked: LinkedFile?
     /// The widgets in sight, or near enough to be drawn.
     @State private var drawn: Set<String> = []
+    /// The bar is being changed.
+    @State private var editing = false
+    /// The files are open over Home, which they are when they have no tab.
+    @State private var files = false
+    /// The space around the widgets and between them.
+    private static let space: CGFloat = 12
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                LazyVStack(spacing: 12) {
-                    ForEach(widgets) { widget in
-                        WidgetCard(widget: widget) { open($0, from: widget) }
+            GeometryReader { room in
+                ScrollView {
+                    LazyVStack(spacing: HomeScreen.space) {
+                        ForEach(widgets) { widget in
+                            WidgetCard(widget: widget, least: least(in: room.size.height)) {
+                                open($0, from: widget)
+                            }
                             .onAppear {
                                 drawn.insert(widget.id)
                                 phone.showWidget(widget.path)
                             }
                             .onDisappear { drawn.remove(widget.id) }
+                        }
+                        // What was last shown must not pass for what is there now.
+                        .opacity(phone.state == .connected ? 1 : 0.35)
+                        .allowsHitTesting(phone.state == .connected)
+                        if isHome { foot }
                     }
+                    .padding(HomeScreen.space)
                 }
-                .padding(12)
-                // What was last shown must not pass for what is there now.
-                .opacity(phone.state == .connected ? 1 : 0.35)
-                .allowsHitTesting(phone.state == .connected)
             }
             .background(Color.homeGround)
             .overlay { note }
@@ -37,7 +49,7 @@ struct HomeScreen: View {
                 Color.clear.frame(height: 0).background(.bar, ignoresSafeAreaEdges: .top)
             }
             // The tab says where this is, so there is no bar; back buttons still read the title.
-            .navigationTitle("Home")
+            .navigationTitle(tab.title)
             #if os(iOS)
                 .toolbar(.hidden, for: .navigationBar)
             #endif
@@ -47,9 +59,39 @@ struct HomeScreen: View {
         .onChange(of: linked) { _, linked in
             if linked == nil { drawn.forEach(phone.showWidget) }
         }
+        .sheet(isPresented: $editing) { TabsEditor() }
+        #if os(iOS)
+            .fullScreenCover(isPresented: $files) { FilesScreen(closes: true) }
+        #else
+            .sheet(isPresented: $files) { FilesScreen(closes: true) }
+        #endif
     }
 
-    private var widgets: [PinnedPage] { HomeScreen.inOrder(phone.home ?? []) }
+    private var isHome: Bool { tab.what == .home }
+
+    private var widgets: [PinnedPage] {
+        HomeScreen.inOrder(phone.bar.widgets(of: tab, among: phone.home ?? []))
+    }
+
+    /// The least height of a widget in a screen `height` tall: one alone in its tab has all of it.
+    private func least(in height: CGFloat) -> CGFloat {
+        !isHome && widgets.count == 1 ? height - 2 * HomeScreen.space : 0
+    }
+
+    /// Under the last widget, as the button that changes an iPhone's own widgets is.
+    private var foot: some View {
+        HStack(spacing: 10) {
+            if !phone.bar.tabs.contains(where: { $0.what == .files }) {
+                Button("Files", systemImage: "folder") { files = true }
+            }
+            Button("Edit Tabs", systemImage: "slider.horizontal.3") { editing = true }
+        }
+        .foregroundStyle(.primary)
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .tint(.secondary)
+        .padding(.vertical, 8)
+    }
 
     /// `widgets` as the phone stacks them: the shortest first, and those as tall as each other
     /// as they are read on the computer.
@@ -108,6 +150,8 @@ struct HomeScreen: View {
 /// what it holds.
 private struct WidgetCard: View {
     let widget: PinnedPage
+    /// It is no shorter than this.
+    let least: CGFloat
     let open: (String) -> Void
     @Environment(Phone.self) private var phone
 
@@ -122,7 +166,7 @@ private struct WidgetCard: View {
             case .opening, nil: EmptyView()
             }
         }
-        .frame(height: widget.height(holding: phone.holds[widget.path]))
+        .frame(height: max(least, widget.height(holding: phone.holds[widget.path])))
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }
@@ -159,31 +203,40 @@ struct LinkedFile: Hashable, Identifiable {
 /// The file a page opened. It shows at once, and the file as soon as the computer has found it.
 struct LinkedScreen: View {
     let file: LinkedFile
+    /// It is a tab of its own, not opened over another.
+    var inTab = false
     @Environment(Phone.self) private var phone
     @State private var item: Item?
     @State private var gone = false
 
     var body: some View {
-        if let item {
-            FileScreen(item: item)
-        } else {
-            Group {
-                if gone {
-                    ContentUnavailableView("This file is gone", systemImage: "doc.questionmark")
-                } else {
-                    ProgressView()
+        Group {
+            if let item {
+                FileScreen(item: item, inTab: inTab).id(item.id)
+            } else {
+                Group {
+                    if gone {
+                        ContentUnavailableView("This file is gone", systemImage: "doc.questionmark")
+                    } else if inTab, phone.state != .connected {
+                        Reaching()
+                    } else {
+                        ProgressView()
+                    }
                 }
+                .navigationTitle(file.name)
+                #if os(iOS)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar(inTab ? .automatic : .hidden, for: .tabBar)
+                #endif
             }
-            .navigationTitle(file.name)
-            #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar(.hidden, for: .tabBar)
-            #endif
-            .task(id: phone.state) {
-                guard phone.state == .connected else { return }
-                item = await phone.file(at: file.path)
-                gone = item == nil
-            }
+        }
+        .task(id: phone.state) {
+            // The computer's ids last only while its Northroom runs, and a tab stays longer.
+            guard phone.state == .connected, inTab || item == nil else { return }
+            let found = await phone.file(at: file.path)
+            guard phone.state == .connected, !Task.isCancelled else { return }
+            item = found
+            gone = found == nil
         }
     }
 }
@@ -215,6 +268,9 @@ extension Phone {
         holds = holds.filter { pinned.contains($0.key) }
         widgetsRun.removeAll { !pinned.contains($0) }
         home = widgets
+        var now = bar
+        now.take(widgets)
+        if now != bar { bar = now }
     }
 
     /// The widget `path` came into sight: it runs, if it does not yet.
