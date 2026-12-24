@@ -328,15 +328,7 @@ fn run_bar(command: BarCommand) -> Effect {
             ask(Ask::AddMachine, menus::connect_machine_prompt(language()))
         }
         BarCommand::ForgetPhone(key) => ask_to_forget_phone(key),
-        BarCommand::ToggleStay => {
-            match crate::remote::stay::switch(!crate::remote::stay::is_on()) {
-                Ok(()) => Effect::Changed,
-                Err(why) => {
-                    let title = crate::strings::text(language(), crate::strings::key::STAY_FAILED);
-                    Effect::Toast(title, why)
-                }
-            }
-        }
+        BarCommand::ToggleStay => toggle_stay(),
         BarCommand::ToggleSidebar => {
             with_columns(Columns::toggle_sidebar);
             Effect::Changed
@@ -534,9 +526,11 @@ pub(crate) fn own_choices() -> Vec<Choice> {
 pub fn menu_start_session() -> menus::Menu {
     let choices = start_choices();
     let default = start::default_of(&choices, crate::ffi::agent_started_last().as_deref());
-    // The list is that computer's to change: its settings file holds it.
-    let changes = crate::places::shown().is_none();
-    let menu = menus::start_menu(&choices, default, changes, language());
+    let list = match crate::places::shown() {
+        None => menus::StartList::ThisComputers,
+        Some(_) => menus::StartList::AnotherComputers,
+    };
+    let menu = menus::start_menu(&choices, default, list, language());
     *START_MENU.relock() = choices;
     menu
 }
@@ -642,7 +636,7 @@ pub fn menu_listed_sessions(ids: &[String]) -> menus::Menu {
 /// (`menus::end_sessions_entry`) ends them. `None` for any other entry.
 fn run_listed(id: &str) -> Option<Effect> {
     if let Some(file) = menus::session_tab_entry(id) {
-        with_columns(|columns| columns.show_in_tab(file));
+        crate::places::go_to_in_tab(file);
         return Some(changed(None));
     }
     menus::end_sessions_entry(id).map(|files| end_sessions_or_ask(&files))
@@ -1562,15 +1556,36 @@ fn add_machine(typed: &str) -> Effect {
     )
 }
 
+/// Has this computer stay reachable while the app is closed, or no longer.
+fn toggle_stay() -> Effect {
+    if crate::remote::stay::is_on() {
+        crate::remote::stay::switch_off();
+        return Effect::Changed;
+    }
+    match crate::remote::stay::switch_on() {
+        Ok(()) => Effect::Changed,
+        Err(why) => {
+            let title = crate::strings::text(language(), crate::strings::key::STAY_FAILED);
+            Effect::Toast(title, why)
+        }
+    }
+}
+
 /// Asks before forgetting the paired phone with `key` (`menus::forget_phone_prompt`). Nothing
 /// when no such phone is paired now.
 fn ask_to_forget_phone(key: crate::remote::devices::Key) -> Effect {
     let phones = crate::remote::app::devices();
     match phones.iter().find(|paired| paired.key == key) {
-        Some(paired) => ask(
-            Ask::ForgetPhone(key),
-            menus::forget_phone_prompt(&paired.name, paired.shown, language()),
-        ),
+        Some(paired) => {
+            let what = match paired.shown {
+                true => menus::Forgotten::ComputerShownHere,
+                false => menus::Forgotten::Device,
+            };
+            ask(
+                Ask::ForgetPhone(key),
+                menus::forget_phone_prompt(&paired.name, what, language()),
+            )
+        }
         None => Effect::Nothing,
     }
 }

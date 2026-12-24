@@ -580,12 +580,18 @@ pub fn conversation_say(number: u64, text: &str) -> bool {
     // Words said anew are said from where the conversation was before them: the bridge is
     // ordered that first, and holds the words until the agent has gone back.
     let anew = match order {
-        Order::Say { .. } => screen::shown(number, screen::OnScreen::take_edit).flatten(),
+        Order::Say { .. } => screen::shown(number, |shown| shown.edit_order()).flatten(),
         _ => None,
     };
     let ordered =
         |order: &Order| with_shown(number, |terminal| terminal.order(order)) == Some(true);
-    if !anew.iter().all(ordered) || !ordered(&order) {
+    if let Some(anew) = anew {
+        if !ordered(&anew) {
+            return false;
+        }
+        screen::shown(number, screen::OnScreen::end_edit);
+    }
+    if !ordered(&order) {
         return false;
     }
     screen::shown(number, |shown| shown.said(&order));

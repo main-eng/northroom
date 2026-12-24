@@ -69,15 +69,6 @@ pub fn same(skins: &Path, made: &Made) -> Option<Skin> {
     own.find(|skin| known(skin) && content(skin).as_ref() == Some(&made.content))
 }
 
-/// Its files, each with its length, but for the system's hidden ones.
-fn files(folder: &Path) -> Result<Vec<(PathBuf, u64)>> {
-    let mut files = Vec::new();
-    gather(folder, Path::new(""), 0, &mut files)?;
-    files.retain(|(inner, _)| !is_hidden(inner));
-    files.sort();
-    Ok(files)
-}
-
 /// When the last file of the theme in `folder` was written.
 fn written(folder: &Path) -> u64 {
     let files = files(folder).unwrap_or_default().into_iter();
@@ -97,19 +88,25 @@ pub fn newer(skins: &Path, made: &Made) -> Option<Skin> {
     (written(skin.folder.as_ref()?) > made.changed).then_some(skin)
 }
 
-/// What the theme with `key` in `skins` holds at `at`.
+/// What the theme with `key` in `skins` holds at `at`. Its files go under the names they are held
+/// as (`held_as`): the computer that asks may have another use for their own.
 pub fn part(skins: &Path, key: &str, at: At) -> Option<Part> {
-    use std::io::{Read as _, Seek as _, SeekFrom};
     let mut own = super::super::own(skins).into_iter();
     let folder = own.find(|skin| skin.key() == key)?.folder?;
     let files = files(&folder).ok()?;
-    let (inner, length) = files.get(at.file)?;
-    let mut file = File::open(folder.join(inner)).ok()?;
-    file.seek(SeekFrom::Start(at.from)).ok()?;
-    let mut bytes = Vec::new();
-    file.take(PART_BYTES).read_to_end(&mut bytes).ok()?;
+    let inner: Vec<PathBuf> = files.iter().map(|(inner, _)| inner.clone()).collect();
+    let held = held_as(&inner);
+    let (own, length) = files.get(at.file)?;
+    let (bytes, length) = if own == Path::new(FILE) {
+        let whole = described(&folder, &inner, &held).ok()?;
+        let rest = whole.get(usize::try_from(at.from).ok()?..)?;
+        let some = rest.len().min(PART_BYTES as usize);
+        (rest[..some].to_vec(), whole.len() as u64)
+    } else {
+        (read_from(&folder.join(own), at.from).ok()?, *length)
+    };
     let upto = at.from + bytes.len() as u64;
-    let next = if upto < *length && !bytes.is_empty() {
+    let next = if upto < length && !bytes.is_empty() {
         Some(At { from: upto, ..at })
     } else {
         let file = at.file + 1;
@@ -117,10 +114,33 @@ pub fn part(skins: &Path, key: &str, at: At) -> Option<Part> {
     };
     Some(Part {
         at,
-        file: inner.to_str()?.replace('\\', "/"),
+        file: slashed(held.get(at.file)?),
         bytes,
         next,
     })
+}
+
+/// The `skin.json` of the theme in `folder`: as it is written, unless a file of its goes under
+/// another name than its own.
+fn described(folder: &Path, inner: &[PathBuf], held: &[PathBuf]) -> Result<Vec<u8>> {
+    let written =
+        file_at_most(&folder.join(FILE), super::super::MOST_DESCRIBED).ok_or_else(too_large)?;
+    if inner == held {
+        return Ok(written);
+    }
+    let mut described = serde_json::from_slice(&written)?;
+    point_at(&mut described, inner, held);
+    serde_json::to_vec_pretty(&described).map_err(Error::other)
+}
+
+/// What `file` holds from byte `from` on, up to `PART_BYTES` of it.
+fn read_from(file: &Path, from: u64) -> Result<Vec<u8>> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut file = File::open(file)?;
+    file.seek(SeekFrom::Start(from))?;
+    let mut bytes = Vec::new();
+    file.take(PART_BYTES).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// A theme on its way here. Dropped before it is whole, nothing is left of it.

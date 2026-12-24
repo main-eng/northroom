@@ -373,8 +373,8 @@ fn notes(file: &Path) -> Vec<PathBuf> {
     notes
 }
 
-/// Notes `news` beside `file`, for `read` and for whoever next has the lock to put in it.
-fn note(file: &Path, news: &News) -> io::Result<()> {
+/// The note beside `file` for something said now: after every note there is.
+fn note_now(file: &Path) -> PathBuf {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let (now, count) = (
@@ -382,7 +382,7 @@ fn note(file: &Path, news: &News) -> io::Result<()> {
         COUNT.fetch_add(1, Ordering::Relaxed),
     );
     let name = format!("{now:020}-{count:010}-{}.{NOTE}", std::process::id());
-    write_whole(&file.with_extension(name), &news.written())
+    file.with_extension(name)
 }
 
 /// Keeps `news` for `agent`.
@@ -399,16 +399,21 @@ fn tell(keeps_in: &Path, agent: &str, news: &News) -> io::Result<()> {
         true => PATIENCE,
         false => Duration::ZERO,
     };
-    match keep_with(&file, patience, news) {
-        Err(error) if error.kind() == io::ErrorKind::TimedOut => note(&file, news),
+    let note = note_now(&file);
+    match keep_with(&file, patience, &note, news) {
+        // For `read`, and for whoever next has the lock to put in the file.
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+            write_whole(&note, &news.written())
+        }
         kept => kept,
     }
 }
 
 /// Puts `news` in `file`. It is put in place whole: a conversation begun meanwhile
-/// reads all of it. What was noted beside it goes in first. `TimedOut` when others hold the lock
-/// for longer than `patience`.
-fn keep_with(file: &Path, patience: Duration, news: &News) -> io::Result<()> {
+/// reads all of it. What was noted beside it goes in with it, each in its turn: `news` is as old
+/// as `note`, and more may have been noted while this program was stopped. `TimedOut` when others
+/// hold the lock for longer than `patience`.
+fn keep_with(file: &Path, patience: Duration, note: &Path, news: &News) -> io::Result<()> {
     file.parent().map_or(Ok(()), fs::create_dir_all)?;
     // Another conversation's bridge may be keeping its own meanwhile: one at a time, until the
     // lock is dropped at the end.
@@ -431,10 +436,14 @@ fn keep_with(file: &Path, patience: Duration, news: &News) -> io::Result<()> {
     };
     let notes = notes(file);
     let mut next = before.clone();
-    for noted in notes.iter().filter_map(|note| News::noted(note)) {
-        noted.change(&mut next);
-    }
+    let (earlier, later) = notes.split_at(notes.partition_point(|other| other.as_path() < note));
+    let put_in = |notes: &[PathBuf], next: &mut Next| {
+        let noted = notes.iter().filter_map(|note| News::noted(note));
+        noted.for_each(|noted| noted.change(next));
+    };
+    put_in(earlier, &mut next);
     news.change(&mut next);
+    put_in(later, &mut next);
     if next != before {
         let kept = next.kept();
         write_whole(file, &kept)?;
@@ -718,6 +727,30 @@ mod tests {
         is_kept(&Next::of(&written), &commands);
     }
 
+    /// The first program was stopped before it had put in what it was to keep.
+    #[test]
+    fn what_was_picked_last_stays_when_an_earlier_pick_is_kept_after_it() {
+        let kept = tempfile::tempdir().expect("folder");
+        let folder = kept.path();
+        let change = opened(&said("opus", "medium", "auto"), &[]).expect("opened");
+        keep(folder, "claude", &change).expect("kept");
+        let file = file(folder, "claude").expect("a file");
+        let pick_of = |model: &str| News::Pick("model".to_owned(), model.to_owned());
+        let earlier = note_now(&file);
+        let held = hold(folder);
+        pick(folder, "claude", "model", "fable").expect("noted");
+        drop(held);
+        keep_with(&file, PATIENCE, &earlier, &pick_of("opus")).expect("kept");
+        assert_eq!(picks(&read(folder, "claude")), [("model", "fable")]);
+        assert_eq!(notes(&file), [] as [PathBuf; 0]);
+        // One picked after what was noted takes its place.
+        let held = hold(folder);
+        pick(folder, "claude", "model", "fable").expect("noted");
+        drop(held);
+        pick(folder, "claude", "model", "opus").expect("kept");
+        assert_eq!(picks(&read(folder, "claude")), [("model", "opus")]);
+    }
+
     /// Notes put in the file as it is read are not taken for newer than what it has.
     #[test]
     fn what_is_read_while_notes_are_put_in_is_never_older_than_what_was_read_before() {
@@ -733,7 +766,7 @@ mod tests {
                     let news = News::Commands(json!([{ "name": number }]));
                     match number % 3 {
                         0 => tell(folder, "claude", &news).expect("kept"),
-                        _ => note(&file, &news).expect("noted"),
+                        _ => write_whole(&note_now(&file), &news.written()).expect("noted"),
                     }
                 }
             });

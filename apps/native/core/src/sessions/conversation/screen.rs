@@ -456,7 +456,7 @@ impl OnScreen {
     /// A press at (`x`, `y`) of the view last shown, `x` from the column's left edge, on the
     /// button that edits what the person said: those words, for the message box to hold. They
     /// are being said anew from then on: the line over the box says so, and nothing of the
-    /// conversation changes until they are sent (`take_edit`) or it is ended (`end_edit`).
+    /// conversation changes until they are sent (`edit_order`) or it is ended (`end_edit`).
     pub fn edit(&mut self, (x, y): (f64, f64), working: bool) -> Option<String> {
         let button = self.edit_button(y, working)?;
         if !inside(&button.square, x, y) {
@@ -484,10 +484,11 @@ impl OnScreen {
         self.editing.take().is_some()
     }
 
-    /// The words being said anew are sent: what the bridge is ordered first, so the
-    /// conversation is as it was before them. None while nothing is said anew.
-    pub fn take_edit(&mut self) -> Option<Order> {
-        self.editing.take()
+    /// What the bridge is ordered before the words being said anew are sent, so the conversation
+    /// is as it was before them. None while nothing is said anew. They are being said anew until
+    /// it took that order (`end_edit`): one that can't be reached now is ordered again.
+    pub fn edit_order(&self) -> Option<Order> {
+        self.editing.clone()
     }
 
     /// The button that reads aloud the answer of the turn at `y` of the view last shown
@@ -2163,18 +2164,38 @@ mod tests {
         // Ended, nothing is said anew.
         assert!(shown.end_edit());
         assert!(!shown.edits() && !shown.gap_shows());
-        assert_eq!(shown.take_edit(), None);
+        assert_eq!(shown.edit_order(), None);
 
         // Sent, the agent first goes back to the place it named before those words.
         shown.edit(on(&buttons[2]), false);
-        assert_eq!(shown.take_edit(), Some(Order::Back("before:m5".to_owned())));
-        assert!(!shown.edits());
+        assert_eq!(
+            shown.edit_order(),
+            Some(Order::Back("before:m5".to_owned()))
+        );
+        assert!(shown.end_edit());
         // Before the first thing said the agent names no place: a new conversation begins.
         assert_eq!(
             shown.edit(on(&buttons[0]), false).as_deref(),
             Some("Paint the hall")
         );
-        assert_eq!(shown.take_edit(), Some(Order::Fresh));
+        assert_eq!(shown.edit_order(), Some(Order::Fresh));
+    }
+
+    #[test]
+    fn words_said_anew_that_reach_nobody_are_still_said_anew_the_next_time() {
+        crate::start();
+        let (_folder, reading) = said_thrice();
+        let mut shown = on_screen_with(&reading);
+        let level = shown.show((1000.0, 600.0), 0.0, false).parts[2].0 + 12.0;
+        let button = shown.edit_button(level, false).expect("a button");
+        let at = (button.square.x + 4.0, button.square.y + 4.0);
+        assert!(shown.edit(at, false).is_some());
+        // No terminal has this number, so no order gets anywhere.
+        const NOBODY: u64 = u64::MAX - 43;
+        on_screen().insert(NOBODY, shown);
+        let said = super::super::ffi::conversation_say(NOBODY, "Paint it blue");
+        let shown = on_screen().remove(&NOBODY).expect("on screen");
+        assert!(!said && shown.edits());
     }
 
     #[test]

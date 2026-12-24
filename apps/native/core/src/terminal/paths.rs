@@ -64,15 +64,29 @@ fn readings(word: &str) -> Vec<&str> {
     readings
 }
 
+/// `inner` in `folder`, which may be another computer's: a Mac's or a Linux computer's is written
+/// with `/`, also on Windows.
+fn joined(folder: &Path, inner: &str) -> PathBuf {
+    match folder.to_str() {
+        Some(there) if there.starts_with('/') && !inner.starts_with('/') => {
+            PathBuf::from(format!("{}/{inner}", there.trim_end_matches('/')))
+        }
+        _ => folder.join(inner),
+    }
+}
+
 /// Where `reading` may be: itself when it says where it starts, else in each of `folders`.
 fn places(reading: &str, folders: &[PathBuf], home: Option<&Path>) -> Vec<PathBuf> {
     if let Some(rest) = reading.strip_prefix("~/") {
-        return home.map(|home| home.join(rest)).into_iter().collect();
+        return home.map(|home| joined(home, rest)).into_iter().collect();
     }
     if Path::new(reading).is_absolute() {
         return vec![PathBuf::from(reading)];
     }
-    folders.iter().map(|folder| folder.join(reading)).collect()
+    folders
+        .iter()
+        .map(|folder| joined(folder, reading))
+        .collect()
 }
 
 /// The file or folder `word` names, looked for in `folders` in order when it does not say
@@ -133,6 +147,21 @@ mod tests {
         );
         assert!(readings("...").is_empty());
         assert!(readings("/").is_empty());
+    }
+
+    /// Compared as text: Windows takes both marks for the same, and the other computer does not.
+    #[test]
+    fn a_path_on_another_computer_is_written_as_that_one_writes_it() {
+        let work = [PathBuf::from("/Users/ada/Work")];
+        let tried = |reading| {
+            let home = Some(Path::new("/Users/ada"));
+            let places = places(reading, &work, home).into_iter();
+            let text = |path: PathBuf| path.to_str().map(str::to_owned);
+            places.filter_map(text).collect::<Vec<_>>()
+        };
+        assert_eq!(tried("src/a.rs"), ["/Users/ada/Work/src/a.rs"]);
+        assert_eq!(tried("~/notes.md"), ["/Users/ada/notes.md"]);
+        assert_eq!(tried("/tmp/a.rs"), ["/tmp/a.rs"]);
     }
 
     #[test]

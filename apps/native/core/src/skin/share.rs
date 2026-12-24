@@ -30,6 +30,8 @@ pub const SENT_EXTENSION: &str = "nrtheme";
 /// The version a file replaced, in the skins folder.
 const PREVIOUS: &str = ".previous";
 const LEDGER: &str = ".shares.json";
+/// The largest ledger read: many times what thousands of themes take. The window waits for it.
+const MOST_LEDGER: u64 = 16 * 1024 * 1024;
 /// A ledger that could not be made out, set aside.
 const DAMAGED: &str = ".shares.json.damaged";
 /// A file is made in a folder of its own, taken away once whoever it was handed to has had this
@@ -134,12 +136,14 @@ impl Ledger {
 
     /// Reads it: an empty one when there is none yet, and `InvalidData` for a damaged one.
     fn load(skins: &Path) -> Result<Self> {
-        match std::fs::read(skins.join(LEDGER)) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|why| Error::new(ErrorKind::InvalidData, why)),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(error),
-        }
+        let ledger = skins.join(LEDGER);
+        match std::fs::metadata(&ledger) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
+            found => found?,
+        };
+        let bytes = file_at_most(&ledger, MOST_LEDGER)
+            .ok_or_else(|| Error::other("it may not be read, or is no file of a size it has"))?;
+        serde_json::from_slice(&bytes).map_err(|why| Error::new(ErrorKind::InvalidData, why))
     }
 
     fn write(&self, skins: &Path) -> Result<()> {
@@ -234,7 +238,7 @@ impl Parcel {
             std::fs::copy(from.join(inner), to)?;
         }
         self.read_described()?;
-        self.point_at(&inner, &held);
+        point_at(&mut self.described, &inner, &held);
         Ok(())
     }
 
@@ -282,7 +286,7 @@ impl Parcel {
             std::fs::File::create_new(to)?.write_all(&read)?;
         }
         self.read_described()?;
-        self.point_at(&inner, &held);
+        point_at(&mut self.described, &inner, &held);
         match self.described.is_empty() {
             true => Err(Error::other("the file holds no theme")),
             false => Ok(()),
@@ -314,21 +318,6 @@ impl Parcel {
         let bytes = file_at_most(&file, super::MOST_DESCRIBED).ok_or_else(too_large)?;
         self.described = serde_json::from_slice(&bytes)?;
         Ok(())
-    }
-
-    /// Names each file of `inner` in its description as it is `held` here.
-    fn point_at(&mut self, inner: &[PathBuf], held: &[PathBuf]) {
-        let moved: Vec<(&PathBuf, String)> = inner
-            .iter()
-            .zip(held)
-            .filter(|(inner, held)| inner != held)
-            .map(|(inner, held)| (inner, held.to_string_lossy().replace('\\', "/")))
-            .collect();
-        for (key, value) in &mut self.described {
-            if !moved.is_empty() && !matches!(key.as_str(), "id" | "name" | "keywords") {
-                point(value, &moved);
-            }
-        }
     }
 
     fn write_described(&self) -> Result<()> {
@@ -382,31 +371,64 @@ impl Parcel {
     }
 
     /// Tells one state of a theme from another: its description but for who and which version it
-    /// is, and every file.
+    /// is, and every file. A file counts by the name it is held as (`held_as`), so a theme is the
+    /// same on a computer that can't have the name it was given.
     pub fn content(&self) -> Result<String> {
-        let mut files = Vec::new();
-        gather(&self.folder, Path::new(""), 0, &mut files)?;
-        let mut names: Vec<String> = files
-            .into_iter()
-            .map(|(inner, _)| inner)
-            .filter(|inner| inner != Path::new(FILE) && !is_hidden(inner))
-            .map(|inner| inner.to_string_lossy().replace('\\', "/"))
+        let files = files(&self.folder)?.into_iter();
+        let inner: Vec<PathBuf> = files.map(|(inner, _)| inner).collect();
+        let held = held_as(&inner);
+        let mut names: Vec<(String, &PathBuf)> = held
+            .iter()
+            .map(|held| slashed(held))
+            .zip(&inner)
+            .filter(|(_, inner)| *inner != Path::new(FILE))
             .collect();
         names.sort();
         let mut described = self.described.clone();
+        point_at(&mut described, &inner, &held);
         described.remove("id");
         described.remove("version");
         let mut whole = Sha256::new();
         whole.update(serde_json::to_vec(&sorted(&described)).map_err(Error::other)?);
-        for name in names {
+        for (name, inner) in names {
             let mut file = Sha256::new();
-            let mut from = std::fs::File::open(self.folder.join(&name))?;
+            let mut from = std::fs::File::open(self.folder.join(inner))?;
             std::io::copy(&mut from, &mut Hashing(&mut file))?;
             whole.update(name.as_bytes());
             whole.update([0]);
             whole.update(file.finalize());
         }
         Ok(hex(&whole.finalize()))
+    }
+}
+
+/// The files of the theme in `folder` in their order, each with its length, but for the system's
+/// hidden ones.
+fn files(folder: &Path) -> Result<Vec<(PathBuf, u64)>> {
+    let mut files = Vec::new();
+    gather(folder, Path::new(""), 0, &mut files)?;
+    files.retain(|(inner, _)| !is_hidden(inner));
+    files.sort();
+    Ok(files)
+}
+
+/// `inner` as a theme names a file of its, on any system.
+fn slashed(inner: &Path) -> String {
+    inner.to_string_lossy().replace('\\', "/")
+}
+
+/// Names each file of `inner` in a theme's description, `described`, as it is `held`.
+fn point_at(described: &mut Map<String, Value>, inner: &[PathBuf], held: &[PathBuf]) {
+    let moved: Vec<(&PathBuf, String)> = inner
+        .iter()
+        .zip(held)
+        .filter(|(inner, held)| inner != held)
+        .map(|(inner, held)| (inner, slashed(held)))
+        .collect();
+    for (key, value) in described {
+        if !moved.is_empty() && !matches!(key.as_str(), "id" | "name" | "keywords") {
+            point(value, &moved);
+        }
     }
 }
 

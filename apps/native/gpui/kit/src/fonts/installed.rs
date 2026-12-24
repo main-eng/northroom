@@ -6,6 +6,7 @@
 use super::{Tables, any_tables, write};
 use northroom_core::Relock;
 use northroom_core::skin::fonts::{File, Installed, MOST_BYTES, take_installed};
+use notify::event::ModifyKind;
 use notify::{EventKind, RecursiveMode, Watcher};
 use resvg::usvg::fontdb::{Database, Family, ID, Query, Source, Stretch, Style, Weight};
 use skrifa::instance::{LocationRef, Size};
@@ -51,17 +52,29 @@ pub fn follow() {
 /// How long nothing more changes before the fonts are read again: installing one is many changes.
 const SETTLED: Duration = Duration::from_millis(300);
 
+/// Whether `event` changed something in `places`. A folder is also watched for one of them to be
+/// made in it, whatever else happens there.
+fn is_of(event: &notify::Event, places: &[PathBuf]) -> bool {
+    // One made on the way to a place: the place is waited for in that one from then on.
+    let made = matches!(
+        event.kind,
+        EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
+    );
+    let changes = |path: &PathBuf, place: &PathBuf| {
+        path.starts_with(place) || (made && place.starts_with(path))
+    };
+    let mut paths = event.paths.iter();
+    !matches!(event.kind, EventKind::Access(_))
+        && paths.any(|path| places.iter().any(|place| changes(path, place)))
+}
+
 /// Runs `read`, and again each time something in `places` changed.
 fn read_as_they_change(places: &[PathBuf], mut read: impl FnMut()) {
     let (tell, told) = mpsc::channel();
     let places: Vec<PathBuf> = places.iter().map(|place| real(place)).collect();
     let ours = places.clone();
-    // A folder is also watched for one to be made in it, whatever else happens there.
-    let is_ours = move |path: &PathBuf| ours.iter().any(|place| path.starts_with(place));
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        let changed = event.is_ok_and(|event| {
-            !matches!(event.kind, EventKind::Access(_)) && event.paths.iter().any(&is_ours)
-        });
+        let changed = event.is_ok_and(|event| is_of(&event, &ours));
         if changed {
             let _ = tell.send(());
         }
@@ -416,6 +429,32 @@ mod tests {
         assert!(last_found(&kept, "Inter").is_none());
         std::fs::write(&kept, "not what the app wrote").expect("written");
         assert!(last_found(&kept, "Inter").is_none());
+    }
+
+    /// As on a new Linux computer, where neither `~/.local/share` nor the `fonts` in it is there.
+    #[test]
+    fn fonts_are_read_again_when_their_folder_is_made_one_part_at_a_time() {
+        let folder = Folder::new("parts");
+        let share = folder.0.join("share");
+        let place = share.join("fonts");
+        let (tell, told) = mpsc::channel();
+        let places = vec![place.clone()];
+        std::thread::spawn(move || {
+            read_as_they_change(&places, || {
+                let _ = tell.send(());
+            });
+        });
+        let reads = |when: &str| {
+            let read = told.recv_timeout(Duration::from_secs(20));
+            assert!(read.is_ok(), "{when}");
+        };
+        reads("at the start");
+        for part in [&share, &place] {
+            std::fs::create_dir(part).expect("a folder");
+            reads("a folder is made");
+        }
+        std::fs::write(place.join("Inter.ttf"), "a font").expect("installed");
+        reads("a font is installed");
     }
 
     /// Also in a folder that was not there, as the first font a person installs makes one.
