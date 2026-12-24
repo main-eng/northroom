@@ -43,7 +43,7 @@ use drive::{Drive, Event, Hands};
 use look::Look;
 use northroom_bridge::order::Order;
 use northroom_link::{Address, Client, Heard, Networks, Relays, Secret, Sending};
-use orders::Orders;
+use orders::{pieces, Due, Lost, Orders};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -262,6 +262,9 @@ enum Told {
         folder: String,
         at: String,
         data: String,
+        /// The rest of `data` follows.
+        #[serde(default)]
+        more: bool,
     },
     NoListing {
         folder: String,
@@ -364,8 +367,32 @@ pub struct Events {
     /// The file or folder at the path was made here for another computer's drive, never got there
     /// and is in none any more: it goes to the trash here, where the person finds it.
     pub let_go: Box<dyn Fn(&Path) + Send + Sync>,
+    /// Something the person asked of a computer was not done.
+    pub failed: Box<dyn Fn(Failed) + Send + Sync>,
     /// How the app looks, which every computer of the person's shares.
     pub look: Box<dyn Wearer>,
+}
+
+/// Something the person asked of the computer called `computer` that was not done, for them to
+/// know of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failed {
+    /// A change to its drive, for the reason that computer gives in words.
+    Change { why: String },
+    /// This file can't be sent there. What was said with it was not taken from its box.
+    File { computer: String, file: PathBuf },
+    /// The message of `words` and `files` was not said there: they are the person's to get back.
+    /// `refused` is the file it failed for, if it was one, and `session` the one it was for (its
+    /// computer's key, and its name there) while that still runs.
+    Message {
+        computer: String,
+        session: Option<(String, String)>,
+        words: String,
+        files: Vec<PathBuf>,
+        refused: Option<PathBuf>,
+    },
+    /// The session asked for by `token` was not started.
+    Start { computer: String, token: String },
 }
 
 /// A session asked for and not yet known to be started.
@@ -413,8 +440,15 @@ struct Linked {
     /// log is followed of on the link there is.
     copies: Copies,
     logs: Mutex<HashMap<String, String>>,
+    /// What has come of each folder's listing that is sent in parts.
+    listings: Mutex<HashMap<String, String>>,
     orders: Mutex<Orders>,
+    /// Held while one file is sent: that computer takes the pieces of one at a time.
+    uploading: Mutex<()>,
     starting: Mutex<Vec<Starting>>,
+    /// What sessions there are to start with, picked here and not said there yet.
+    picks: Mutex<Vec<Ask>>,
+    events: Arc<Events>,
     /// The computer listed its sessions on the link there is.
     listed: AtomicBool,
 }
@@ -426,6 +460,7 @@ impl Linked {
         copies.tidy();
         let events = Arc::clone(&inner.events);
         let lets_go = Arc::clone(&inner.events);
+        let tells = Arc::clone(&inner.events);
         Arc::new_cyclic(|linked: &Weak<Self>| {
             let linked = linked.clone();
             let hands = Hands {
@@ -443,8 +478,12 @@ impl Linked {
                 copies,
                 logs: Mutex::default(),
                 opened_early: Mutex::default(),
+                listings: Mutex::default(),
                 orders: Mutex::default(),
+                uploading: Mutex::default(),
                 starting: Mutex::default(),
+                picks: Mutex::default(),
+                events: tells,
                 listed: AtomicBool::new(false),
                 computer: Mutex::new(computer),
                 code: Mutex::new(code),
@@ -477,7 +516,7 @@ impl Linked {
     /// Asks the other computer, if the link is open.
     fn ask(&self, ask: &Ask) {
         if let Some(sending) = self.sending.relock().as_ref() {
-            sending.send(ask.lane(), serde_json::to_vec(ask).unwrap_or_default());
+            say(sending, ask);
         }
     }
 
@@ -523,12 +562,118 @@ impl Linked {
     }
 
     /// Sends the orders that have not been, and those a link that went may have lost.
-    fn say_orders(&self) {
+    fn say_orders(self: &Arc<Self>) {
         // Held while they are sent, so two threads that give orders keep theirs in order.
         let mut orders = self.orders.relock();
-        for ask in orders.next() {
-            self.ask(&ask);
+        let Some(sending) = self.sending.relock().clone() else {
+            return;
+        };
+        for due in orders.next() {
+            match due {
+                Due::Ask(ask) => say(&sending, &ask),
+                Due::File(file, token) => self.send_file(sending.clone(), file, token),
+            }
         }
+    }
+
+    /// Reads `file` and sends it down `sending` under the name `token`, on a thread of its own:
+    /// a large one takes long, and orders are given on the window's.
+    fn send_file(self: &Arc<Self>, sending: Sending, file: PathBuf, token: String) {
+        let linked = Arc::clone(self);
+        let send = move || {
+            let read = {
+                let _one = linked.uploading.relock();
+                let bytes = orders::read(&file);
+                // All down the link it was read for: on the next it is sent from its beginning.
+                for piece in bytes.iter().flat_map(|bytes| pieces(&file, bytes, &token)) {
+                    say(&sending, &piece);
+                }
+                bytes.is_some()
+            };
+            if !read {
+                linked.answered(&token, false, None);
+            }
+        };
+        let started = std::thread::Builder::new()
+            .name("northroom-file-there".to_owned())
+            .spawn(send);
+        if let Err(failed) = started {
+            eprintln!("computers\ta file waits for the next link to be sent: {failed}");
+        }
+    }
+
+    /// The order or file that goes by `token` was done there, or was not (`Orders::answered`),
+    /// and what waited for it goes.
+    fn answered(self: &Arc<Self>, token: &str, ok: bool, placed: Option<String>) {
+        let lost = self.orders.relock().answered(token, ok, placed);
+        if let Some(lost) = lost {
+            (self.events.failed)(self.failed_with(lost));
+        }
+        self.say_orders();
+    }
+
+    fn failed_with(&self, lost: Lost) -> Failed {
+        let Computer { key, name, .. } = self.computer.relock().clone();
+        let Some(words) = lost.words else {
+            return Failed::File {
+                computer: name,
+                file: lost.refused.unwrap_or_default(),
+            };
+        };
+        let sessions = self.sessions.relock();
+        let mut talks = sessions.iter().filter(|one| one.conversation().is_some());
+        let runs = talks.any(|one| one.id == lost.session);
+        Failed::Message {
+            computer: name,
+            session: runs.then_some((key, lost.session)),
+            words,
+            files: lost.files,
+            refused: lost.refused,
+        }
+    }
+
+    /// Whether each of `files` that is not that computer's own can be sent there. The person is
+    /// told of the first that can't.
+    fn can_take(&self, files: &[PathBuf]) -> bool {
+        let goes = |file: &&PathBuf| self.drive.there(file).is_some() || orders::can_go(file);
+        let Some(stays) = files.iter().find(|file| !goes(file)) else {
+            return true;
+        };
+        (self.events.failed)(Failed::File {
+            computer: self.computer.relock().name.clone(),
+            file: stays.clone(),
+        });
+        false
+    }
+
+    /// Whether a session was asked for by `token`; it is asked for no more.
+    fn took_start(&self, token: &str) -> bool {
+        let mut starting = self.starting.relock();
+        let before = starting.len();
+        starting.retain(|one| one.token != token);
+        starting.len() != before
+    }
+
+    /// Says what was picked here for new sessions there, once that computer can be told.
+    fn say_picks(&self) {
+        if !self.can(FOLDERS) {
+            return;
+        }
+        for pick in std::mem::take(&mut *self.picks.relock()) {
+            self.ask(&pick);
+        }
+    }
+
+    /// `part` of the listing of `folder` came, with `more` to come: all of it, once it is here.
+    fn whole_listing(&self, folder: &str, part: String, more: bool) -> Option<String> {
+        let mut listings = self.listings.relock();
+        let mut whole = listings.remove(folder).unwrap_or_default();
+        whole.push_str(&part);
+        if !more {
+            return Some(whole);
+        }
+        listings.insert(folder.to_owned(), whole);
+        None
     }
 
     /// The link went: nothing is followed on it any more, and what was on its way is said again
@@ -538,6 +683,7 @@ impl Linked {
         self.can.relock().clear();
         self.logs.relock().clear();
         self.checking.relock().clear();
+        self.listings.relock().clear();
         self.orders.relock().link_went();
         self.look.relock().link_went();
         *self.alike.relock() = Exchange::default();
@@ -612,6 +758,10 @@ impl Linked {
     }
 }
 
+fn say(sending: &Sending, ask: &Ask) {
+    sending.send(ask.lane(), serde_json::to_vec(ask).unwrap_or_default());
+}
+
 /// A terminal's hold on the session it shows: what it sends there.
 struct FarSide {
     linked: Weak<Linked>,
@@ -660,6 +810,12 @@ impl Far for FarSide {
         let Some(conversation) = conversation.filter(|_| linked.can("order")) else {
             return false;
         };
+        if let Order::Say { files, .. } = order {
+            let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+            if !linked.can_take(&files) {
+                return false;
+            }
+        }
         let there = |file: &Path| linked.drive.there(file);
         let mut orders = linked.orders.relock();
         orders.give(&self.session, &conversation, order, there);
@@ -672,6 +828,9 @@ impl Far for FarSide {
         let Some(linked) = self.linked.upgrade().filter(|linked| linked.can("order")) else {
             return;
         };
+        if !linked.can_take(files) {
+            return;
+        }
         let there = |file: &Path| linked.drive.there(file);
         linked.orders.relock().name(&self.session, files, there);
         linked.say_orders();
@@ -972,8 +1131,10 @@ impl Reach {
             command: command.map(str::to_owned),
             token: Some(token.clone()),
         };
+        // Held while it is asked: the answer waits until it is known what was asked.
+        let mut starting = linked.starting.relock();
         linked.ask(&ask);
-        linked.starting.relock().push(Starting {
+        starting.push(Starting {
             token: token.clone(),
             ask,
         });
@@ -1069,20 +1230,21 @@ impl Reach {
     }
 
     /// The next conversation of `agent` on the computer with `key` starts with `option` set to
-    /// `value`. It says so itself once it was asked; until then it is taken to be.
+    /// `value`. It says so itself once it was asked, which is when it is next reached; until then
+    /// it is taken to be.
     pub fn start_with(&self, key: &str, agent: &str, option: &str, value: &str) {
-        let linked = self.inner.linked(key);
-        let Some(linked) = linked.filter(|linked| linked.can(FOLDERS)) else {
+        let Some(linked) = self.inner.linked(key) else {
             return;
         };
         if let Some(starts) = linked.starts.relock().as_mut() {
             starts.pick(agent, option, value);
         }
-        linked.ask(&Ask::StartsWith {
+        linked.picks.relock().push(Ask::StartsWith {
             agent: agent.to_owned(),
             option: option.to_owned(),
             value: value.to_owned(),
         });
+        linked.say_picks();
     }
 
     /// Walks the drive of the computer with `key` there, for what is searched in it. `None` while
@@ -1527,25 +1689,39 @@ impl Inner {
                 linked.matches(matches);
                 (self.events.changed)();
             }
-            Told::Receipt { token, ok, value } => {
-                linked.starting.relock().retain(|one| one.token != token);
-                linked.drive.tell(Event::Answered {
-                    token: token.clone(),
-                    made: ok,
-                });
-                if linked.look.relock().answered(&token) {
-                    (self.events.changed)();
+            Told::Receipt { token, ok, value } => self.receipt(linked, token, ok, value),
+            Told::Listing {
+                folder,
+                at,
+                data,
+                more,
+            } => {
+                if let Some(data) = linked.whole_listing(&folder, data, more) {
+                    linked.drive.tell(Event::Listing { folder, at, data });
+                    self.open_early(linked);
                 }
-                linked.orders.relock().answered(&token, ok, value);
-                linked.say_orders();
-            }
-            Told::Listing { folder, at, data } => {
-                linked.drive.tell(Event::Listing { folder, at, data });
-                self.open_early(linked);
             }
             other => Self::told_of_drive(linked, other),
         }
         None
+    }
+
+    /// `linked`'s computer did what goes by `token`, or did not (`ok`). `value` is where a file is
+    /// there now, or why a change was not made.
+    fn receipt(&self, linked: &Arc<Linked>, token: String, ok: bool, value: Option<String>) {
+        // Only a start that failed is answered so.
+        if linked.took_start(&token) {
+            let computer = linked.computer.relock().name.clone();
+            return (self.events.failed)(Failed::Start { computer, token });
+        }
+        if linked.look.relock().answered(&token) {
+            (self.events.changed)();
+        }
+        linked.answered(&token, ok, value.clone().filter(|_| ok));
+        linked.drive.tell(Event::Answered { token, made: ok });
+        if let Some(why) = value.filter(|why| !ok && !why.is_empty()) {
+            (self.events.failed)(Failed::Change { why });
+        }
     }
 
     /// These are the sessions of `linked`'s computer now.
@@ -1607,13 +1783,7 @@ impl Inner {
 
     /// The computer started `session` for what was asked by `token`, or says so again.
     fn started(&self, linked: &Linked, token: &str, session: &str) {
-        let asked = {
-            let mut starting = linked.starting.relock();
-            let before = starting.len();
-            starting.retain(|one| one.token != token);
-            starting.len() != before
-        };
-        if asked && is_name(session) {
+        if linked.took_start(token) && is_name(session) {
             let key = linked.computer.relock().key.clone();
             (self.events.started)(&key, token, session);
         }
@@ -1678,7 +1848,7 @@ impl Inner {
 
     /// The computer let this one in: it is kept from now on, under the name it gives itself,
     /// and every terminal here that shows one of its sessions follows that session again.
-    fn welcomed(&self, linked: &Linked, host: String) {
+    fn welcomed(&self, linked: &Arc<Linked>, host: String) {
         linked.why.relock().clear();
         let paired_now = linked.code.relock().take().is_some();
         // A machine reached through SSH keeps the name the person reaches it by.
@@ -1702,6 +1872,7 @@ impl Inner {
             linked.follow(&session, grid);
         }
         linked.say_orders();
+        linked.say_picks();
         if linked.can(FOLDERS) {
             linked.drive.tell(Event::Came);
             *linked.alike.relock() = Exchange::default();

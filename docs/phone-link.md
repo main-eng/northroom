@@ -715,8 +715,9 @@ What the device asks:
 What the computer sends:
 
 - `{"type":"listing","folder":"…","at":"<path>","data":"…"}`: all that is in the folder: a JSON list
-  of `{"name","folder","size","changed"}`, deflated, as base64. `{"type":"no-listing","folder":"…"}`
-  when it is not there.
+  of `{"name","folder","size","changed"}`, deflated, as base64. A long one comes in several messages,
+  each with the next part of `data` and all but the last with `"more":true`.
+  `{"type":"no-listing","folder":"…"}` when it is not there.
 - `{"type":"listed","arranged":3}`: the listings sent so far were made after that many of this
   link's changes (`arrange`, and a `write`'s last piece), so a device tells what it has just made
   from what is gone there.

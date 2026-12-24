@@ -6,8 +6,11 @@
 //! One of that computer's own is only named.
 
 use crate::remote::protocol::Ask;
+use crate::remote::service::BESIDE_MOST_BYTES;
 use crate::terminal::input::reference_text;
 use northroom_bridge::order::Order;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// The most of a file one message carries.
@@ -48,17 +51,21 @@ impl Given {
         }
     }
 
-    /// What says it: the next of its files, or the order once they are all there. `None` for a
-    /// file that can't be read any more.
-    fn asks(&mut self) -> Option<Vec<Ask>> {
+    /// Whether a file of its is still to arrive.
+    fn sends(&self) -> bool {
+        self.placed.len() < self.files.len()
+    }
+
+    /// What says it: the next of its files, or the order once they are all there.
+    fn due(&mut self) -> Due {
         while let Some((file, there)) = self.files.get(self.placed.len()) {
             let Some(there) = there else {
-                return pieces(file, &self.file_token());
+                return Due::File(file.clone(), self.file_token());
             };
             self.placed.push(there.clone());
         }
         let session = self.session.clone();
-        Some(vec![match &self.what {
+        Due::Ask(match &self.what {
             What::Order {
                 conversation,
                 order,
@@ -72,7 +79,7 @@ impl Given {
                 session,
                 text: reference_text(&self.named()),
             },
-        }])
+        })
     }
 
     /// Its files as they are there.
@@ -93,16 +100,95 @@ impl Given {
 
     /// Whether nothing will say that it was done, once it is `said` whole.
     fn is_over(&self) -> bool {
-        matches!(self.what, What::Named) && self.placed.len() == self.files.len()
+        matches!(self.what, What::Named) && !self.sends()
+    }
+
+    /// What the person is to know of it, or get back, now that it will not be done. Nothing for
+    /// an order of no words, such as a stop.
+    fn lost(self) -> Option<Lost> {
+        let sends = self.sends();
+        let mut files: Vec<PathBuf> = self.files.into_iter().map(|(file, _)| file).collect();
+        let words = match self.what {
+            What::Order { order, .. } => match order {
+                Order::Say { text, .. } => Some(text),
+                other => {
+                    eprintln!("computers\tan order was refused: {}", other.line().trim());
+                    return None;
+                }
+            },
+            What::Named => None,
+        };
+        let refused = sends.then(|| files[self.placed.len()].clone());
+        if words.is_none() {
+            files.clear();
+        }
+        Some(Lost {
+            session: self.session,
+            words,
+            files,
+            refused,
+        })
     }
 }
 
-/// The messages that send `file` under the name `token`.
-fn pieces(file: &PathBuf, token: &str) -> Option<Vec<Ask>> {
-    let bytes = std::fs::read(file).ok()?;
-    let name = file.file_name()?.to_str()?.to_owned();
+/// What will not be done there.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Lost {
+    pub session: String,
+    /// The words of a message, and the files said with it, which are the person's to get back.
+    /// None for files that were only to be named in a terminal.
+    pub words: Option<String>,
+    pub files: Vec<PathBuf>,
+    /// The file it failed for, if it was one.
+    pub refused: Option<PathBuf>,
+}
+
+/// What is to be sent now.
+#[derive(Debug)]
+pub enum Due {
+    Ask(Ask),
+    /// This file, under this name. Reading it may take long (`read`, `pieces`).
+    File(PathBuf, String),
+}
+
+/// `file`, open to be read, when it can be sent. Looked at before it is opened: a pipe opens only
+/// once something writes to it, and a device may never end.
+fn opened(file: &Path) -> Option<File> {
+    let details = std::fs::metadata(file).ok()?;
+    let goes = details.is_file() && details.len() <= BESIDE_MOST_BYTES as u64;
+    goes.then(|| File::open(file).ok())?
+}
+
+/// Whether `file` can be sent, as far as is known without reading it: quick enough for the
+/// window's thread.
+pub fn can_go(file: &Path) -> bool {
+    opened(file).is_some()
+}
+
+/// All of `file`, unless it can't be sent. Not for the window's thread.
+pub fn read(file: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    // It may have grown since it was looked at.
+    let most = BESIDE_MOST_BYTES as u64 + 1;
+    opened(file)?.take(most).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= BESIDE_MOST_BYTES).then_some(bytes)
+}
+
+/// What `file` is called there: its name, with nothing in it that a name can't have on some
+/// computer.
+fn name_there(file: &Path) -> String {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    name.replace(
+        |letter: char| "/\\:".contains(letter) || letter.is_control(),
+        "-",
+    )
+}
+
+/// The messages that send `file`, which holds `bytes`, under the name `token`.
+pub fn pieces<'a>(file: &Path, bytes: &'a [u8], token: &'a str) -> impl Iterator<Item = Ask> + 'a {
+    let name = name_there(file);
     let count = bytes.len().div_ceil(PIECE_BYTES).max(1);
-    let piece = |at: usize| {
+    (0..count).map(move |at| {
         let from = at * PIECE_BYTES;
         let to = bytes.len().min(from + PIECE_BYTES);
         Ask::Upload {
@@ -113,8 +199,7 @@ fn pieces(file: &PathBuf, token: &str) -> Option<Vec<Ask>> {
             last: at + 1 == count,
             beside: true,
         }
-    };
-    Some((0..count).map(piece).collect())
+    })
 }
 
 /// The orders one other computer has not yet said were done, oldest first.
@@ -175,45 +260,44 @@ impl Orders {
 
     /// What is to be sent now. What is said in a session waits for what was said before it,
     /// whose files may still be on their way; a stop waits for nothing.
-    pub fn next(&mut self) -> Vec<Ask> {
-        let mut asks = Vec::new();
+    pub fn next(&mut self) -> Vec<Due> {
+        let mut dues = Vec::new();
         let mut speaking = Vec::new();
         self.0.retain_mut(|given| {
             let waits = given.says() && speaking.contains(&given.session);
             if !waits && !given.said {
-                let Some(said) = given.asks() else {
-                    eprintln!("computers\ta file said with a message can't be read any more");
-                    return false;
-                };
+                dues.push(given.due());
                 given.said = true;
-                asks.extend(said);
             }
             if given.said && given.is_over() {
                 return false;
             }
-            if given.placed.len() < given.files.len() {
+            if given.sends() {
                 speaking.push(given.session.clone());
             }
             true
         });
-        asks
+        dues
     }
 
     /// The other computer answered what goes by `token`: it did it, with `placed` where a file
-    /// is there now, or it did not (`ok`).
-    pub fn answered(&mut self, token: &str, ok: bool, placed: Option<String>) {
-        let sends = |given: &Given| given.placed.len() < given.files.len();
-        let file = |given: &&mut Given| sends(given) && given.file_token() == token;
-        match (self.0.iter_mut().find(file), ok, placed) {
-            (Some(given), true, Some(placed)) => {
-                given.placed.push(placed);
-                given.said = false;
-            }
-            (Some(given), _, _) => {
-                let token = given.token.clone();
-                self.0.retain(|given| given.token != token);
-            }
-            (None, _, _) => self.0.retain(|given| given.token != token),
+    /// is there now, or it did not (`ok`), and what is lost with that is returned. So is a file
+    /// that could not be read here.
+    pub fn answered(&mut self, token: &str, ok: bool, placed: Option<String>) -> Option<Lost> {
+        let named =
+            |given: &Given| given.token == token || (given.sends() && given.file_token() == token);
+        let at = self.0.iter().position(named)?;
+        let given = &mut self.0[at];
+        let sends = given.sends();
+        if let Some(placed) = placed.filter(|_| ok && sends) {
+            given.placed.push(placed);
+            given.said = false;
+            return None;
+        }
+        let given = self.0.remove(at);
+        match ok && !sends {
+            true => None,
+            false => given.lost(),
         }
     }
 
@@ -242,13 +326,22 @@ mod tests {
         }
     }
 
-    /// The tokens and orders among `asks`.
-    fn ordered(asks: &[Ask]) -> Vec<(String, Order)> {
-        let orders = asks.iter().filter_map(|ask| match ask {
-            Ask::Order { token, line, .. } => Some((token.clone(), Order::read(line)?)),
+    /// The tokens and orders among `dues`.
+    fn ordered(dues: &[Due]) -> Vec<(String, Order)> {
+        let orders = dues.iter().filter_map(|due| match due {
+            Due::Ask(Ask::Order { token, line, .. }) => Some((token.clone(), Order::read(line)?)),
             _ => None,
         });
         orders.collect()
+    }
+
+    /// The name the first file among `dues` goes by.
+    fn file_token(dues: &[Due]) -> String {
+        let mut files = dues.iter().filter_map(|due| match due {
+            Due::File(_, token) => Some(token.clone()),
+            Due::Ask(_) => None,
+        });
+        files.next().expect("a file goes")
     }
 
     #[test]
@@ -270,11 +363,8 @@ mod tests {
 
     #[test]
     fn a_message_goes_after_its_files_and_what_is_said_next_after_it() {
-        let folder = tempfile::tempdir().unwrap();
-        let picture = folder.path().join("Screen.png");
-        std::fs::write(&picture, vec![7; PIECE_BYTES + 1]).unwrap();
         let mut orders = Orders::default();
-        let here = picture.to_str().unwrap().to_owned();
+        let here = "/here/Screen.png".to_owned();
         orders.give(
             "s1",
             "c1",
@@ -286,22 +376,12 @@ mod tests {
         orders.give("s2", "c2", &say("elsewhere", &[]), |_| None);
 
         let asks = orders.next();
-        let sent: Vec<(usize, bool)> = asks
-            .iter()
-            .filter_map(|ask| match ask {
-                Ask::Upload { from, last, .. } => Some((*from, *last)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(sent, [(0, false), (PIECE_BYTES, true)]);
         // A stop and another session's words pass the file by.
         let passed: Vec<Order> = ordered(&asks).into_iter().map(|one| one.1).collect();
         assert_eq!(passed, [Order::Stop, say("elsewhere", &[])]);
 
-        let Some(Ask::Upload { token, .. }) = asks.first() else {
-            panic!("the file goes first");
-        };
-        orders.answered(token, true, Some("/there/Screen.png".to_owned()));
+        let token = file_token(&asks);
+        orders.answered(&token, true, Some("/there/Screen.png".to_owned()));
         let said: Vec<Order> = ordered(&orders.next())
             .into_iter()
             .map(|one| one.1)
@@ -316,27 +396,87 @@ mod tests {
     }
 
     #[test]
-    fn a_message_whose_file_did_not_arrive_is_let_go_and_holds_up_nothing() {
+    fn a_message_whose_file_did_not_arrive_or_that_was_refused_comes_back_whole() {
         let mut orders = Orders::default();
-        orders.give(
-            "s1",
-            "c1",
-            &say("look", &["/not/here.png".to_owned()]),
-            |_| None,
-        );
+        let files = ["/here/a.png".to_owned(), "/here/b.png".to_owned()];
+        orders.give("s1", "c1", &say("look", &files), |_| None);
         orders.give("s1", "c1", &say("next", &[]), |_| None);
-        let said: Vec<Order> = ordered(&orders.next())
-            .into_iter()
-            .map(|one| one.1)
+        let first = file_token(&orders.next());
+        assert_eq!(
+            orders.answered(&first, true, Some("/there/a.png".to_owned())),
+            None
+        );
+        let second = file_token(&orders.next());
+        let lost = |words: &str, files: &[String], refused: Option<&str>| {
+            Some(Lost {
+                session: "s1".to_owned(),
+                words: Some(words.to_owned()),
+                files: files.iter().map(PathBuf::from).collect(),
+                refused: refused.map(PathBuf::from),
+            })
+        };
+        let given_back = orders.answered(&second, false, None);
+        assert_eq!(given_back, lost("look", &files, Some("/here/b.png")));
+
+        // It holds up nothing, and one that computer refuses comes back too.
+        let said = ordered(&orders.next());
+        assert_eq!(said[0].1, say("next", &[]));
+        let refused = orders.answered(&said[0].0, false, None);
+        assert_eq!(refused, lost("next", &[], None));
+        // A stop has no words to give back.
+        orders.give("s1", "c1", &Order::Stop, |_| None);
+        let stop = ordered(&orders.next());
+        assert_eq!(orders.answered(&stop[0].0, false, None), None);
+        orders.link_went();
+        assert!(orders.next().is_empty());
+    }
+
+    #[test]
+    fn a_file_goes_in_pieces_under_a_name_every_computer_can_have() {
+        let folder = tempfile::tempdir().unwrap();
+        let picture = folder.path().join(".env");
+        std::fs::write(&picture, vec![7; PIECE_BYTES + 1]).unwrap();
+        assert!(can_go(&picture));
+        let bytes = read(&picture).unwrap();
+        let sent: Vec<(usize, bool)> = pieces(&picture, &bytes, "t")
+            .filter_map(|ask| match ask {
+                Ask::Upload { from, last, .. } => Some((from, last)),
+                _ => None,
+            })
             .collect();
-        assert_eq!(said, [say("next", &[])]);
+        assert_eq!(sent, [(0, false), (PIECE_BYTES, true)]);
+        assert_eq!(name_there(&picture), ".env");
+        assert_eq!(name_there(Path::new("/here/9:41\n.png")), "9-41-.png");
+    }
+
+    #[test]
+    fn what_is_no_file_or_too_large_a_one_is_not_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let film = folder.path().join("Film.mov");
+        let made = File::create(&film).unwrap();
+        made.set_len(BESIDE_MOST_BYTES as u64 + 1).unwrap();
+        let gone = folder.path().join("gone.png");
+        for file in [film.as_path(), folder.path(), &gone] {
+            assert!(!can_go(file) && read(file).is_none(), "{file:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_is_not_waited_for() {
+        let folder = tempfile::tempdir().unwrap();
+        let pipe = folder.path().join("picture.png");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let (told, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || told.send((can_go(&pipe), read(&pipe))));
+        let looked = heard.recv_timeout(std::time::Duration::from_secs(10));
+        assert_eq!(looked.expect("it is not opened"), (false, None));
     }
 
     #[test]
     fn a_file_of_that_computer_s_own_is_named_and_one_from_here_goes_there_first() {
-        let folder = tempfile::tempdir().unwrap();
-        let mine = folder.path().join("mine.md");
-        std::fs::write(&mine, "mine").unwrap();
+        let mine = PathBuf::from("/here/mine.md");
         let own = |file: &Path| {
             let theirs = file.strip_prefix("/kept").ok()?;
             Some(format!("/there/{}", theirs.display()))
@@ -345,12 +485,10 @@ mod tests {
         let files = [PathBuf::from("/kept/a b.md"), mine];
         orders.name("s1", &files, own);
         let asks = orders.next();
-        let Some(Ask::Upload { token, .. }) = asks.first() else {
-            panic!("the file from here goes first");
-        };
-        orders.answered(token, true, Some("/tmp/mine.md".to_owned()));
+        let token = file_token(&asks);
+        orders.answered(&token, true, Some("/tmp/mine.md".to_owned()));
         let asks = orders.next();
-        let Some(Ask::Type { text, .. }) = asks.first() else {
+        let Some(Due::Ask(Ask::Type { text, .. })) = asks.first() else {
             panic!("then both are named");
         };
         assert_eq!(text, "/there/a\\ b.md /tmp/mine.md ");

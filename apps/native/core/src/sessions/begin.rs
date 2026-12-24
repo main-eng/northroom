@@ -33,6 +33,7 @@ use crate::board::Frame;
 use crate::menus::{Entry, Menu};
 use crate::strings::{self, key};
 use crate::terminal::agent::Agent;
+use crate::terminal::launch::Elsewhere;
 use crate::Relock;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -187,24 +188,68 @@ struct Waiting(BTreeMap<String, First>);
 /// computer says which session it is.
 static ASKED: Mutex<BTreeMap<String, First>> = Mutex::new(BTreeMap::new());
 
+/// What was said to another computer and not taken there, until the box it came from has it
+/// again: by the session's id, or under no name what an empty tab's box said.
+static GIVEN_BACK: Mutex<BTreeMap<String, First>> = Mutex::new(BTreeMap::new());
+
+/// What was said in `session` was not taken: its box gets it back, or the empty tab's when it runs
+/// no more.
+pub(crate) fn give_back(session: Option<&Elsewhere>, first: First) {
+    let id = session.map(Elsewhere::id).unwrap_or_default();
+    let mut given_back = GIVEN_BACK.relock();
+    let before = given_back.remove(&id).unwrap_or_default();
+    given_back.insert(id, before.then(first));
+    drop(given_back);
+    // The box is drawn with it.
+    crate::notify_changed();
+}
+
+/// The session asked for by `token` was not started: what was said to start it goes back.
+pub(crate) fn refused(token: &str) {
+    let first = ASKED.relock().remove(token);
+    if let Some(first) = first {
+        give_back(None, first);
+    }
+}
+
 /// The computer with `key` started `session` for what was asked by `token`: what was said to
 /// start it is the first thing said in it.
 pub(crate) fn started(token: &str, key: &str, session: &str) {
     let Some(first) = ASKED.relock().remove(token) else {
         return;
     };
-    let far = crate::terminal::launch::Elsewhere {
+    let far = Elsewhere {
         computer: key.to_owned(),
         session: session.to_owned(),
     };
     WAITING.relock().0.insert(far.id(), first);
 }
 
+impl First {
+    /// This, and `next` after it.
+    fn then(mut self, next: Self) -> Self {
+        self.words = self.before(&next.words);
+        self.files.extend(next.files);
+        self
+    }
+
+    /// Its words with what is `typed` in the box by now after them.
+    pub fn before(&self, typed: &str) -> String {
+        match (self.words.is_empty(), typed.is_empty()) {
+            (_, true) => self.words.clone(),
+            (true, _) => typed.to_owned(),
+            _ => format!("{}\n\n{typed}", self.words),
+        }
+    }
+}
+
 impl Waiting {
-    /// Keeps `first` for session `id`, and lets go of those kept for a session that is not
-    /// among `open` any more: it ended before its conversation showed.
+    /// Keeps `first` for session `id`, and lets go of those kept for a session of this computer's
+    /// that is not among `open` any more: it ended before its conversation showed. `open` says
+    /// nothing of another computer's.
     fn keep(&mut self, id: &str, first: First, open: &[String]) {
-        self.0.retain(|kept, _| open.contains(kept));
+        self.0
+            .retain(|kept, _| open.contains(kept) || Elsewhere::of(kept).is_some());
         self.0.insert(id.to_owned(), first);
     }
 
@@ -447,6 +492,24 @@ pub fn take_first(number: u64) -> Option<First> {
         .file(number)?
         .to_owned();
     WAITING.relock().take(&id)
+}
+
+/// What another computer did not take of what was said in the empty tab's box, once: it goes back
+/// in the box, before what is typed there by now (`First::before`).
+pub fn given_back() -> Option<First> {
+    GIVEN_BACK.relock().remove("")
+}
+
+/// As `given_back`, of what was said in the conversation the terminal on screen as `number` shows.
+pub(super) fn given_back_in(number: u64) -> Option<First> {
+    // Asked with each frame, and there is hardly ever any.
+    if GIVEN_BACK.relock().is_empty() {
+        return None;
+    }
+    let shown = crate::app().shown_terminals.relock();
+    let id = shown.file(number)?.to_owned();
+    drop(shown);
+    GIVEN_BACK.relock().remove(&id)
 }
 
 #[cfg(test)]
@@ -751,5 +814,35 @@ mod tests {
         );
         assert_eq!(waiting.take("session-2"), None);
         assert_eq!(waiting.take("session-4"), Some(first("Draft the letter")));
+        // One of another computer's is not among this one's, and waits all the same.
+        waiting
+            .0
+            .insert("far-ab12-s1".to_owned(), first("Sort them"));
+        waiting.keep("session-5", first("Next"), &open(&["session-5"]));
+        assert_eq!(waiting.take("far-ab12-s1"), Some(first("Sort them")));
+    }
+
+    #[test]
+    fn what_another_computer_did_not_take_goes_back_before_what_is_typed_by_now() {
+        let first = |words: &str, file: &str| First {
+            words: words.to_owned(),
+            files: vec![PathBuf::from(file)],
+        };
+        ASKED
+            .relock()
+            .insert("t1".to_owned(), first("Fix the build", "/a.md"));
+        refused("t1");
+        refused("t1");
+        // A session that is gone has no box: its words go to the same one.
+        give_back(None, first("Then test it", "/b.md"));
+        let back = given_back().expect("it is given back");
+        assert_eq!(back.words, "Fix the build\n\nThen test it");
+        assert_eq!(back.files, [PathBuf::from("/a.md"), "/b.md".into()]);
+        assert_eq!(given_back(), None);
+        assert!(ASKED.relock().get("t1").is_none());
+
+        assert_eq!(back.before(""), back.words);
+        assert_eq!(first("One", "/a").before("two"), "One\n\ntwo");
+        assert_eq!(First::default().before("two"), "two");
     }
 }

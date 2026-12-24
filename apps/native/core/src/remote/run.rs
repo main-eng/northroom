@@ -13,15 +13,16 @@ use crate::places::with_own;
 use crate::remote::alike::Wearer;
 use crate::remote::change::{CellAt, Change, Made, Why};
 use crate::remote::devices::{Devices, Key, FILE};
+use crate::remote::done::{self, Done};
 use crate::remote::folders::{ViewSink, Views};
 use crate::remote::live::Fetch;
-use crate::remote::logs::{Follows, LogSink};
+use crate::remote::logs::{opened, Follows, LogSink};
 use crate::remote::notice::Notice;
 use crate::remote::pages::{Drawn, Pages};
 use crate::remote::pairing::Invite;
 use crate::remote::protocol::{Arrange, Item, Listing, Piece, Pressed, Stamp, Tell, Wrote};
 use crate::remote::screen::Screen;
-use crate::remote::service::{Desk, Ends, Out, Said, Service, Sink};
+use crate::remote::service::{told_path, Desk, Ends, Out, Said, Service, Sink};
 use crate::remote::tables::{Head, Row};
 use crate::sessions::history::{Part, Which};
 use crate::sessions::starts::Starts;
@@ -33,7 +34,8 @@ use crate::terminal::Terminal;
 use crate::workspace::{DriveResult, Trashed, Workspace};
 use crate::Relock;
 use northroom_link::{Event, Host, Relays, Secret};
-use std::path::{Path, PathBuf};
+use std::io::Write;
+use std::path::{Path, PathBuf, MAIN_SEPARATOR_STR};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
@@ -145,16 +147,15 @@ static LOGS: LazyLock<Follows> = LazyLock::new(Follows::default);
 static VIEWS: LazyLock<Views> = LazyLock::new(Views::default);
 
 /// The folder in the bridge's that holds the files said with messages from other computers, each
-/// in a folder of its own, so it keeps its name and never takes another's place.
+/// in a folder of its own, so it keeps its name and never takes another's place. Only the person
+/// can open them, as the conversations' logs.
 const BROUGHT: &str = "brought";
 
 fn bring_into(brought: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let now = since.map_or(0, |since| since.as_nanos());
-    let folder = brought.join(now.to_string());
-    std::fs::create_dir_all(&folder)?;
-    let path = folder.join(name);
-    std::fs::write(&path, bytes)?;
+    let path = brought.join(now.to_string()).join(name);
+    opened(&path, true)?.write_all(bytes)?;
     Ok(path)
 }
 
@@ -170,9 +171,10 @@ fn read_still(path: &Path) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
-/// The path `file` is, when it is one from the root that goes nowhere but down.
+/// The path `file` is, when it is one from the root that goes nowhere but down. A device writes `/`
+/// between names (`service::told_path`), which Windows does not read in the paths it gives whole.
 fn path_from_root(file: &str) -> Option<PathBuf> {
-    let path = PathBuf::from(file);
+    let path = PathBuf::from(file.replace('/', MAIN_SEPARATOR_STR));
     let mut parts = path.components();
     let down = parts.all(|part| !matches!(part, std::path::Component::ParentDir));
     (path.is_absolute() && down).then_some(path)
@@ -564,9 +566,7 @@ impl Desk for AppDesk {
             (terminal.and_then(Terminal::asked), folders)
         };
         let folders = folders.unwrap_or_default().into_iter();
-        row.works_in = folders
-            .filter_map(|folder| folder.into_os_string().into_string().ok())
-            .collect();
+        row.works_in = folders.filter_map(|folder| told_path(&folder)).collect();
         row.asks = asked.as_ref().map(super::protocol::asks_word);
         super::review::describe(row);
     }
@@ -646,8 +646,7 @@ impl Desk for AppDesk {
     }
 
     fn show_folders(&self, link: u64, folders: Vec<String>, sink: ViewSink) -> bool {
-        let root = with_own(|columns| columns.workspace().root().to_owned());
-        let Some(root) = root else {
+        let Some(root) = self.drive() else {
             return false;
         };
         let place = |folder: String| match folder.is_empty() {
@@ -656,6 +655,10 @@ impl Desk for AppDesk {
         };
         VIEWS.show(link, folders.into_iter().filter_map(place).collect(), sink);
         true
+    }
+
+    fn drive(&self) -> Option<PathBuf> {
+        with_own(|columns| columns.workspace().root().to_owned())
     }
 
     fn arranged(&self, link: u64) {
@@ -667,7 +670,7 @@ impl Desk for AppDesk {
     }
 
     fn walk(&self, dot_names: DotNames) -> Option<(PathBuf, Walk)> {
-        let drive = with_own(|columns| columns.workspace().root().to_owned())?;
+        let drive = self.drive()?;
         // What was found is looked at a few times a second (`Service::changes`).
         let walk = Walk::start(drive.clone(), dot_names, || ());
         Some((drive, walk))
@@ -1411,6 +1414,7 @@ impl Link {
             devices,
             crate::sessions::bridge::program().is_some(),
         );
+        service.after(Done::open(&folder.join(done::FILE)));
         // A followed session's output goes out as it is written, not with the answers. The
         // hold on the carriers is weak, so it does not keep the link alive.
         let carrying = Arc::downgrade(&carriers);

@@ -28,6 +28,7 @@ fn quiet() -> Events {
         ended: Box::new(|_, _| {}),
         opened: Box::new(|_, _| {}),
         let_go: Box::new(|_| {}),
+        failed: Box::new(|_| {}),
         look: Box::new(Worn::default()),
     }
 }
@@ -621,6 +622,185 @@ fn a_session_started_there_is_heard_of_once_by_what_was_asked() {
     let started = desk.started_in.relock().clone();
     assert_eq!(started.len(), 1);
     assert!(started[0].ends_with("/Work claude"), "{started:?}");
+}
+
+/// Events that keep what failed.
+#[cfg(unix)]
+fn failing() -> (Arc<Mutex<Vec<Failed>>>, Events) {
+    let heard: Arc<Mutex<Vec<Failed>>> = Arc::default();
+    let hears = Arc::clone(&heard);
+    let events = Events {
+        failed: Box::new(move |failed| hears.relock().push(failed)),
+        ..quiet()
+    };
+    (heard, events)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_message_is_said_there_with_its_files_or_comes_back() {
+    let desk = OneTerminal::default();
+    let logs = tempfile::tempdir().unwrap();
+    *desk.logged.relock() = Some(logs.path().to_owned());
+    let (failed, events) = failing();
+    let (folder, _link, reach, seen) = with_drive(&desk, events);
+    let terminal = reach.show(&seen.key, "s1", view(), palette()).unwrap();
+    let say = |file: &Path| Order::Say {
+        text: "look".to_owned(),
+        files: vec![file.to_str().unwrap().to_owned()],
+    };
+    let hidden = folder.path().join("here/.env");
+    std::fs::write(&hidden, "A=1").unwrap();
+    assert!(terminal.order(&say(&hidden)));
+    found("it is said there", || {
+        (*desk.ordered.relock() == [say(Path::new("/there/.env"))]).then_some(())
+    });
+
+    // One that can't be sent is not taken from its box.
+    let dropped = folder.path().join("here");
+    assert!(!terminal.order(&say(&dropped)));
+    let computer = seen.name.clone();
+    let file = Failed::File {
+        computer: computer.clone(),
+        file: dropped,
+    };
+    assert_eq!(std::mem::take(&mut *failed.relock()), [file]);
+
+    // One that computer does not take brings the message back.
+    let long = folder.path().join("here").join("n".repeat(250));
+    std::fs::write(&long, "x").unwrap();
+    assert!(terminal.order(&say(&long)));
+    found("it comes back", || {
+        (!failed.relock().is_empty()).then_some(())
+    });
+    let message = Failed::Message {
+        computer,
+        session: Some((seen.key.clone(), "s1".to_owned())),
+        words: "look".to_owned(),
+        files: vec![long.clone()],
+        refused: Some(long),
+    };
+    assert_eq!(*failed.relock(), [message]);
+    assert_eq!(desk.ordered.relock().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_or_a_change_that_computer_refuses_is_told_of() {
+    let desk = OneTerminal::default();
+    "It is protected.".clone_into(&mut desk.refuses.relock());
+    let (failed, events) = failing();
+    let (folder, _link, reach, seen) = with_drive(&desk, events);
+    std::fs::write(folder.path().join("Work/Notes.md"), "# Notes").unwrap();
+    let notes = found("the file is listed", || {
+        let notes = reach.drive(&seen.key)?.0.join("Notes.md");
+        notes.exists().then_some(notes)
+    });
+    let token = reach.start(&seen.key, notes.parent().unwrap(), Some("claude"));
+    let told = |what: &str| found(what, || failed.relock().pop());
+    let start = Failed::Start {
+        computer: seen.name.clone(),
+        token: token.unwrap(),
+    };
+    assert_eq!(told("no session started"), start);
+    reach.trash(&notes).unwrap();
+    let why = "It is protected.".to_owned();
+    assert_eq!(told("it was not put in the trash"), Failed::Change { why });
+}
+
+#[cfg(unix)]
+#[test]
+fn an_early_answer_to_a_start_waits_until_it_is_known_what_was_asked() {
+    let desk = OneTerminal::default();
+    let (_folder, _link, reach, seen) = with_drive(&desk, quiet());
+    let linked = reach.inner.linked(&seen.key).unwrap();
+    std::thread::scope(|scope| {
+        // Nothing can be asked while this is held: the start is stopped as it asks.
+        let held = linked.sending.relock();
+        let start = scope.spawn(|| reach.start(&seen.key, Path::new("/"), None));
+        let waits = || linked.starting.try_lock().is_err().then_some(());
+        found("who hears the answer waits", waits);
+        drop(held);
+        assert!(start.join().unwrap().is_some());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn what_is_picked_while_a_computer_is_out_of_reach_is_said_once_it_is_back() {
+    use northroom_bridge::next::Next;
+    let desk = OneTerminal::default();
+    let model = serde_json::json!({ "configOptions": [{ "id": "model", "category": "model",
+        "currentValue": "opus", "options": [{ "value": "opus" }, { "value": "fable" }] }] });
+    let opens = Next {
+        opens: model,
+        ..Next::default()
+    };
+    desk.offers.relock().next = [("claude-acp".to_owned(), opens.kept())].into();
+    let (folder, link, reach, seen) = with_drive(&desk, quiet());
+    found("it says what it can start", || reach.starts(&seen.key));
+    drop(link);
+    found("it is out of reach", || {
+        let standing = reach.computers()[0].standing;
+        (standing != Standing::Connected).then_some(())
+    });
+    reach.start_with(&seen.key, "claude-acp", "model", "fable");
+    let at = folder.path().canonicalize().unwrap().join("there");
+    let socket = folder.path().join("h.sock");
+    let _link = found("it serves again", || {
+        let link = Link::open(&at, Some(&socket), "Desk".to_owned(), desk.clone()).unwrap();
+        link.listens_here().then_some(link)
+    });
+    found("it is told", || {
+        let next = Next::of(&desk.offers.relock().next["claude-acp"]);
+        (next.opens["configOptions"][0]["currentValue"] == "fable").then_some(())
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn another_folder_chosen_there_as_the_drive_shows_here() {
+    let desk = OneTerminal::default();
+    let (folder, _link, reach, seen) = with_drive(&desk, quiet());
+    let listed = |name: &str| {
+        let (drive, called) = reach.drive(&seen.key)?;
+        (drive.join("Plan.md").exists() && called == name).then_some(drive)
+    };
+    std::fs::write(folder.path().join("Work/Plan.md"), "work").unwrap();
+    found("the drive is listed", || listed("Work"));
+    // It holds the same, and is another folder all the same.
+    let other = folder.path().canonicalize().unwrap().join("Films");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::rename(folder.path().join("Work/Plan.md"), other.join("Plan.md")).unwrap();
+    *desk.drive.relock() = Some(other.clone());
+    let drive = found("the other is", || listed("Films"));
+    std::fs::write(other.join("New.md"), "new").unwrap();
+    found("and followed", || {
+        drive.join("New.md").exists().then_some(())
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_listing_in_parts_is_taken_once_it_is_whole() {
+    let desk = OneTerminal::default();
+    let (folder, _link, reach, seen) = with_drive(&desk, quiet());
+    let (drive, _) = found("its drive is known", || {
+        reach.drive(&seen.key).filter(|(_, name)| name == "Work")
+    });
+    let data = crate::remote::logs::packed(br#"[{"name":"Long.md","size":4,"changed":5}]"#);
+    let at = folder.path().canonicalize().unwrap().join("Work");
+    let linked = reach.inner.linked(&seen.key).unwrap();
+    let (first, rest) = data.split_at(data.len() / 2);
+    for (part, more) in [(first, true), (rest, false)] {
+        assert!(!drive.join("Long.md").exists());
+        let told = serde_json::json!({ "type": "listing", "folder": "", "at": at, "data": part,
+            "more": more });
+        reach.inner.told(&linked, told.to_string().as_bytes());
+    }
+    found("it is here", || {
+        drive.join("Long.md").exists().then_some(())
+    });
 }
 
 /// A socket in front of another, which cuts every connection through it when told to: a link

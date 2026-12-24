@@ -1025,6 +1025,17 @@ pub fn conversation_draft(number: u64) -> String {
     screen::shown(number, |shown| shown.draft.clone()).unwrap_or_default()
 }
 
+/// What is in the message box of terminal `number` once it has back what another computer did not
+/// take of what was said in it, files too; `None` when there is nothing to give back.
+pub fn conversation_given_back(number: u64) -> Option<String> {
+    screen::shown(number, |_| ())?;
+    let first = crate::sessions::begin::given_back_in(number)?;
+    conversation_attach(number, &first.files);
+    let words = first.before(&conversation_draft(number));
+    conversation_keep_draft(number, &words);
+    Some(words)
+}
+
 /// Keeps `text` as what is typed in the message box of terminal `number`.
 pub fn conversation_keep_draft(number: u64, text: &str) {
     screen::shown(number, |shown| shown.keep_draft(text, Instant::now()));
