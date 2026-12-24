@@ -14,9 +14,13 @@
 #   scripts/review-record.sh tag <version>
 #     Makes the annotated tag v<version> on HEAD when the record ends at HEAD, its base is the
 #     last release tag or older, and core/Cargo.toml at HEAD is <version>. Pushes nothing.
+#   scripts/review-record.sh tag-unreviewed <version>
+#     Makes the tag on HEAD without a review, for a release the owner wants out quickly. The tag
+#     says so. The version is still checked.
 #   scripts/review-record.sh verify <tag> [<commit>]
 #     Refuses unless <tag> is annotated and names the commit it points at (and <commit>, when
-#     given) as reviewed. The release workflows run this on the tag they build.
+#     given) as reviewed, or as released without a review. The release workflows run this on the
+#     tag they build.
 #
 # The record is `northroom-release-review` in the checkout's git folder: never committed, since
 # a commit after the review is what the record guards against.
@@ -68,13 +72,26 @@ write_record() {
   echo "recorded: $base..$reviewed is reviewed"
 }
 
-make_tag() {
+# Refuses unless v<version> can be made on <head>.
+check_version() {
   version=$1
+  head=$2
   echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' || refuse "'$version' is not X.Y.Z or X.Y.Z-rc.N"
-  head=$(commit_of HEAD)
   manifest_version=$(git show "$head:apps/native/core/Cargo.toml" | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)
   [ "${version%%-rc.*}" = "$manifest_version" ] || refuse "core/Cargo.toml at HEAD is $manifest_version, not ${version%%-rc.*}"
   ! git rev-parse --verify --quiet "refs/tags/v$version" >/dev/null || refuse "v$version already exists"
+}
+
+make_unreviewed_tag() {
+  head=$(commit_of HEAD)
+  check_version "$1" "$head"
+  git tag -a "v$version" -m "Northroom $version" -m "Unreviewed-commit: $head" "$head"
+  echo "made v$version, not reviewed; push it with: git push origin v$version"
+}
+
+make_tag() {
+  head=$(commit_of HEAD)
+  check_version "$1" "$head"
   [ -f "$record" ] || refuse "nothing is reviewed yet: run /release-review"
   reviewed=$(record_field commit)
   if [ "$reviewed" != "$head" ]; then
@@ -96,19 +113,23 @@ verify_tag() {
   [ "$(git cat-file -t "refs/tags/$tag" 2>/dev/null)" = tag ] \
     || refuse "$tag is not an annotated tag; a release tag is made by scripts/review-record.sh tag"
   tagged=$(commit_of "refs/tags/$tag")
-  reviewed=$(git cat-file tag "refs/tags/$tag" | sed -n 's/^Reviewed-commit: //p' | head -1)
-  [ -n "$reviewed" ] || refuse "$tag names no reviewed commit; a release tag is made by scripts/review-record.sh tag"
-  [ "$reviewed" = "$tagged" ] || refuse "$tag is on $tagged, but the review read $reviewed"
+  named=$(git cat-file tag "refs/tags/$tag" | sed -nE '/^(Reviewed|Unreviewed)-commit: /p' | head -1)
+  [ -n "$named" ] || refuse "$tag names no commit; a release tag is made by scripts/review-record.sh tag"
+  [ "${named#*: }" = "$tagged" ] || refuse "$tag is on $tagged, but names ${named#*: }"
   if [ $# -gt 1 ]; then
     [ "$2" = "$tagged" ] || refuse "this run is on $2, but $tag is on $tagged"
   fi
-  echo "ok: $tag is the commit the release review read"
+  case "$named" in
+    Un*) echo "ok: $tag is released without a review, as the tag says" ;;
+    *) echo "ok: $tag is the commit the release review read" ;;
+  esac
 }
 
 case "${1:-}" in
   status) [ $# -le 2 ] || refuse "usage: review-record.sh status [<base tag>]"; show_status "${2:-}" ;;
   write) [ $# -eq 4 ] || refuse "usage: review-record.sh write <base tag> <from> <commit>"; write_record "$2" "$3" "$4" ;;
   tag) [ $# -eq 2 ] || refuse "usage: review-record.sh tag <version>"; make_tag "$2" ;;
+  tag-unreviewed) [ $# -eq 2 ] || refuse "usage: review-record.sh tag-unreviewed <version>"; make_unreviewed_tag "$2" ;;
   verify) [ $# -ge 2 ] && [ $# -le 3 ] || refuse "usage: review-record.sh verify <tag> [<commit>]"; shift; verify_tag "$@" ;;
-  *) refuse "usage: review-record.sh status|write|tag|verify (see the top of this file)" ;;
+  *) refuse "usage: review-record.sh status|write|tag|tag-unreviewed|verify (see the top of this file)" ;;
 esac

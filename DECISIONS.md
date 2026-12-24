@@ -143,6 +143,7 @@ reason it was rejected.
 - Install only if three checks pass: the SHA-512 matches the feed, the signing key matches the running app's (the key, not the certificate name), and the signed version equals the offered version.
 - Publishing is the owner's manual step. Scripts never upload.
 - A release is the commit the release review read. `/release-review` (`.claude/workflows/release-review.js`) has four Claude reviewers (logic, security, Windows and Linux, these decisions) and Codex read every commit since the last release tag, reports only the findings another agent reproduces, and records the commit. `apps/native/scripts/review-record.sh tag` makes the release tag only on that commit, and the Mac and Linux release workflows refuse a tag that doesn't name its own commit as reviewed. A fix made after the review is reviewed in turn, its commits alone.
+- The owner may release without a review when speed matters more (`review-record.sh tag-unreviewed`, 2026-12-23): the tests pass on a Mac first, and the tag says it was not reviewed.
 - The app takes only the newest `v<version>` release, so a release holds every platform's files. Each version must be higher than the last.
 - Never open a release build from its output folder: it has the installed app's bundle id.
 - Mac: always sign with the same Apple team. A notarytool 403 "required agreement is missing" means accepting the Developer Program agreement, not replacing the certificate.
