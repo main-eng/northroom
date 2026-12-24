@@ -121,7 +121,7 @@ async fn endpoint(secret: &Secret, relays: &Relays, accepts: bool) -> Result<End
     if accepts {
         builder = builder.alpns(vec![PROTOCOL.to_vec()]);
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     if tests::far::apart() {
         let only = if accepts { "[::1]:0" } else { "127.0.0.1:0" };
         builder = builder
