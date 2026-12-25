@@ -174,6 +174,11 @@ impl Version {
             wal: stamp(&beside(path, "-wal")),
         }
     }
+
+    /// Whether the app itself wrote to it between `before` and now.
+    pub fn is_written_since(&self, before: &Self) -> bool {
+        self.revision != before.revision
+    }
 }
 
 // MARK: View reads

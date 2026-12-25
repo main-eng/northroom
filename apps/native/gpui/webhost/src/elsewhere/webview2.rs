@@ -431,7 +431,8 @@ impl Engine {
                 .AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
         }
         self.listen()?;
-        for script in setup.scripts.iter().cloned().chain([bridge_script(SEND)]) {
+        // The scripts may post as they begin.
+        for script in std::iter::once(bridge_script(SEND)).chain(setup.scripts.iter().cloned()) {
             self.add_script(&script).await?;
         }
         Ok(())

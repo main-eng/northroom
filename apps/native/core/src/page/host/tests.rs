@@ -992,6 +992,36 @@ fn a_page_is_told_once_when_something_else_changes_a_database_it_asked() {
     assert!(!page.data_changed());
 }
 
+/// A job says it has begun and then what came of it, some milliseconds apart: the second write
+/// lands while the page reads the first.
+#[test]
+fn a_change_made_while_a_page_s_query_runs_is_in_its_answer_or_told() {
+    let fixture = fixture();
+    let page = Host::page(&fixture.root.join("scenes/a.html"), &fixture.resources);
+    let file = fixture.root.join("scenes/live.sqlite");
+    asked(&page, "live.sqlite", json!([["CREATE TABLE t (i)", []]]));
+    let open = |file: &Path| {
+        let patience = std::time::Duration::from_secs(20);
+        crate::sheets::sqlite::Connection::open(file, Access::Writes, patience).expect("open")
+    };
+    // A reader holds up no writer then, as with every live source. Its log stays while it is open.
+    let source = open(&file);
+    assert!(source.run("PRAGMA journal_mode = WAL").is_ok());
+    asked(&page, "live.sqlite", json!([["SELECT 1", []]]));
+    page.data_changed();
+    let slow = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000000) \
+                SELECT (SELECT count(*) FROM t) AS had, count(*) FROM n";
+    let writes = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        assert!(open(&file).run("INSERT INTO t VALUES (1)").is_ok());
+    });
+    // One statement: several together keep every writer out.
+    let answer = asked(&page, "live.sqlite", json!([[slow, []]])).to_string();
+    writes.join().expect("written");
+    let seen = answer.contains("\"had\":1");
+    assert!(seen || page.data_changed(), "{answer}");
+}
+
 /// An agent's look at a widget runs the page, which often writes as it starts.
 #[test]
 fn a_page_that_is_only_looked_at_changes_no_database() {

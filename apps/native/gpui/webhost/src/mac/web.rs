@@ -405,8 +405,8 @@ fn replaced(error: &NSError) -> bool {
 }
 
 /// A non-persistent web view configuration for `files`: the page host's scheme, autoplay and
-/// window rules from the core, `scripts` injected first in every frame, then the bridge with
-/// `events` as its handler.
+/// window rules from the core, and first in every frame the bridge with `events` as its handler,
+/// then `scripts`, which may post as they begin.
 pub fn configuration(
     files: &Rc<Files>,
     scripts: &[String],
@@ -443,7 +443,7 @@ pub fn configuration(
         }
         configuration.setAllowsAirPlayForMediaPlayback(web.airplay);
         let controller = configuration.userContentController();
-        for script in scripts.iter().map(String::as_str).chain([BRIDGE_SCRIPT]) {
+        for script in std::iter::once(BRIDGE_SCRIPT).chain(scripts.iter().map(String::as_str)) {
             let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
                 WKUserScript::alloc(main),
                 &NSString::from_str(script),

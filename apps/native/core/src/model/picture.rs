@@ -1,6 +1,6 @@
 //! A model's pictures (its textures) decoded through the system, as every picture is
 //! (ADR-0004): Image I/O on a Mac, WIC on Windows, and on Linux the reader the shell draws
-//! pictures with. The pixels come out as stored, with no colour conversion, as a browser hands
+//! pictures with, which also reads what a Windows has no codec for (WebP). The pixels come out as stored, with no colour conversion, as a browser hands
 //! them to WebGL for three.js: a normal map's numbers are not colours.
 
 use super::gltf::Picture;
@@ -17,6 +17,16 @@ pub fn decode(bytes: &[u8]) -> Option<Picture> {
 
 #[cfg(target_os = "linux")]
 pub fn decode(bytes: &[u8]) -> Option<Picture> {
+    read(bytes)
+}
+
+#[cfg(target_os = "windows")]
+pub fn decode(bytes: &[u8]) -> Option<Picture> {
+    through_wic(bytes).or_else(|| read(bytes))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read(bytes: &[u8]) -> Option<Picture> {
     use image::ImageDecoder as _;
     let decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -40,7 +50,7 @@ pub fn decode(bytes: &[u8]) -> Option<Picture> {
 /// WIC reads pictures from files here, so the bytes are written to one first, in a folder of
 /// the app's own, and read back through the reader every picture on Windows goes through.
 #[cfg(target_os = "windows")]
-pub fn decode(bytes: &[u8]) -> Option<Picture> {
+fn through_wic(bytes: &[u8]) -> Option<Picture> {
     use std::io::Write as _;
     let folder = std::env::temp_dir().join("Northroom model pictures");
     std::fs::create_dir_all(&folder).ok()?;

@@ -28,7 +28,8 @@ Skins, SVGs, fonts, pictures, documents and every path an agent names are untrus
 
 - Read on the thread that draws. A pipe, `/dev/zero`, a link or a huge file hangs the app, and
   hangs it at every start when a setting names it (1.13.0: an SVG `<image href="/dev/zero">`, a
-  pipe named as a picture). Open only plain files, and read no more than a limit.
+  pipe named as a picture). Open only plain files, and read no more than a limit. An open made
+  only to watch a file waits on a pipe too (1.17.0: a pipe named as a database's `-wal`).
 - A size taken from what a file says (its metadata, a header, a link's target) instead of what is
   read, and compressed data inflated to its end (1.13.0: a WOFF2 Brotli bomb).
 - A link where the app writes a file: replace it, never write through it (1.13.0).
@@ -95,6 +96,11 @@ The Mac a review runs on never runs this code.
 - A menu opened from a control near the window's foot: it is moved up to fit, under the pointer.
   Try it with a press held and let go, not only a click's two events in one turn (2026-12-22:
   the start box's menu closed as it opened).
+- Something shown that lies behind another: what a notice opens must also put away what is over it
+  (1.17.0: on the phone, a tapped notice opened the inbox behind Files).
+- An exception made for assistive technology that takes away a safeguard. Ask for what such a
+  person does do: WebKit marks their press as trusted (1.17.0: with VoiceOver on, a page on the
+  phone could open websites unasked).
 - A view that fills its own ground, or draws to the edge of its room, over a skin's scene: it
   hides the glass or scrolls past the pane's end. `kit::scene::live()` says there is glass under
   it (2026-12-22: tables, web pages, and the field typed in on a page).
@@ -109,7 +115,11 @@ The Mac a review runs on never runs this code.
   second view leaves the keyboard with the first. A hidden view must neither take keys nor show
   through another view, including a full-screen movie.
 - A double press, whose second press meets the control the first one left (1.6.1: send became
-  stop).
+  stop), or one that comes: what a page can have shown under the pointer takes no press at first
+  (1.17.0: a page's error, and Fix, which starts an agent). The phone has its own copy of each
+  such control: a fix on one is looked for on the other (1.17.0: Send became Stop there).
+- A place to press made larger. What lies over it and beside it had those presses: a drag over the
+  words of a text box, the edge of a neighbour (1.17.0: selecting words turned Home's pages).
 - A wheel's handler that asks whether its hitbox is hovered. GPUI calls nothing hovered while the
   last input was a key, so a scroll begun right after typing is dropped until the pointer moves:
   ask `should_handle_scroll`, as `screens::on_bubble_over` does for a scroll (2026-12-21: typing
@@ -117,6 +127,10 @@ The Mac a review runs on never runs this code.
 - A request answered after its owner ended goes to nobody, or to another with the same number
   (1.6.1).
 - A failure that hides what was showing. A link that fails keeps the page (1.8.0).
+- A script that posts as it begins, injected before what it posts through: the message is lost
+  without a word (1.17.0). Check a notice that comes also goes, and comes again.
+- A stamp of a file taken after it was read hides a write made meanwhile. Keep the one taken
+  before, unless the app itself wrote (1.17.0: a widget kept a job's first answer).
 - A press, a file or an address that is handed on and dropped: by a handler that takes only the
   kinds it knows, or an answer nobody waits for. Whoever hands it on hears what came of it, or
   it is said (1.16.0: web links went nowhere while Northroom was the default browser).
@@ -142,6 +156,12 @@ The Mac a review runs on never runs this code.
 - Keep pending edits through closing a view, a disconnect and a failed write. Confirm each batch
   only after saving it. Test two writers changing the same paragraph and a retry after a restart.
 
+- A change made before the file it goes into was read writes over what the file says. Hold it, and
+  make it again on what was read (1.17.0: `Phone tabs.json`).
+- A limit on how many run at once, where the one that is ended is in sight. End the furthest, and
+  none for one no nearer (1.17.0: widgets on the phone).
+- A thing marked as done when it was begun or seen, so a failure is never tried again (1.17.0: an
+  alarm that did not ring silenced the next, a theme's painting stayed missing).
 - Two sessions writing one file or folder at once. Write in a folder of its own and rename it
   into place (1.6.1).
 - A nearly full disk. Delete what is being replaced before fetching its successor, when nothing

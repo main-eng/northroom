@@ -63,18 +63,13 @@ pub fn at_rest(air: &Air, both: bool, tint: [f32; 4], edge: [f32; 4], veil: f32)
     numbered((0, 0), air, both, &stage, Moment::default()).to_vec()
 }
 
-/// The depth in `rgba` as the shader reads it (`eased`), as a PNG.
-pub fn depth(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
-    let swapped = |pixels: &[u8]| -> Vec<u8> {
-        let each = pixels.as_chunks::<4>().0.iter();
-        each.flat_map(|&[a, b, c, d]| [c, b, a, d]).collect()
-    };
-    let eased = eased(&Pixels {
-        width,
-        height,
-        bgra: swapped(rgba),
-    });
-    crate::deck::picture::encode_png(width, height, &swapped(&eased.bgra))
+/// `depth` as the shader reads it (`eased`), as a PNG.
+pub fn depth(depth: &Pixels) -> Vec<u8> {
+    let mut eased = eased(depth);
+    for pixel in eased.bgra.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    crate::deck::picture::encode_png(eased.width, eased.height, &eased.bgra)
 }
 
 #[cfg(test)]
@@ -112,13 +107,18 @@ mod tests {
 
     #[test]
     fn a_depth_goes_with_what_is_near_in_red_and_its_sharp_edge_in_green() {
-        let rgba: Vec<u8> = (0..200 * 4)
+        let bgra: Vec<u8> = (0..200 * 4)
             .flat_map(|at| {
                 let tone = if at % 200 == 100 { 200 } else { 0 };
                 [tone, tone, tone, 255]
             })
             .collect();
-        let png = depth(200, 4, &rgba);
+        let (width, height) = (200, 4);
+        let png = depth(&Pixels {
+            width,
+            height,
+            bgra,
+        });
         let read = crate::model::picture::decode(&png).expect("a picture");
         let at = |x: usize| &read.rgba[(200 * 2 + x) * 4..][..2];
         assert_eq!(at(100)[1], 200);

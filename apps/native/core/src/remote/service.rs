@@ -1993,6 +1993,12 @@ impl Service {
             return Vec::new();
         }
         linked.drive_look_told = Some(look.clone());
+        let mut look = look;
+        for widget in &mut look.widgets.pages {
+            if let Some(path) = told_path(&widget.path) {
+                widget.path = path.into();
+            }
+        }
         vec![Out::Tell(link, Tell::DriveLook { look })]
     }
 

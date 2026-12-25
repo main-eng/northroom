@@ -238,7 +238,7 @@ impl Render for Button {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|button, _, _, cx| {
-                    button.pressed = true;
+                    button.pressed = button.enabled;
                     cx.notify();
                 }),
             )

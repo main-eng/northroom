@@ -102,6 +102,10 @@ impl Reads {
     }
 }
 
+/// The most databases watched at once. Each may hold a file handle, of which a program has few, and
+/// a page can name any number.
+const MOST_ASKED: usize = 32;
+
 /// The open pages, the next page id, and the databases they queried.
 #[derive(Default)]
 pub struct Pages(Vec<Page>, u64, Vec<PathBuf>);
@@ -147,6 +151,9 @@ impl Pages {
     pub fn asked(&mut self, file: &Path) -> bool {
         let joins = !self.2.iter().any(|known| known == file);
         if joins {
+            if self.2.len() == MOST_ASKED {
+                self.2.remove(0);
+            }
             self.2.push(file.to_owned());
         }
         joins
@@ -225,6 +232,17 @@ mod tests {
         assert!(!reads.changed(), "told once");
         touch(&art, 2_000);
         assert!(reads.changed());
+    }
+
+    #[test]
+    fn however_many_databases_a_page_names_the_latest_few_are_watched() {
+        let mut pages = Pages::default();
+        for at in 0..1_000 {
+            assert!(pages.asked(Path::new(&format!("/drive/{at}.db"))));
+        }
+        let logs = pages.logs();
+        assert_eq!(logs.len(), MOST_ASKED);
+        assert!(logs.contains(&PathBuf::from("/drive/999.db-wal")));
     }
 
     #[test]

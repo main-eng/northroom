@@ -203,11 +203,15 @@ mod held {
         }
 
         fn join(&self, path: &Path) -> io::Result<File> {
-            // Opened for its events alone, a file does not keep its disk from being ejected.
+            // Opened for its events alone, a file does not keep its disk from being ejected. A
+            // pipe in its place would hold a plain open for ever.
             let file = File::options()
                 .read(true)
-                .custom_flags(libc::O_EVTONLY)
+                .custom_flags(libc::O_EVTONLY | libc::O_NONBLOCK)
                 .open(path)?;
+            if !file.metadata()?.is_file() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
             submit(
                 self.queue.as_raw_fd(),
                 &event(
@@ -335,5 +339,24 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
+    }
+
+    /// A folder unpacked from anywhere can hold a pipe under a log's name.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_pipe_in_the_place_of_a_log_holds_nothing_up() {
+        use std::os::unix::ffi::OsStrExt;
+        let folder = tempfile::tempdir().expect("temp dir");
+        let log = folder.path().join("prices.db-wal");
+        let named = std::ffi::CString::new(log.as_os_str().as_bytes()).expect("a path");
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+        let (done, waits) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut watch = FolderWatch::start(|| {}).expect("watch");
+            watch.watch_held(&[log]);
+            let _ = done.send(());
+        });
+        assert!(waits.recv_timeout(Duration::from_secs(20)).is_ok());
     }
 }

@@ -188,7 +188,7 @@ impl Painting {
     fn glass(&self) -> bool {
         let path = match self {
             Self::File(path) => path.as_str(),
-            _ => "",
+            Self::None | Self::Bundled(..) => "",
         };
         northroom_core::skin::is_scene(Path::new(path))
     }

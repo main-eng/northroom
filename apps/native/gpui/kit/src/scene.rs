@@ -10,7 +10,7 @@ use crate::svg_picture::Drawn;
 use crate::theme::{Token, color};
 use gpui::{Bounds, Pixels, Window, px};
 use northroom_core::Relock;
-use northroom_core::scene::{Air, Art, Pane, Pixels as Read, Stage, View};
+use northroom_core::scene::{Air, Art, DEPTH_DETAIL, Pane, Pixels as Read, Stage, View};
 use northroom_core::skin::{Painted, ShownScene, shown_scene};
 use northroom_core::window::widgets::SPACE;
 use std::cell::RefCell;
@@ -28,8 +28,6 @@ pub(crate) const APART: f32 = GAP / 2.0;
 pub const RADIUS: f32 = 12.0;
 /// The picture is read at the most detail a window shows of it.
 const DETAIL: u32 = 3840;
-/// The depth needs no more pixels than this.
-const DEPTH_DETAIL: u32 = 960;
 
 /// The scene's thread, while the skin in use has one. The reader hands it what it read.
 static VIEW: Mutex<Option<Arc<View>>> = Mutex::new(None);

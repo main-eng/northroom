@@ -923,7 +923,15 @@ impl Widgets {
         }
         over(|tile| tile)
             .map(On::Widget)
-            .or_else(|| within(self.tab).then_some(On::Home))
+            .or_else(|| within(self.ground()).then_some(On::Home))
+    }
+
+    /// Where Home itself is pressed and pulled: all of the tab past the sidebar's edge, which a
+    /// press there takes hold of. The message box over it keeps its own presses (`Begin`).
+    fn ground(&self) -> Rect {
+        let past = f64::from(super::sidebar::EDGE_REACH.1);
+        let Rect { x, y, .. } = self.tab;
+        Rect::new(x + past, y, self.tab.width - past, self.tab.height)
     }
 
     /// What is at `at` on the bar.
@@ -1694,8 +1702,7 @@ impl Render for Widgets {
             .child(
                 canvas(
                     move |_, window, cx| {
-                        // One place to press: all of the tab, whose message box is over it.
-                        let home = placing.read(cx).tab.bounds();
+                        let home = placing.read(cx).ground().bounds();
                         window.insert_hitbox(home, HitboxBehavior::Normal)
                     },
                     move |_, home, window, cx| {

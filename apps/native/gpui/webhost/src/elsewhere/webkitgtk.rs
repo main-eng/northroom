@@ -204,7 +204,8 @@ impl Engine {
         let list = network_block().await?;
         let web = setup.files.core.web();
         let content = UserContentManager::new();
-        for script in setup.scripts.iter().cloned().chain([bridge_script(SEND)]) {
+        // The scripts may post as they begin.
+        for script in std::iter::once(bridge_script(SEND)).chain(setup.scripts.iter().cloned()) {
             content.add_script(&UserScript::new(
                 &script,
                 UserContentInjectedFrames::AllFrames,

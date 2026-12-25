@@ -24,6 +24,9 @@ const SURFACE: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 /// The numbers of the shader's `Scene`.
 const FLOATS: usize = 40 + MOST_LIGHTS * 8 + 4 + MOST_PANES * 8;
 
+/// A depth needs no more pixels on its long side than this.
+pub const DEPTH_DETAIL: u32 = 960;
+
 /// Pixels in the window's colour space: blue, green, red, alpha.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pixels {

@@ -405,16 +405,24 @@ impl Shot {
         };
         match (picture, &theme.veil) {
             (Some(_), Some(veil)) => {
-                let frost = Frost::of(&canvas, width, height);
+                let sharp = canvas.clone();
                 for pixel in &mut canvas {
                     mix(pixel, paints.ground, veil.scene as f32);
                 }
-                let glass = |x: f32, y: f32| {
-                    let mut seen = frost.at(x, y);
+                let veiled = |mut seen: Colour| {
                     mix(&mut seen, paints.ground, veil.alpha as f32);
                     seen
                 };
-                self.lay_glass(&mut canvas, width, &paints, glass);
+                if veil.glass {
+                    let frost = Frost::of(&sharp, width, height);
+                    let glass = |x: f32, y: f32| veiled(frost.at(x, y));
+                    self.lay_glass(&mut canvas, width, &paints, glass);
+                } else {
+                    self.each_pane(&mut canvas, width, 1.0, |pixel, (x, y), away, _| {
+                        let under = sharp[y as usize * width + x as usize];
+                        mix(pixel, veiled(under), (0.5 - away).clamp(0.0, 1.0));
+                    });
+                }
             }
             // A frame drawn without a scene has its panels in it.
             _ if self.glass => self.lay_panels(&mut canvas, width, &paints),

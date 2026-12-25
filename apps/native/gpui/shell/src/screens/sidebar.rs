@@ -29,7 +29,7 @@ use std::rc::Rc;
 /// How far either side of the line above the sessions list a press takes hold of it.
 const LINE_REACH: f32 = 3.0;
 /// How far inside the sidebar's right edge, and past it, a press takes hold of the edge.
-const EDGE_REACH: (f32, f32) = (4.0, 3.0);
+pub const EDGE_REACH: (f32, f32) = (4.0, 3.0);
 /// How far the rows are inside their pane of glass over a skin's scene, clear of its corners.
 const INSIDE_GLASS: f32 = 6.0;
 

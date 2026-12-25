@@ -4,7 +4,7 @@
 // offers to have it put right (`page::faults`). A page reports what it caught itself with
 // reportError(error). The shell defines window.__nrPost(message).
 (function () {
-  // As long as a page waits for an answer to a press before it calls it a failure.
+  // `faults::FOLLOWS`.
   var FOLLOWS_MS = 30000;
   var NAME_MOST = 60;
   var STACK_LINES = 4;

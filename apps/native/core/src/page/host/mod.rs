@@ -1351,7 +1351,14 @@ impl Host {
         if log.asked.get(&file).is_some_and(|known| *known != before) {
             log.asked_changed = true;
         }
-        log.asked.insert(file.clone(), Version::of(&file));
+        // A call that wrote nothing leaves a change made while it ran to be told.
+        let now = Version::of(&file);
+        let known = if now.is_written_since(&before) {
+            now
+        } else {
+            before
+        };
+        log.asked.insert(file.clone(), known);
         drop(log);
         if let Some(told) = &self.database_asked {
             told(&file);

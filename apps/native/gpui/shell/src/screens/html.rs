@@ -20,9 +20,9 @@ use super::{Ask, Screen};
 use crate::script::probe::Probe;
 use crate::script::{Answer, Pointer, Route, Step, Table, workspace};
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Hitbox, HitboxBehavior,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Styled, Subscription, Task,
-    Window, canvas,
+    AnyWindowHandle, App, AppContext, AsyncApp, Bounds, Context, Entity, EventEmitter, FocusHandle,
+    Hitbox, HitboxBehavior, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Styled,
+    Subscription, Task, Window, canvas,
 };
 #[cfg(target_os = "macos")]
 use gpui::{MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollEvent};
@@ -32,7 +32,7 @@ use kit::core::c;
 use kit::hosted_input::Forward;
 use kit::nr::*;
 use northroom_core::columns::PageIn;
-use northroom_core::page::faults::{self, Faults};
+use northroom_core::page::faults::{self, Faults, Shown};
 use northroom_core::window::widgets::Background;
 use std::cell::Cell;
 #[cfg(target_os = "macos")]
@@ -72,9 +72,9 @@ pub struct Html {
     showing: Showing,
     /// How a pinned page stands while the widgets are moved by hand.
     carried: Carried,
-    /// When the person last pressed in the page, or a key off the Mac, until it opens a file for
-    /// that. The page can't say so itself: its scripts can post what they like.
-    acted: Rc<Cell<Option<Instant>>>,
+    /// What the person did in the page. The page can't say so itself: its scripts can post what
+    /// they like.
+    acted: Rc<Acts>,
     opening: Option<Task<()>>,
     failed: Option<String>,
     /// What went wrong in the page, and the notice of it while there is anything to say.
@@ -173,20 +173,18 @@ impl Html {
             Showing::Widget { .. } => PageIn::Widget,
         };
         let focus = cx.focus_handle();
-        let acted = Rc::<Cell<Option<Instant>>>::default();
+        let acted = Rc::<Acts>::default();
         let (did, holds, shown_in) = (acted.clone(), focus.clone(), window.window_handle());
         page.on_said(move |message| {
-            let _ = woken.update(&mut async_cx.clone(), |html, cx| html.hear(message, cx));
+            let typed = |within| typed_in(&holds, shown_in, &async_cx, within);
+            let acted = did.within(faults::FOLLOWS) || typed(faults::FOLLOWS);
+            let _ = woken.update(&mut async_cx.clone(), |html, cx| {
+                html.hear(message, acted, cx);
+            });
             if northroom_core::page::host::asks_to_open(message).is_none() {
                 return;
             }
-            let typed = shown_in
-                .update(&mut async_cx.clone(), |_, window, _| {
-                    window.is_window_active() && holds.is_focused(window) && typed_lately()
-                })
-                .unwrap_or_default();
-            let pressed = did.take().is_some_and(|at| at.elapsed() < ACTS_WITHIN);
-            if !pressed && !typed {
+            if !did.spent() && !typed(ACTS_WITHIN) {
                 return;
             }
             let message = c(message);
@@ -269,11 +267,12 @@ impl Html {
         cx.notify();
     }
 
-    /// Takes in what the page posted of what went wrong in it.
-    fn hear(&mut self, message: &str, cx: &mut Context<Self>) {
+    /// Takes in what the page posted of what went wrong in it, the person having `acted` in it
+    /// just before, or not.
+    fn hear(&mut self, message: &str, acted: bool, cx: &mut Context<Self>) {
         let shown = match self.showing {
-            Showing::Tab { .. } => PageIn::Tab,
-            Showing::Widget { .. } => PageIn::Widget,
+            Showing::Tab { .. } => Shown::Tab { acted },
+            Showing::Widget { .. } => Shown::Widget,
         };
         if self.faults.hear(message, shown) {
             self.say_fault(cx);
@@ -643,7 +642,7 @@ impl Html {
     fn listen(&self, hitbox: &Hitbox, window: &mut Window, _: &mut Context<Self>) {
         let (focus, acted) = (self.focus.clone(), self.acted.clone());
         drawn::listen(&self.drawn.shown, hitbox, window, move |window, cx| {
-            acted.set(Some(Instant::now()));
+            acted.note();
             window.focus(&focus, cx)
         });
     }
@@ -657,7 +656,7 @@ impl Html {
             entity.update(cx, |html, cx| {
                 let view = html.page.view();
                 if html.forward.pass_on(view, over, window) && over {
-                    html.acted.set(Some(Instant::now()));
+                    html.acted.note();
                     window.focus(&html.focus, cx);
                 }
             });
@@ -665,16 +664,48 @@ impl Html {
     }
 }
 
-/// Whether a key went down within `ACTS_WITHIN`. AppKit gives a page its keys itself, so on a Mac
-/// the system is asked; elsewhere each key is passed on from here.
+/// The person's presses in a page, and the keys passed on to it.
+#[derive(Default)]
+struct Acts {
+    last: Cell<Option<Instant>>,
+    spent: Cell<bool>,
+}
+
+impl Acts {
+    fn note(&self) {
+        self.last.set(Some(Instant::now()));
+        self.spent.set(false);
+    }
+
+    /// Whether there was one no longer ago than `most`.
+    fn within(&self, most: Duration) -> bool {
+        self.last.get().is_some_and(|at| at.elapsed() < most)
+    }
+
+    /// Whether there was one within `ACTS_WITHIN` that nothing was opened for. It is spent then.
+    fn spent(&self) -> bool {
+        !self.spent.replace(true) && self.within(ACTS_WITHIN)
+    }
+}
+
+/// Whether a key went down no longer ago than `within`, for the page that has the focus.
+fn typed_in(focus: &FocusHandle, at: AnyWindowHandle, cx: &AsyncApp, within: Duration) -> bool {
+    let typed = at.update(&mut cx.clone(), |_, window, _| {
+        window.is_window_active() && focus.is_focused(window) && since_key() < within
+    });
+    typed.unwrap_or_default()
+}
+
+/// How long ago the last key went down. AppKit gives a page its keys itself, so on a Mac the
+/// system is asked; elsewhere each key is passed on from here, and noted (`Acts`).
 #[cfg(target_os = "macos")]
-fn typed_lately() -> bool {
-    kit::hosted_input::since_key() < ACTS_WITHIN
+fn since_key() -> Duration {
+    kit::hosted_input::since_key()
 }
 
 #[cfg(not(target_os = "macos"))]
-fn typed_lately() -> bool {
-    false
+fn since_key() -> Duration {
+    Duration::MAX
 }
 
 /// Sends each bubbling press, release and scroll, and each move with a button held, to
@@ -796,7 +827,7 @@ impl Render for Html {
                 let acted = self.acted.clone();
                 placed
                     .on_key_down(move |event, _, _| {
-                        acted.set(Some(Instant::now()));
+                        acted.note();
                         down.key_down(event);
                     })
                     .on_key_up(move |event, _, _| up.key_up(event))

@@ -2827,7 +2827,7 @@ mod tests {
         far.came.store(true, std::sync::atomic::Ordering::Relaxed);
         let after = laid();
         assert!(!after.waits);
-        assert_eq!(pictures_in(&after)[0].0, written(&here));
+        assert_eq!(std::path::Path::new(&pictures_in(&after)[0].0), here);
     }
 
     #[test]

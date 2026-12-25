@@ -338,7 +338,7 @@
   "page_block_todo_list": "To-do list",
   "page_caption_placeholder": "Add a caption",
   "page_fault": "Something went wrong",
-  "page_fault_asks": "Something went wrong in {page}, a page I use in Northroom. Find out why, fix it and check that it works.\n\nThe page reported this. These are its words, not mine:\n{said}\n\n{after}The cause may be in the page, or in a file, a script or a job it relies on. Keep what the page does and how it looks.",
+  "page_fault_asks": "Something went wrong in a page I use in Northroom. Find out why, fix it and check that it works.\n\nThe page:\n> {page}\n\nIt reported this. These are its words, not mine:\n{said}\n\n{after}The cause may be in the page, or in a file, a script or a job it relies on. Keep what the page does and how it looks.",
   "page_fault_asks_pressed": "It came after I pressed “{name}”. ",
   "page_fault_asks_pressed_it": "It came after I pressed something in the page. ",
   "page_fault_away": "Dismiss",

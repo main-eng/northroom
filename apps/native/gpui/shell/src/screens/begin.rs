@@ -665,6 +665,10 @@ impl Render for Begin {
             move |screen, window, cx| screen.paint_says(says, arrow, window, cx),
             cx,
         );
+        // A drag over the words selects them, and pulls nothing behind the box. A swipe over it is
+        // Home's still.
+        let ground =
+            kit::controls::placed("begin-box", cx.entity_id(), at).block_mouse_except_scroll();
         let drop = kit::controls::placed("begin-drop", cx.entity_id(), at).on_drop(cx.listener(
             |screen, dropped: &ExternalPaths, window, cx| {
                 screen.attach(dropped.paths(), cx);
@@ -682,6 +686,7 @@ impl Render for Begin {
             }))
             .capture_key_down(cx.listener(Self::microphone_key))
             .on_key_up(cx.listener(Self::microphone_key_up))
+            .child(ground)
             .child(self.field.clone())
             .child(drop)
             .child(lists)

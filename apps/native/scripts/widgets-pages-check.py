@@ -78,6 +78,18 @@ PULLS = [
 ]
 
 
+# A drag over the words in the message box selects them, a press held there is not held on Home,
+# where it would begin the editing and give the keys to the widgets, and the sidebar's edge is
+# dragged from its right-hand part too: none of them is a pull.
+BESIDES = [
+    "wait", "wait", f"click:{BOX}", "text:hello there", "drag:760:750:560:750", "wait", "shot:selected",
+    f"down:{BOX}", "wait", "wait", f"up:{BOX}", "wait", "key:right", "wait", "shot:held",
+    "down:241:400", "move:230:400", "move:200:400", "wait", "shot:narrowed", "up:200:400",
+    "wait", "shot:narrow",
+]
+NARROWED = (215, 300)
+
+
 def colour(shot, point):
     x, y = point
     crop = f"scale=1280:800,crop=6:6:{x - 3}:{y - 3},scale=1:1"
@@ -133,7 +145,8 @@ def main():
     with ThreadPoolExecutor() as runs:
         swiped = runs.submit(run, "swipes", SWIPES, 32)
         pulled = runs.submit(run, "pulls", PULLS, 56)
-        swiped, pulled = swiped.result(), pulled.result()
+        beside = runs.submit(run, "besides", BESIDES, 24)
+        swiped, pulled, beside = swiped.result(), pulled.result(), beside.result()
     expect(swiped, {
         "first": first, "second": second, "down": second, "back": first, "end": first,
         "wheeled": second, "rolled": second, "unwheeled": first, "dotted": second,
@@ -150,6 +163,9 @@ def main():
         "edited": second, "edited-back": second, "edited-empty": empty, "edited-key": second,
         "ended": second,
     })
+    expect(beside, {"selected": first, "held": first, "narrowed": first, "narrow": first})
+    if colour(beside / "shots/narrowed.png", NARROWED) != "red":
+        raise SystemExit("The sidebar did not follow the drag of its edge")
     print("Swipes, pulls, arrow keys, dots and carrying to a page passed. See the pictures too.")
 
 

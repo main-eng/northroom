@@ -17,6 +17,27 @@ fn read(settings: &Settings) {
     }
 }
 
+/// The window draws a depth of a thousand pixels or so, however many a theme's has.
+#[test]
+fn a_depth_goes_no_larger_than_it_is_drawn() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("depth.png");
+    let (width, height) = (6000, 40);
+    let grey = vec![255; width as usize * height as usize * 4];
+    let png = crate::deck::picture::encode_png(width, height, &grey);
+    std::fs::write(&path, png).expect("written");
+    let mut shelf = Shelf::default();
+    let name = shelf.depth(&path).expect("a depth");
+    let made = shelf.now.iter().find(|art| art.name == name);
+    let made = made.and_then(|art| art.made.clone()).expect("made");
+    let read = crate::model::picture::decode(&made).expect("a picture");
+    assert!(
+        read.width <= 2 * crate::scene::DEPTH_DETAIL,
+        "{}",
+        read.width
+    );
+}
+
 #[test]
 fn a_phone_dresses_in_the_theme_in_use_in_both_modes() {
     let folder = tempfile::tempdir().expect("folder");

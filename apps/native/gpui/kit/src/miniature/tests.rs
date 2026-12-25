@@ -117,7 +117,8 @@ fn a_painting_is_sharp_beside_the_glass_and_frosted_under_it() {
     };
     let mut window = shot();
     window.points = 800.0;
-    let made = window.painted(&theme(Some([128; 3])), Some(&picture), 80);
+    let mut theme = theme(Some([128; 3]));
+    let made = window.painted(&theme, Some(&picture), 80);
     let step = |x: usize| (pixel(&made, x, 45)[0] - pixel(&made, x + 1, 45)[0]).abs();
     assert!(step(10) > 0.9, "sharp: {}", step(10));
     assert!(step(60) < 0.05, "frosted: {}", step(60));
@@ -126,6 +127,12 @@ fn a_painting_is_sharp_beside_the_glass_and_frosted_under_it() {
         glass[2] > glass[0],
         "under the theme's blue tint: {glass:?}"
     );
+    // A film, and any picture off a Mac, shows sharp behind a plain veil.
+    let veil = theme.veil.as_mut().expect("a veil");
+    (veil.glass, veil.alpha) = (false, 0.5);
+    let made = window.painted(&theme, Some(&picture), 80);
+    let step = (pixel(&made, 60, 45)[0] - pixel(&made, 61, 45)[0]).abs();
+    assert!((step - 0.5).abs() < 0.02, "veiled: {step}");
 }
 
 #[test]

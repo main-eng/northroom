@@ -140,8 +140,11 @@ fn as_measured(pixels: &Pixels) -> crate::skin::picture::Pixels<'_> {
 }
 
 fn decoded(path: &Path) -> Option<Pixels> {
-    let bytes = crate::skin::file_at_most(path, ART_MOST_BYTES)?;
-    let read = crate::model::picture::decode(&bytes)?;
+    pixels(&crate::skin::file_at_most(path, ART_MOST_BYTES)?)
+}
+
+fn pixels(bytes: &[u8]) -> Option<Pixels> {
+    let read = crate::model::picture::decode(bytes)?;
     let mut bgra = read.rgba;
     for pixel in bgra.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
@@ -153,12 +156,20 @@ fn decoded(path: &Path) -> Option<Pixels> {
     })
 }
 
-/// `pixels` halved until its long side is at most twice `most`: enough to measure colours in.
+/// `pixels` halved until its long side is at most twice `most`.
 fn smaller(mut pixels: Pixels, most: u32) -> Pixels {
     while pixels.width.max(pixels.height) > most * 2 {
         pixels = pixels.halved();
     }
     pixels
+}
+
+/// How a file of the theme goes to a phone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Goes {
+    AsItIs,
+    /// As something made from it.
+    Made,
 }
 
 /// The art of the looks being made, with that of the last ones, whose names need no working out
@@ -172,14 +183,14 @@ struct Shelf {
 impl Shelf {
     /// The name of the file at `path`, sent as it is.
     fn file(&mut self, path: &Path) -> Option<String> {
-        self.put(path, false, |bytes| Some((name_of(&bytes), None)))
+        self.put(path, Goes::AsItIs, |bytes| Some((name_of(&bytes), None)))
     }
 
     /// The name of the depth at `path`, sent as the shader reads it.
     fn depth(&mut self, path: &Path) -> Option<String> {
-        self.put(path, true, |bytes| {
-            let read = crate::model::picture::decode(&bytes)?;
-            let made = crate::scene::sent::depth(read.width, read.height, &read.rgba);
+        self.put(path, Goes::Made, |bytes| {
+            let depth = smaller(pixels(&bytes)?, crate::scene::DEPTH_DETAIL);
+            let made = crate::scene::sent::depth(&depth);
             Some((name_of(&made), Some(Arc::new(made))))
         })
     }
@@ -204,7 +215,7 @@ impl Shelf {
     fn put(
         &mut self,
         path: &Path,
-        made: bool,
+        goes: Goes,
         read: impl FnOnce(Vec<u8>) -> Option<(String, Option<Arc<Vec<u8>>>)>,
     ) -> Option<String> {
         let from = Some((path.to_path_buf(), Stamp::of(path)?));
@@ -212,7 +223,7 @@ impl Shelf {
             .now
             .iter()
             .chain(&self.before)
-            .find(|art| art.from == from && art.made.is_some() == made);
+            .find(|art| art.from == from && art.made.is_some() == (goes == Goes::Made));
         let art = match known {
             Some(art) => art.clone(),
             None => {
@@ -334,7 +345,7 @@ fn colors(theme: &Theme, glass: bool) -> std::collections::BTreeMap<&'static str
             let (colour, alpha) = match token.on_glass() {
                 OnGlass::Clear if glass => (own, 0.0),
                 OnGlass::OfText(share) if glass => (text, f64::from(share)),
-                _ => (own, alpha),
+                OnGlass::Itself | OnGlass::Clear | OnGlass::OfText(_) => (own, alpha),
             };
             let alpha = (alpha * 255.0).round() as u8;
             let colour = format!("{}{alpha:02x}", hex(oklch_to_srgb8(colour)));

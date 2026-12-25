@@ -6,7 +6,7 @@
 use gpui::{
     AppContext, Bounds, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Render, Role, StatefulInteractiveElement, Styled,
-    Subscription, Window, canvas, px,
+    Subscription, Task, Window, canvas, px,
 };
 use kit::controls::button::{Button, Look, Pressed, Words as Label};
 use kit::controls::close::{self, Shown, State};
@@ -44,6 +44,8 @@ pub struct FaultNotice {
     /// hears that it came.
     over: Option<Part>,
     _heard: Vec<Subscription>,
+    /// Has the button take presses once the notice has been in sight a while.
+    _settles: Option<Task<()>>,
 }
 
 impl EventEmitter<Answer> for FaultNotice {}
@@ -56,7 +58,22 @@ impl FaultNotice {
             inset: 10.0,
         };
         let asks = words.fix_hint.is_some();
-        let fix = asks.then(|| cx.new(|_| Button::new(Look::Primary, label)));
+        let fix = asks.then(|| {
+            cx.new(|_| Button {
+                enabled: false,
+                ..Button::new(Look::Primary, label)
+            })
+        });
+        let settles = fix.as_ref().map(|fix| {
+            let fix = fix.downgrade();
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(faults::SETTLES).await;
+                let _ = fix.update(cx, |fix, cx| {
+                    fix.enabled = true;
+                    cx.notify();
+                });
+            })
+        });
         let mut heard = Vec::new();
         if let Some(fix) = &fix {
             heard.push(cx.subscribe(fix, |_, _, _: &Pressed, cx| cx.emit(Answer::Fix)));
@@ -71,6 +88,7 @@ impl FaultNotice {
             away: State::Resting,
             over: None,
             _heard: heard,
+            _settles: settles,
         }
     }
 
@@ -211,8 +229,7 @@ impl Render for FaultNotice {
 mod tests {
     use super::*;
     use gpui::{Modifiers, TestAppContext, VisualTestContext, point, size};
-    use northroom_core::columns::PageIn;
-    use northroom_core::page::faults::Faults;
+    use northroom_core::page::faults::{Faults, SETTLES, Shown};
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -234,7 +251,7 @@ mod tests {
         };
         let mut faults = Faults::default();
         let message = r#"{"type":"error","kind":"script","text":"boom"}"#;
-        assert!(faults.hear(message, PageIn::Widget));
+        assert!(faults.hear(message, Shown::Widget));
         let fault = faults.first().expect("it was heard").clone();
         let (notice, cx) = cx.add_window_view(|_, cx| FaultNotice::new(words, &fault, cx));
         let answers = Answers::default();
@@ -278,6 +295,8 @@ mod tests {
             assert_eq!(answers.borrow().last().map(String::as_str), Some(hint));
         }
 
+        cx.executor().advance_clock(SETTLES);
+        cx.run_until_parked();
         answers.borrow_mut().clear();
         cx.simulate_click(fix.bounds().center(), Modifiers::default());
         cx.simulate_click(laid.away.bounds().center(), Modifiers::default());
@@ -287,6 +306,26 @@ mod tests {
             .filter(|did| ["fix", "away"].contains(&did.as_str()))
             .count();
         assert_eq!(did, 2, "{:?}", answers.borrow());
+    }
+
+    /// A page can throw at the first press of two, or as the pointer comes over a button that lies
+    /// where the notice will: the press that follows was not meant for the notice.
+    #[gpui::test]
+    fn a_press_as_the_notice_comes_starts_nothing(cx: &mut TestAppContext) {
+        let (notice, answers, cx) = shown(cx, Some("Claude"));
+        let fix = cx.update(|_, cx| notice.read(cx).laid.fix.expect("an agent"));
+        let at = fix.bounds().center();
+        let asked = || answers.borrow().iter().any(|did| did == "fix");
+        cx.simulate_click(at, Modifiers::default());
+        assert!(!asked());
+        // Held until the button takes presses, it is still a press that was made before.
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.executor().advance_clock(SETTLES);
+        cx.run_until_parked();
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        assert!(!asked());
+        cx.simulate_click(at, Modifiers::default());
+        assert!(asked());
     }
 
     #[gpui::test]

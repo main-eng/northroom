@@ -4,6 +4,7 @@ and that a web address another program hands the app opens in a web tab (ADR-003
 Run after building the app, the bridge and its stand-in-agent example. A press on a widget's
 button that throws must show the notice at the widget's foot, on a plain skin and on one with a
 picture, and Fix must start a session whose first words name the page, the error and the button.
+Once the file is written over, the page is another: its notice must be gone, and come at a new error.
 A page in a tab that throws as it loads must show none, one that throws at a press must, and its
 mark must put it away for good. The app launched with a web address must show that page. It needs
 FFmpeg, and keeps its pictures and logs under the printed scratch directory. The checks run side
@@ -14,11 +15,11 @@ Usage: faults-check.py [app]    (a copy from snapshot-app.sh; without one the bu
 
 import importlib.util
 import json
-import os
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -72,15 +73,26 @@ def expect(folder, y, shots):
             raise ValueError(f"{shot}: the notice {'does not show' if shows else 'shows'}")
 
 
+def write_after(folder, shot, name):
+    """Writes the page over once the picture `shot` is there, as an agent asked to mend it does,
+    with another error in it."""
+    while not (folder / f"shots/{shot}.png").exists():
+        time.sleep(0.05)
+    (folder / "drive/Money.html").write_text(PAGE.format(name=name, does="other()", runs=""))
+
+
 def check_widget(folder, app, skin=None):
     prepare(folder, skin)
+    threading.Thread(target=write_after, args=(folder, "after", "Again"), daemon=True).start()
     steps = (
         f"{SETTLES},ev:shot:home,ev:click:{BUTTON},ev:wait,ev:wait,ev:shot:broken,"
         f"ev:move:{TITLE}:{WIDGET_Y},ev:wait,ev:wait,ev:shot:told,"
-        f"ev:click:{FIX}:{WIDGET_Y},{SETTLES},ev:wait,ev:shot:asked,ev:key:t:cmd,ev:wait,ev:shot:after"
+        f"ev:click:{FIX}:{WIDGET_Y},{SETTLES},ev:wait,ev:shot:asked,ev:key:t:cmd,ev:wait,ev:shot:after,"
+        f"{SETTLES},{SETTLES},ev:shot:mended,ev:click:{BUTTON},ev:wait,ev:wait,ev:shot:again"
     )
     BEGIN.start(folder, app, steps)
-    expect(folder, WIDGET_Y, {"home": False, "broken": True, "after": False})
+    shots = {"home": False, "broken": True, "after": False, "mended": False, "again": True}
+    expect(folder, WIDGET_Y, shots)
     (said,) = BEGIN.prompts_of(BEGIN.told(folder)[0])
     for part in ["/drive/Money.html", "> ReferenceError", "missing", "Connect"]:
         if part not in said:
