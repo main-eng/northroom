@@ -197,6 +197,7 @@ impl Settings {
             page.sections.push(theme);
         }
         page.sections.push(self.text_section(language));
+        page.sections.extend(self.icon_section(language));
         let (mode, label) = match self.shown_mode() {
             Mode::Light => (Mode::Light, key::APPEARANCE_LIGHT_THEME),
             Mode::Dark => (Mode::Dark, key::APPEARANCE_DARK_THEME),
@@ -474,13 +475,20 @@ mod tests {
             .iter()
             .map(|section| section.label.as_str())
             .collect();
-        assert_eq!(labels, ["", "Text", "Light theme"]);
+        // Only a Mac's icon is the app's to change.
+        let expected: &[&str] = if cfg!(target_os = "macos") {
+            &["", "Text", "", "Light theme"]
+        } else {
+            &["", "Text", "Light theme"]
+        };
+        assert_eq!(labels, expected);
         assert!(page.control(super::super::PICTURE_ACTION).is_some());
         assert!(page.control("appearance.light.background").is_some());
         assert!(page.control("appearance.dark.background").is_none());
         settings.showing_dark = true;
         let dark = settings.page("en");
-        assert_eq!(dark.sections[2].label, "Dark theme");
+        let last = dark.sections.last().expect("sections");
+        assert_eq!(last.label, "Dark theme");
         assert!(dark.control("appearance.dark.background").is_some());
         assert!(dark.control("appearance.light.background").is_none());
         // Neither a view no one named nor the settings file changes the view.

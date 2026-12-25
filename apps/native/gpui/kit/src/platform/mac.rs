@@ -8,6 +8,7 @@ mod accessibility;
 mod alert;
 mod appkit;
 mod browser;
+mod dock;
 mod drag;
 mod files;
 mod menu_items;
@@ -24,6 +25,7 @@ pub use accessibility::{
 };
 pub use alert::{Alert, AlertStyle, run_alert};
 pub use browser::open_in_another_browser;
+pub use dock::{show_app_icon, tell_dock};
 pub use drag::drag_files_out;
 pub use files::{reveal, share};
 pub use menu_items::{added_items, hide_items, paste_items};

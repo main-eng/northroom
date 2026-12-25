@@ -89,6 +89,19 @@ the borrowed style. The style is your change, so the theme's own files stay as t
 **Picture** adjusts how much of the image shows. **Motion** stills it. **Sounds** turns the
 notifications on or off.
 
+## The app's icon
+
+On a Mac the icon in the Dock can follow the theme. In **Customize**, choose **Theme** under
+**App icon**. Northroom cuts the theme's picture round what it is of, so a skin you make has an
+icon with nothing more to draw. A theme of colours gives the icon its background and its accent.
+**Picture…** takes a picture of your own, and **Northroom** puts the black icon back. Northroom's
+four corners are on every icon.
+
+The icon stays while the app is closed. Finder keeps showing Northroom's own.
+
+In the settings file it is `"icon": "theme"` under `appearance`, or the name of a picture beside
+the settings file.
+
 ## Where skins live
 
 In the `skins` folder beside the settings file: `~/.config/northroom/skins` on a Mac. Each skin

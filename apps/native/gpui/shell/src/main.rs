@@ -7,6 +7,8 @@
 //! `effects` does the platform side of core effects, `news` carries wake-ups from other threads,
 //! and `script` runs check steps through handlers the window and screens register.
 
+#[cfg(target_os = "macos")]
+mod app_icon;
 mod effects;
 mod frame_times;
 mod keys;

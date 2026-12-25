@@ -14,6 +14,7 @@
 pub mod art;
 pub mod daylight;
 pub mod fonts;
+pub mod icon;
 pub mod library;
 pub mod picture;
 mod place;

@@ -218,6 +218,9 @@ pub enum NrSettingsActed {
     Nothing,
     /// The theme changed; redraw every view.
     ThemeChanged,
+    /// The person wants a picture of their own for the app's icon: ask for one and hand it to
+    /// `icon_from_picture`.
+    AskForIcon,
 }
 
 /// Handles use of a settings control: `action` names it and `value` is its new value
@@ -232,6 +235,9 @@ pub unsafe extern "C" fn nr_settings_act(
 ) -> NrSettingsActed {
     // SAFETY: the caller passes NUL-terminated strings.
     let (action, value) = unsafe { (text_of(action), text_of(value)) };
+    if crate::settings::appearance::icon::asks_for_a_picture(&action, &value) {
+        return NrSettingsActed::AskForIcon;
+    }
     if action.starts_with("appearance.")
         && crate::ffi::change_appearance(|settings| settings.act(&action, &value))
     {
@@ -507,6 +513,36 @@ pub unsafe extern "C" fn nr_skin_from_picture(path: *const c_char) -> bool {
             }
         }
     })
+}
+
+/// What the app's icon is to be now, or `None` for Northroom's own
+/// (`settings::appearance::icon`).
+pub fn app_icon() -> Option<crate::skin::icon::Icon> {
+    let appearance = crate::app().appearance.relock();
+    appearance.0.icon_in(appearance.0.mode(appearance.1))
+}
+
+/// Where the icon is kept once it is drawn, for the Dock to show while the app is closed
+/// (`gpui/shell/dock/NorthroomDock.m`).
+pub fn app_icon_file() -> std::path::PathBuf {
+    crate::paths::get().support.join("Dock icon.png")
+}
+
+/// Makes the picture at `path` the app's icon. Whether it did, in which case the theme is told as
+/// changed; a picture that can't be used leaves a notice.
+pub fn icon_from_picture(path: &std::path::Path) -> bool {
+    crate::ffi::change_appearance(|settings| match settings.take_icon(path) {
+        Ok(()) => true,
+        Err(error) => {
+            icon_refused(&error);
+            false
+        }
+    })
+}
+
+/// Says that a picture picked for the icon can't be used, and why.
+pub fn icon_refused(error: &std::io::Error) {
+    theme_refused(crate::strings::key::APPEARANCE_ICON_REFUSED, error);
 }
 
 /// Called when the system switches between light and dark. Users who follow the system get its

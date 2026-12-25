@@ -48,6 +48,7 @@ pub const ACCENTS: [(&str, Key, Option<&str>); 9] = [
 pub mod changes;
 pub mod following;
 pub mod hands;
+pub mod icon;
 mod online;
 mod presets;
 pub mod sharing;
@@ -389,6 +390,10 @@ pub struct Settings {
     pub font: String,
     #[serde(rename = "codeFont", skip_serializing_if = "String::is_empty")]
     pub code_font: String,
+    /// The app's icon: empty for Northroom's own, `icon::THEME` for the theme in use, or the name
+    /// of a picture beside the settings file (`icon`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub icon: String,
     /// When the person last changed any of it, on this computer or another of theirs, in
     /// milliseconds since 1970 (`following`): 0 when they never did. The app remembers it on its
     /// own.
@@ -446,6 +451,7 @@ impl Default for Settings {
             text_size: crate::window::text_size::ACTUAL,
             font: String::new(),
             code_font: String::new(),
+            icon: String::new(),
             since: 0,
             other: serde_json::Map::new(),
             showing_dark: false,
@@ -1142,6 +1148,7 @@ impl Settings {
             text::SIZE_ACTION => self.choose_text_size(value),
             text::FONT_ACTION => text::choose(&mut self.font, value),
             text::CODE_FONT_ACTION => text::choose(&mut self.code_font, value),
+            icon::ACTION => self.choose_icon(value),
             STYLE_ACTION => self.style_own_skin(value),
             RESET_ACTION => self.reset(value),
             sharing::VERSION_ACTION => self.swap_version(),
@@ -1411,7 +1418,8 @@ impl Settings {
             || self.motion != read.motion
             || self.text_size != read.text_size
             || self.font != read.font
-            || self.code_font != read.code_font;
+            || self.code_font != read.code_font
+            || self.icon != read.icon;
         if differs {
             self.tried_from = None;
             if self.skin != read.skin || self.pair != read.pair {
@@ -1434,6 +1442,7 @@ impl Settings {
             self.text_size = read.text_size;
             self.font = read.font;
             self.code_font = read.code_font;
+            self.icon = read.icon;
             self.rotate_as(read.rotate);
         }
         self.other = read.other;

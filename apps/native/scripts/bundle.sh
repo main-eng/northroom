@@ -11,6 +11,9 @@
 #     MacOS/northroom-scribe        writes down what is said to a message box (ADR-0022)
 #     MacOS/northroom-host          Northroom with no window, for a machine reached through SSH
 #                                   (ADR-0019)
+#     PlugIns/NorthroomDock.docktileplugin
+#                                   shows the icon the person chose while the app is closed
+#                                   (ADR-0027), compiled here from gpui/shell/dock
 #     Resources/Northroom.icns      the app icon
 #     Resources/SceneHost/          the page host's pinned GSAP, three.js and fonts
 #                                   (gpui/webhost/resources), found relative to Contents/MacOS
@@ -76,6 +79,7 @@ cat >"$app/Contents/Info.plist" <<PLIST
 <dict>
   <key>CFBundleExecutable</key><string>Northroom</string>
   <key>CFBundleIconFile</key><string>Northroom</string>
+  <key>NSDockTilePlugIn</key><string>NorthroomDock.docktileplugin</string>
   <key>CFBundleIdentifier</key><string>$identifier</string>
   <key>CFBundleName</key><string>Northroom</string>
   <key>CFBundleDisplayName</key><string>Northroom</string>
@@ -164,6 +168,30 @@ PLIST
 # system libraries load.
 if [ "$identity" = - ]; then timestamp=--timestamp=none; else timestamp=--timestamp; fi
 sign() { said=$(codesign --force --options runtime "$timestamp" --sign "$identity" "$@" 2>&1) || { echo "$said" >&2; return 1; }; }
+# The Dock loads this into a process of the system's. It is Objective-C, as the Dock asks for a
+# class by name, and the only code here that isn't Rust.
+dock="$app/Contents/PlugIns/NorthroomDock.docktileplugin"
+mkdir -p "$dock/Contents/MacOS"
+xcrun clang -fobjc-arc -Os -Wall -Werror -bundle -framework AppKit -mmacosx-version-min=14.0 \
+  -o "$dock/Contents/MacOS/NorthroomDock" "$here/gpui/shell/dock/NorthroomDock.m"
+cat >"$dock/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>NorthroomDock</string>
+  <key>CFBundleIdentifier</key><string>$identifier.dock</string>
+  <key>CFBundleName</key><string>NorthroomDock</string>
+  <key>CFBundlePackageType</key><string>BNDL</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleVersion</key><string>$version</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSPrincipalClass</key><string>NorthroomDockTile</string>
+</dict>
+</plist>
+PLIST
+sign "$dock"
 # The keeper is signed first, as code inside the app; it needs no entitlement of its own.
 sign --identifier "$identifier.keeper" "$app/Contents/MacOS/northroom-keeper"
 # So is the bridge, which starts a session's agent as its own child.
@@ -177,7 +205,7 @@ sign --entitlements "$here/gpui/shell/Northroom.entitlements" "$app"
 codesign --deep --strict --verify "$app"
 
 # Fail on any non-system library or build machine path.
-left=$(for binary in "$app/Contents/MacOS/"*; do loads "$binary"; rpaths "$binary"; done | grep -v -e '^/System/' -e '^/usr/lib/' || true)
+left=$(for binary in "$app/Contents/MacOS/"* "$dock/Contents/MacOS/"*; do loads "$binary"; rpaths "$binary"; done | grep -v -e '^/System/' -e '^/usr/lib/' || true)
 if [ -n "$left" ]; then
   echo "the bundle loads libraries or names paths that are not the system's:" >&2
   echo "$left" >&2

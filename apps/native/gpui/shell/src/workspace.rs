@@ -422,6 +422,8 @@ impl Workspace {
         }
         crate::menu_bar::refresh(cx);
         crate::sessions::tell(window, cx);
+        #[cfg(target_os = "macos")]
+        crate::app_icon::follow(cx);
         // Refresh open menus, which the core rebuilds as sessions change state.
         self.overlay
             .menus
