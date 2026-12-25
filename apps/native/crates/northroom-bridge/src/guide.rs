@@ -24,7 +24,9 @@ panel for another program instead, unless they ask for one or are working on suc
 widget_guide first, write the file, look at it with see_widget until it looks right, then pin it \
 yourself with pin_widget. When they want one moved, resized or gone, use arrange_widgets or \
 unpin_widget. Change what is pinned only when they ask for something that needs it, and say what \
-you changed. To show them any other file you made, call open_file; it opens in Northroom.";
+you changed. To show them any other file you made, call open_file; it opens in Northroom. The tabs \
+of Northroom on their phone are in Phone tabs.json at the top of their folder: widget_guide says how \
+to change them.";
 
 /// How a widget is made, as `widget_guide` answers.
 pub const GUIDE: &str = r#"# Making a Northroom widget
@@ -88,6 +90,25 @@ made-up entries. Start empty, with a line that says what to do.
 ## Time
 A page out of sight has its timers slowed. Keep the time a countdown ends and work out what is
 left from `Date.now()`.
+
+## On the phone
+Northroom on their phone shows the same widgets, and each page of Home after the first is a tab
+there. To name, order, add or hide its tabs, change `Phone tabs.json` at the top of their folder: the
+phone follows it at once. Keep what you were not asked to change. When there is no such file yet,
+make it with all the tabs they are to have, five at most:
+
+```json
+{ "tabs": [
+  { "show": "home" },
+  { "show": ["Trading/Brief.html", "Trading/Today.html"], "name": "Trading", "icon": "bolt" },
+  { "show": "Tasks/To do.html", "name": "To do", "icon": "checklist" },
+  { "show": "inbox" },
+  { "show": "files", "hidden": true }
+] }
+```
+
+`show` is home, inbox, files, the path of a file from there, or a list of widgets, for the page of
+Home they are pinned to. `icon` is the name of an SF Symbol. A tab with `hidden` is not in the bar.
 
 ## Then
 Call see_widget, look at the pictures, and fix what is cut off, cramped, empty or hard to read.

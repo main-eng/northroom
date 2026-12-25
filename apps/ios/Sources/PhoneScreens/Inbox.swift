@@ -5,7 +5,10 @@ import SwiftUI
 /// to something and each new file of the folders the person follows. A row not yet opened has a
 /// dot and a heavier name. The pencil starts a conversation.
 struct InboxScreen: View {
+    /// It is open over another screen, and closes.
+    var closes = false
     @Environment(Phone.self) private var phone
+    @Environment(\.dismiss) private var dismiss
     /// The session, chat or file on screen, when one is.
     @State private var path = NavigationPath()
     @State private var settings = false
@@ -66,6 +69,9 @@ struct InboxScreen: View {
             }
             .toolbar {
                 ToolbarItem(placement: .principal) { Text("").accessibilityHidden(true) }
+                if closes {
+                    ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button("Compose", systemImage: "square.and.pencil") { composing = true }
                 }

@@ -6,6 +6,8 @@ import SwiftUI
 public struct Root: View {
     /// The tab in sight, by its id.
     @State private var tab = BarTab.home.id
+    /// The inbox or the files, open over the tabs when they have none.
+    @State private var over: BarTab?
     @State private var phone = Phone()
     @State private var lock = Lock()
     @Environment(\.scenePhase) private var phase
@@ -23,19 +25,25 @@ public struct Root: View {
                     ForEach(phone.bar.tabs) { tab in
                         screen(of: tab)
                             .tabItem { Label(tab.title, systemImage: tab.icon) }
-                            .badge(tab.what == .inbox ? phone.waiting : 0)
+                            .badge(tab.id == inbox ? phone.waiting : 0)
                             .tag(tab.id)
                     }
                 }
                 .onChange(of: phone.bar.tabs.map(\.id)) { _, ids in
                     if !ids.contains(tab) { tab = BarTab.home.id }
                 }
+                #if os(iOS)
+                    .fullScreenCover(item: $over) { opened($0) }
+                #else
+                    .sheet(item: $over) { opened($0) }
+                #endif
             }
         }
         .modifier(Skinned(looks: phone.looks))
         .environment(phone)
         .onChange(of: Notices.shared.tapped, initial: true) { _, session in
-            if session != nil { tab = BarTab.inbox.id }
+            guard session != nil else { return }
+            if inbox == BarTab.inbox.id { tab = inbox } else { over = .inbox }
         }
         // The system camera opens a scanned pairing link here too.
         .onOpenURL { url in Task { await phone.pair(link: url.absoluteString) } }
@@ -58,9 +66,18 @@ public struct Root: View {
         }
     }
 
+    /// The tab that says how many sessions wait for the person: Home when the inbox has none.
+    private var inbox: String {
+        phone.bar.tabs.contains { $0.what == .inbox } ? BarTab.inbox.id : BarTab.home.id
+    }
+
+    @ViewBuilder private func opened(_ tab: BarTab) -> some View {
+        if tab.what == .inbox { InboxScreen(closes: true) } else { FilesScreen(closes: true) }
+    }
+
     @ViewBuilder private func screen(of tab: BarTab) -> some View {
         switch tab.what {
-        case .home, .page: HomeScreen(tab: tab)
+        case .home, .page: HomeScreen(tab: tab) { over = $0 }
         case .inbox: InboxScreen()
         case .files: FilesScreen()
         case .file(let path):

@@ -78,11 +78,11 @@ struct TabsTests {
     @Test func twoPagesMadeOneLeaveOneTab() {
         var bar = Bar()
         bar.take(home(first, ["/d/A.html"], ["/d/B.html"]))
-        let (a, b) = (bar.tabs[1].id, bar.tabs[2].id)
+        let a = bar.tabs[1].id
         bar.take(home(first, ["/d/A.html", "/d/B.html"]))
         #expect(bar.tabs.map(\.id) == ["home", a, "inbox", "files"])
         bar.take(home(first, ["/d/A.html"], ["/d/B.html"]))
-        #expect(bar.tabs.map(\.id) == ["home", a, b, "inbox", "files"])
+        #expect(titles(bar) == ["Home", "A", "B", "Inbox", "Files"] && bar.tabs[1].id == a)
     }
 
     @Test func whatThePersonArrangedStays() {
@@ -112,12 +112,71 @@ struct TabsTests {
         #expect(titles(bar) == ["Home", "Trading Desk", "Files", "Inbox", "A"])
     }
 
-    @Test func homeAndTheInboxCantBeTakenOut() {
+    @Test func onlyHomeCantBeTakenOut() {
         var bar = Bar()
         bar.remove("home")
         bar.remove("inbox")
         bar.remove("files")
+        #expect(titles(bar) == ["Home"] && bar.off.map(\.id) == ["inbox", "files"])
+        bar.take(file: [.inbox])
         #expect(titles(bar) == ["Home", "Inbox"] && bar.off.map(\.id) == ["files"])
+    }
+
+    /// What the person arranges here is what the file then says, and another phone reads.
+    @Test func theFileSaysWhatTheBarIs() throws {
+        var bar = Bar()
+        let home = home(first, trading, ["/d/A.html"])
+        bar.take(home)
+        bar.name(bar.tabs[1].id, "Markets")
+        bar.symbol(bar.tabs[1].id, "bolt")
+        bar.remove("files")
+        bar.add(file: "Tasks/To do.html")
+        let data = TabsFile.data(of: bar.entries, top: "/d")
+        let text = String(decoding: data, as: UTF8.self)
+        #expect(
+            text.contains(
+                #"{"icon":"bolt","name":"Markets","show":["Trading Desk/Brief.html","Trading Desk/Trade today.html"]}"#
+            ))
+        #expect(text.contains(#"{"show":"Tasks/To do.html"}"#) && text.contains(#"{"hidden":true,"show":"files"}"#))
+        var other = Bar()
+        other.take(home)
+        other.take(file: try #require(TabsFile.tabs(in: data, top: "/d")))
+        #expect(titles(other) == titles(bar) && other.tabs.map(\.icon) == bar.tabs.map(\.icon))
+        #expect(other.off.map(\.title) == ["Files"])
+        // The same again changes nothing.
+        let before = bar
+        bar.take(file: TabsFile.tabs(in: data, top: "/d"))
+        #expect(bar == before)
+        // Without the file the bar follows Home alone.
+        bar.take(file: nil)
+        #expect(titles(bar) == ["Home", "Trading Desk", "A", "Inbox", "Files"])
+    }
+
+    /// An agent writes the file by hand, and need not get all of it right.
+    @Test func whatAnAgentWritesIsRead() throws {
+        var bar = Bar()
+        bar.take(home(first, trading))
+        let id = bar.tabs[1].id
+        let written = """
+            {"tabs": [{"show": ["Trading Desk/Brief.html"], "name": "Markets", "icon": "no.such.symbol"},
+              {"show": "Files"}, {"show": "Notes/Plan.md", "name": ""}, {"show": "Notes/Plan.md"}]}
+            """
+        bar.take(file: try #require(TabsFile.tabs(in: Data(written.utf8), top: "/d")))
+        #expect(titles(bar) == ["Home", "Markets", "Files", "Plan"])
+        #expect(bar.tabs[1].id == id && bar.tabs[1].widgets == trading)
+        // There is no such symbol, so it has its own.
+        #expect(bar.tabs[1].icon == "chart.line.uptrend.xyaxis")
+        #expect(bar.off.map(\.title) == ["Inbox"])
+        #expect(TabsFile.tabs(in: Data(), top: "/d") == nil)
+        #expect(TabsFile.tabs(in: Data(#"{"tabs":[{"show":3}]}"#.utf8), top: "/d") == nil)
+    }
+
+    /// More than five are asked for: what does not fit waits to be added.
+    @Test func theFileMaySayTooMany() {
+        var bar = Bar()
+        bar.take(file: ["A", "B", "C", "D", "E"].map { .file("\($0).md") } + [.home])
+        #expect(titles(bar) == ["A", "B", "C", "D", "Home"])
+        #expect(bar.off.map(\.title) == ["E", "Inbox", "Files"])
     }
 
     @Test func theBarIsReadBackAsItWasKept() throws {
@@ -126,5 +185,64 @@ struct TabsTests {
         bar.name(bar.tabs[1].id, "Markets")
         bar.add(file: "Notes/Plan.md")
         #expect(try JSONDecoder().decode(Bar.self, from: JSONEncoder().encode(bar)) == bar)
+    }
+
+    /// The computer lists the drive's top, with the tabs' file as of `changed`.
+    private func listing(_ changed: Int?) throws -> Tell {
+        let file = changed.map { #"{"name":"Phone tabs.json","size":9,"changed":\#($0)},"# } ?? ""
+        let list = Data("[\(file){\"name\":\"Tasks\",\"folder\":true,\"size\":0,\"changed\":0}]".utf8)
+        let packed = try (list as NSData).compressed(using: .zlib) as Data
+        return .listing(folder: "", at: "/d", part: packed.base64EncodedString(), more: false)
+    }
+
+    /// The person and an agent change the tabs at once: what is in the file is what shows.
+    @MainActor
+    @Test func theFileWinsOverWhatIsChangedHere() throws {
+        defer { Keep().bar = Bar() }
+        let (phone, file) = (Phone(), "/d/Phone tabs.json")
+        let agents = Data(#"{"tabs":[{"show":"home"},{"show":"Agent.md"}]}"#.utf8)
+        func came(_ data: Data) {
+            phone.take(.bytes(file: file, picture: nil, from: 0, size: data.count, data))
+        }
+        #expect(!phone.changesTabs)
+        phone.state = .connected
+        phone.can = ["folders", "write"]
+        phone.take(try listing(nil))
+        #expect(phone.changesTabs)
+
+        // The agent wrote the file first, so the computer keeps that one.
+        phone.changeTabs { $0.add(file: "Mine.md") }
+        #expect(titles(phone.bar) == ["Home", "Inbox", "Files", "Mine"])
+        phone.take(try listing(5))
+        came(agents)
+        #expect(titles(phone.bar).last == "Mine", "one on its way is not written over by an older one")
+        phone.take(.kept(file: file, Stamp(size: 9, changed: 5)))
+        came(agents)
+        #expect(titles(phone.bar) == ["Home", "Agent"])
+
+        // A change of the person's after that is taken, and hearing of it changes nothing.
+        phone.changeTabs { $0.add("inbox") }
+        phone.take(.written(file: file, Stamp(size: 9, changed: 7)))
+        phone.take(try listing(7))
+        #expect(titles(phone.bar) == ["Home", "Agent", "Inbox"])
+        #expect(phone.tabsFollowed.taken == phone.tabsFollowed.listed)
+
+        // The agent's next one is heard of before the answer to the person's.
+        phone.changeTabs { $0.remove("inbox") }
+        phone.take(try listing(9))
+        phone.take(.written(file: file, Stamp(size: 9, changed: 8)))
+        #expect(phone.tabsFollowed.taken != phone.tabsFollowed.listed, "so it is asked for")
+        came(agents)
+        #expect(phone.tabsFollowed.taken == phone.tabsFollowed.listed)
+
+        // One the computer could not write is not shown as if it had.
+        phone.changeTabs { $0.add(file: "Mine.md") }
+        phone.take(.noFile(file: file, picture: nil))
+        came(agents)
+        #expect(titles(phone.bar) == ["Home", "Agent"])
+        came(Data("{".utf8))
+        #expect(titles(phone.bar) == ["Home", "Agent"] && !phone.changesTabs)
+        phone.take(try listing(nil))
+        #expect(titles(phone.bar) == ["Home", "Inbox", "Files"] && phone.changesTabs)
     }
 }

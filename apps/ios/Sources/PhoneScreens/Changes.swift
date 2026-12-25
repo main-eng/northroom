@@ -222,7 +222,9 @@ extension Phone {
                 saves[file] = nil
                 continue
             }
-            write(data, to: file, was: stamps[file])
+            write(
+                data, to: file, was: stamps[file],
+                isNew: file == tabsFollowed.file && stamps[file] == nil)
         }
     }
 
@@ -234,24 +236,31 @@ extension Phone {
     /// Writes `text` as the whole of `item`'s file, unless someone else has written the file
     /// since this device read it. `saves` follows it.
     public func save(_ text: String, of item: Item) {
-        guard canWrite else { return }
-        let data = Data(text.utf8)
-        if saves[item.id] == .saving {
-            // One save at a time: this text goes when the one on its way is answered.
-            unsaved[item.id] = data
-            return
-        }
-        write(data, to: item.id, was: stamps[item.id] ?? item.stamp)
+        save(Data(text.utf8), as: item.id, was: stamps[item.id] ?? item.stamp)
     }
 
-    private func write(_ data: Data, to file: String, was: Stamp?) {
+    /// Writes `data` as the whole of `file`, which was as `was` says, or was not there (`isNew`).
+    func save(_ data: Data, as file: String, was: Stamp?, isNew: Bool = false) {
+        guard canWrite else { return }
+        if saves[file] == .saving {
+            // One save at a time: this one goes when the one on its way is answered.
+            unsaved[file] = data
+            return
+        }
+        write(data, to: file, was: was, isNew: isNew)
+    }
+
+    private func write(_ data: Data, to file: String, was: Stamp?, isNew: Bool = false) {
         saves[file] = .saving
         saving[file] = data
         var from = 0
         repeat {
             let piece = data.subdata(in: from..<min(from + Phone.writeBytes, data.count))
             let last = from + piece.count >= data.count
-            send(.write(file: file, from: from, data: piece, last: last, was: last ? was : nil))
+            send(
+                .write(
+                    file: file, from: from, data: piece, last: last, was: last ? was : nil,
+                    isNew: last && isNew))
             from += piece.count
         } while from < data.count
     }
@@ -269,6 +278,7 @@ extension Phone {
         unsaved[file] = nil
         saving[file] = nil
         saves[file] = .failed
+        if file == tabsFollowed.file { wroteTabs(nil) }
     }
 
     // MARK: What the computer answers
@@ -296,11 +306,13 @@ extension Phone {
                 saving[file] = nil
                 saved(colouredFile: file)
             }
+            if file == tabsFollowed.file { wroteTabs(stamp) }
         case .kept(let file, let stamp):
             stamps[file] = stamp
             unsaved[file] = nil
             saving[file] = nil
             saves[file] = .kept
+            if file == tabsFollowed.file { wroteTabs(stamp) }
         default: break
         }
     }

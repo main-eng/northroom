@@ -2,7 +2,8 @@ import PhoneLink
 import SwiftUI
 
 /// Changes the bar: the tabs in it can be moved, taken out, named and given a symbol, and a page
-/// of Home or any file of the drive can be put in.
+/// of Home or any file of the drive can be put in. All of it is written into a file on the
+/// computer (`TabsFile`), and what an agent changes there shows here at once.
 struct TabsEditor: View {
     @Environment(Phone.self) private var phone
     @Environment(\.dismiss) private var dismiss
@@ -21,7 +22,7 @@ struct TabsEditor: View {
                                 Spacer()
                                 if tab.canGo {
                                     Button("Remove \(tab.title)", systemImage: "minus.circle.fill") {
-                                        withAnimation { phone.bar.remove(tab.id) }
+                                        withAnimation { phone.changeTabs { $0.remove(tab.id) } }
                                     }
                                     .labelStyle(.iconOnly)
                                     .buttonStyle(.borderless)
@@ -30,13 +31,14 @@ struct TabsEditor: View {
                             }
                         }
                     }
-                    .onMove { phone.bar.move(from: $0, to: $1) }
+                    .onMove { from, to in phone.changeTabs { $0.move(from: from, to: to) } }
                 } footer: {
-                    Text("Tap a tab to change its name and icon. Hold it and drag to move it.")
+                    Text(note)
                 }
+                .disabled(!phone.changesTabs)
                 Section {
                     ForEach(phone.bar.off) { tab in
-                        adding(tab.title, tab.icon) { withAnimation { phone.bar.add(tab.id) } }
+                        adding(tab.title, tab.icon) { withAnimation { phone.changeTabs { $0.add(tab.id) } } }
                     }
                     adding("Choose a File…", "doc.badge.plus") { choosing = true }
                 } header: {
@@ -44,7 +46,7 @@ struct TabsEditor: View {
                 } footer: {
                     if phone.bar.isFull { Text("The bar holds five. Take one out to add another.") }
                 }
-                .disabled(phone.bar.isFull)
+                .disabled(phone.bar.isFull || !phone.changesTabs)
             }
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
@@ -56,12 +58,22 @@ struct TabsEditor: View {
         .sheet(isPresented: $choosing) {
             NavigationStack {
                 DrivePicker(folder: nil) { item in
-                    if let path = phone.drivePath(of: item.id) { phone.bar.add(file: path) }
+                    if let path = phone.drivePath(of: item.id) { phone.changeTabs { $0.add(file: path) } }
                     choosing = false
                 }
                 .toolbar { Button("Cancel") { choosing = false } }
             }
         }
+    }
+
+    private var note: String {
+        if phone.tabsFollowed.broken {
+            return "“\(TabsFile.name)” on your computer has a mistake in it, so the tabs are as they were "
+                + "before. Ask your agent to fix it."
+        }
+        if !phone.changesTabs { return "The tabs can be changed while your computer is connected." }
+        return "Tap a tab to change its name and icon. Hold it and drag to move it. Or ask your agent: "
+            + "the tabs are in “\(TabsFile.name)” on your computer."
     }
 
     private func adding(_ title: String, _ symbol: String, add: @escaping () -> Void) -> some View {
@@ -89,12 +101,12 @@ private struct TabLook: View {
         Form {
             TextField(tab.ownName, text: $name)
                 .accessibilityIdentifier("Name")
-                .onChange(of: name) { _, name in phone.bar.name(tab.id, name) }
+                .onChange(of: name) { _, name in phone.changeTabs { $0.name(tab.id, name) } }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 52), spacing: 8)], spacing: 8) {
                 ForEach(BarTab.symbols, id: \.self) { symbol in
                     let chosen = symbol == now.icon
                     Button {
-                        phone.bar.symbol(tab.id, symbol)
+                        phone.changeTabs { $0.symbol(tab.id, symbol) }
                     } label: {
                         Image(systemName: symbol).font(.title3).frame(width: 52, height: 48)
                             .background(

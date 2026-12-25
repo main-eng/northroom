@@ -37,8 +37,9 @@ public enum Ask: Equatable, Sendable {
     /// Moves through earlier output by `lines`, towards older output when positive.
     case scroll(session: String, lines: Int)
     /// Writes `data` into `file` from byte `from`, a piece of at most a megabyte. After the
-    /// piece marked `last` the file is all of them, unless it is no longer as `was` says.
-    case write(file: String, from: Int, data: Data, last: Bool, was: Stamp?)
+    /// piece marked `last` the file is all of them, unless it is no longer as `was` says, or it
+    /// is there though this was to make it (`isNew`).
+    case write(file: String, from: Int, data: Data, last: Bool, was: Stamp?, isNew: Bool = false)
     /// Asks what a cell of a table is typed over.
     case cell(file: String, at: CellAt)
     case setCell(file: String, at: CellAt, text: String)
@@ -159,12 +160,13 @@ public enum Ask: Equatable, Sendable {
             fields = ["type": "press", "session": session, "key": key.rawValue]
         case .scroll(let session, let lines):
             fields = ["type": "scroll", "session": session, "lines": lines]
-        case .write(let file, let from, let data, let last, let was):
+        case .write(let file, let from, let data, let last, let was, let isNew):
             var write: [String: Any] = [
                 "type": "write", "file": file, "from": from, "data": data.base64EncodedString(),
                 "last": last,
             ]
             if let was { write["was"] = ["size": was.size, "changed": was.changed] }
+            if isNew { write["new"] = true }
             fields = write
         case .cell(let file, let at):
             fields = at.fields(["type": "cell", "file": file])
@@ -256,6 +258,29 @@ public struct Stamp: Equatable, Sendable {
     public init(size: Int, changed: Int) {
         self.size = size
         self.changed = changed
+    }
+}
+
+/// A file or a folder in a folder the computer lists as it changes (`Ask.folders`).
+public struct Listed: Decodable, Equatable, Sendable {
+    public var name: String
+    public var folder: Bool?
+    var size: Int?
+    var changed: Int?
+
+    /// The file as it was then; `nil` for a folder.
+    public var stamp: Stamp? {
+        guard folder != true, let size, let changed else { return nil }
+        return Stamp(size: size, changed: changed)
+    }
+
+    /// The whole list, out of the parts of a `Tell.listing` put together. `nil` for anything else.
+    public static func all(in parts: String) -> [Listed]? {
+        guard let packed = Data(base64Encoded: parts),
+            // What Apple calls zlib is the bare deflate the computer packs with.
+            let list = try? (packed as NSData).decompressed(using: .zlib)
+        else { return nil }
+        return try? JSONDecoder().decode([Listed].self, from: list as Data)
     }
 }
 
@@ -832,6 +857,9 @@ public enum Tell: Equatable, Sendable {
     case noHistory(session: String)
     /// The pages pinned to the computer's Home, in the order it keeps them.
     case home([PinnedPage])
+    /// A part of what `folder`, one a `folders` named, holds now: with those before it, once no
+    /// `more` come, what `Listed.all(in:)` reads. `at` is the folder's path from the root.
+    case listing(folder: String, at: String, part: String, more: Bool)
     /// `file` runs as this live page.
     case live(file: String, LivePage)
     /// `file` runs as no live page: it is no HTML file of the drive.
@@ -899,6 +927,8 @@ public enum Tell: Equatable, Sendable {
         var sheet: Int?
         var rows: [[TableCell?]]?
         var folder: String?
+        var at: String?
+        var more: Bool?
         var name: String?
         var items: [Item]?
         var host: String?
@@ -1019,6 +1049,9 @@ public enum Tell: Equatable, Sendable {
                 session: session, conversation: wire.conversation ?? "", from: wire.from ?? 0,
                 total: wire.total ?? 0, wire.parts ?? [])
         case ("no-history", let session?, _): self = .noHistory(session: session)
+        case ("listing", _, _):
+            guard let folder = wire.folder, let at = wire.at, let part = wire.data else { return nil }
+            self = .listing(folder: folder, at: at, part: part, more: wire.more ?? false)
         case ("drive-look", _, _):
             guard let look = try? JSONDecoder().decode(DriveLook.self, from: data) else { return nil }
             self = .home(look.widgets.pages)

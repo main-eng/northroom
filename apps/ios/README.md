@@ -33,8 +33,8 @@ The app opens on the computer's Home: the pages pinned there, live, one under an
 website in that site's app. Pin and arrange them on the computer.
 
 Each page of Home after the first has a tab (`Tabs.swift`). Edit Tabs, at the end of Home, names,
-moves, removes and adds tabs (`TabsEditor.swift`). The phone keeps them until the computer is
-forgotten.
+moves, removes and adds tabs (`TabsEditor.swift`). What they are is in `Phone tabs.json` at the top of
+the drive, which the phone follows and writes (`TabsFile.swift`).
 
 ## Start a conversation
 
@@ -140,8 +140,9 @@ with charts, such as `core/tests/fixtures/charts/xlsxwriter.xlsx`), and last tur
 `bun scripts/program-notice.ts <that Northroom's data folder> --serve <port>` runs: it sends
 notices of each level through Apple's test service and rings an alarm with the app closed.
 `TabsTests` needs a Home of two pages. `TEST_RUNNER_NR_TAB` is the title of the second page's tab, and
-`TEST_RUNNER_NR_TAB_FILE=<folder>|<file>` is a page to give a tab. It renames, moves, removes and
-adds tabs and opens the app again.
+`TEST_RUNNER_NR_TAB_FILE=<folder>|<file>` is a page to give a tab, and `TEST_RUNNER_NR_DRIVE` the path
+of its drive. It renames, moves, removes and adds tabs, then writes `Phone tabs.json` there as an
+agent does and sees the open app follow. Use a scratch drive: it deletes that file at the end.
 
 ```bash
 TEST_RUNNER_NR_PAIR_LINK='<northroom://pair?… link>' xcodebuild test \

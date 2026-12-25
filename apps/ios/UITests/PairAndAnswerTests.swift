@@ -891,19 +891,23 @@ final class HomeTests: XCTestCase {
 }
 
 /// The phone's bar, against a running Northroom whose Home has two pages: the second has a tab,
-/// and the person names it, takes Files out, puts a file in and moves it, which stays so when the
-/// app opens again.
+/// and the person names it, takes Files out, puts a file in and moves it, which the file of the
+/// tabs then says. That file is then written on the computer, as an agent does, and the open app
+/// follows it with nothing pressed; what it says stays when the app opens again.
 ///
 /// Needs a computer showing Connect Device…. Pass its pairing link as `TEST_RUNNER_NR_PAIR_LINK`;
 /// without it the test is skipped. `NR_TAB` is the name the second page's tab has by itself, and
-/// `NR_TAB_FILE` a folder at the top of the drive and an HTML file in it.
+/// `NR_TAB_FILE` a folder at the top of the drive and an HTML file in it. `NR_DRIVE` is the path of
+/// the drive, on this Mac.
 final class TabsTests: XCTestCase {
     @MainActor
     func testTheBarFollowsHomeAndIsChanged() throws {
         let given = ProcessInfo.processInfo.environment
         guard let link = given["NR_PAIR_LINK"], let url = URL(string: link), let page = given["NR_TAB"],
-            let file = given["NR_TAB_FILE"]?.split(separator: "|").map(String.init), file.count == 2
-        else { throw XCTSkip("no pairing link, tab or file given") }
+            let file = given["NR_TAB_FILE"]?.split(separator: "|").map(String.init), file.count == 2,
+            let drive = given["NR_DRIVE"]
+        else { throw XCTSkip("no pairing link, tab, file or drive given") }
+        let tabs = URL(fileURLWithPath: drive).appendingPathComponent("Phone tabs.json")
         let own = (file[1] as NSString).deletingPathExtension
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -960,8 +964,10 @@ final class TabsTests: XCTestCase {
         keep("6 changed")
         app.buttons["Done"].tap()
 
-        let now = ["Home", own, "Markets", "Inbox"]
-        XCTAssertEqual(bar.buttons.allElementsBoundByIndex.map(\.label), now)
+        shows(["Home", own, "Markets", "Inbox"], in: bar)
+        let said = try String(contentsOf: tabs, encoding: .utf8)
+        XCTAssertTrue(said.contains(#""name":"Markets""#) && said.contains(#""icon":"bolt""#), said)
+        XCTAssertTrue(said.contains("\"\(file[0])/\(file[1])\""), said)
         bar.buttons[own].tap()
         XCTAssertTrue(app.navigationBars[file[1]].waitForExistence(timeout: 10), "the file is its tab")
         XCTAssertTrue(widgets.staticTexts.firstMatch.waitForExistence(timeout: 15), "and runs")
@@ -976,12 +982,52 @@ final class TabsTests: XCTestCase {
         keep("8 files")
         app.buttons["Close"].tap()
 
+        // An agent writes the file on the computer. Nothing is pressed here.
+        let agents = said.replacingOccurrences(of: "\"Markets\"", with: "\"Money\"")
+            .replacingOccurrences(of: #"{"show":"inbox"}"#, with: #"{"hidden":true,"show":"inbox"}"#)
+            .replacingOccurrences(of: #"{"hidden":true,"show":"files"}"#, with: #"{"name":"All","show":"files"}"#)
+        try agents.write(to: tabs, atomically: true, encoding: .utf8)
+        let now = ["Home", own, "Money", "All"]
+        shows(now, in: bar)
+        keep("9 an agent changed it")
+        // One it can't read changes nothing.
+        try "{ \"tabs\": [".write(to: tabs, atomically: true, encoding: .utf8)
+        openEditor(in: app)
+        XCTAssertTrue(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'mistake'")).firstMatch
+                .waitForExistence(timeout: 5), "and the person is told")
+        keep("10 a mistake in the file")
+        try agents.write(to: tabs, atomically: true, encoding: .utf8)
+        XCTAssertTrue(app.buttons["Remove Money"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        app.buttons["Done"].tap()
+        shows(now, in: bar)
+        app.buttons["Inbox"].tap()
+        XCTAssertTrue(app.buttons["Compose"].waitForExistence(timeout: 5), "the inbox opens over Home")
+        keep("11 the inbox from Home")
+        app.buttons["Close"].tap()
+
         app.terminate()
         app.launch()
-        XCTAssertTrue(bar.buttons["Markets"].waitForExistence(timeout: 20))
-        XCTAssertEqual(bar.buttons.allElementsBoundByIndex.map(\.label), now, "it stays so")
-        sleep(6)
-        keep("9 opened again")
+        shows(now, in: bar)
+        sleep(4)
+        shows(now, in: bar)
+        // Without the file the bar follows Home alone.
+        try FileManager.default.removeItem(at: tabs)
+        XCTAssertTrue(bar.buttons[page].waitForExistence(timeout: 5))
+        keep("12 without the file")
+    }
+
+    /// The bar comes to hold these tabs, in this order.
+    @MainActor
+    private func shows(_ names: [String], in bar: XCUIElement) {
+        // One look at all of it: it may change between two.
+        func buttons(in part: any XCUIElementSnapshot) -> [String] {
+            part.elementType == .button ? [part.label] : part.children.flatMap(buttons)
+        }
+        let until = Date().addingTimeInterval(20)
+        var now: [String] = []
+        repeat { now = (try? bar.snapshot()).map(buttons) ?? [] } while now != names && Date() < until
+        XCTAssertEqual(now, names)
     }
 
     /// The row of the tab `name`.

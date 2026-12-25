@@ -6,6 +6,8 @@ import SwiftUI
 /// holds as many as it can. They are pinned, moved and taken off on the computer.
 struct HomeScreen: View {
     let tab: BarTab
+    /// Opens the inbox or the files over Home, which they are when they have no tab.
+    var show: (BarTab) -> Void = { _ in }
     @Environment(Phone.self) private var phone
     @Environment(\.openURL) private var openURL
     /// The file a widget opened.
@@ -14,8 +16,6 @@ struct HomeScreen: View {
     @State private var drawn: Set<String> = []
     /// The bar is being changed.
     @State private var editing = false
-    /// The files are open over Home, which they are when they have no tab.
-    @State private var files = false
     /// The space around the widgets and between them.
     private static let space: CGFloat = 12
 
@@ -24,6 +24,7 @@ struct HomeScreen: View {
             GeometryReader { room in
                 ScrollView {
                     LazyVStack(spacing: HomeScreen.space) {
+                        if isHome, phone.waiting > 0, lacks(.inbox) { waiting }
                         ForEach(widgets) { widget in
                             WidgetCard(widget: widget, least: least(in: room.size.height)) {
                                 open($0, from: widget)
@@ -60,11 +61,6 @@ struct HomeScreen: View {
             if linked == nil { drawn.forEach(phone.showWidget) }
         }
         .sheet(isPresented: $editing) { TabsEditor() }
-        #if os(iOS)
-            .fullScreenCover(isPresented: $files) { FilesScreen(closes: true) }
-        #else
-            .sheet(isPresented: $files) { FilesScreen(closes: true) }
-        #endif
     }
 
     private var isHome: Bool { tab.what == .home }
@@ -78,11 +74,26 @@ struct HomeScreen: View {
         !isHome && widgets.count == 1 ? height - 2 * HomeScreen.space : 0
     }
 
+    private func lacks(_ tab: BarTab) -> Bool { !phone.bar.tabs.contains { $0.what == tab.what } }
+
+    /// Agents wait for the person and no tab says so: it comes before everything else.
+    private var waiting: some View {
+        Button { show(.inbox) } label: {
+            Label(
+                phone.waiting == 1 ? "1 session needs you" : "\(phone.waiting) sessions need you",
+                systemImage: "tray.full"
+            )
+            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
+        }
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
+    }
+
     /// Under the last widget, as the button that changes an iPhone's own widgets is.
     private var foot: some View {
         HStack(spacing: 10) {
-            if !phone.bar.tabs.contains(where: { $0.what == .files }) {
-                Button("Files", systemImage: "folder") { files = true }
+            ForEach([BarTab.inbox, .files].filter(lacks)) { tab in
+                Button(tab.title, systemImage: tab.icon) { show(tab) }
             }
             Button("Edit Tabs", systemImage: "slider.horizontal.3") { editing = true }
         }

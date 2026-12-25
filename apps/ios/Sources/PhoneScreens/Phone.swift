@@ -80,14 +80,14 @@ public final class Phone {
     }
 
     /// The bytes one `read` asks for.
-    private static let pieceBytes = 1024 * 1024
+    static let pieceBytes = 1024 * 1024
 
     /// The key `folders` keeps the top of the drive under.
     public static let top = ""
 
     /// The computer this device is paired with. `nil` shows the scan screen.
     public private(set) var computer: Computer?
-    public private(set) var state = State.connecting
+    public internal(set) var state = State.connecting
     public private(set) var sessions: [Session] = []
     /// The computer's skin for the phone's light and dark looks, once it has said (`Skin`).
     public private(set) var looks: (light: Look, dark: Look)?
@@ -120,6 +120,8 @@ public final class Phone {
     var bar: Bar {
         didSet { keep.bar = bar }
     }
+    /// The file that says what the bar holds.
+    var tabsFollowed = TabsFollowed()
     /// How tall what each of them holds is, by its path, once it was drawn here.
     var holds: [String: CGFloat] = [:]
     /// Those of them that run here, the one that came into sight longest ago first.
@@ -141,7 +143,7 @@ public final class Phone {
     public internal(set) var notice: String?
     public private(set) var pairing = false
     /// The messages the computer takes beyond the first set (`welcome`'s `can`).
-    public private(set) var can: Set<String> = []
+    public internal(set) var can: Set<String> = []
     /// What has come of each session's history, by session.
     public private(set) var conversations: [String: Conversation] = [:]
     /// The sessions the computer said have no history to read: their terminals show.
@@ -308,6 +310,7 @@ public final class Phone {
         sessions = []
         home = nil
         bar = Bar()
+        tabsFollowed = TabsFollowed()
         widgetsRun = []
         holds = [:]
         lived = [:]
@@ -375,8 +378,10 @@ public final class Phone {
             resumeLive()
             resumeChanges()
             resumeTypedPages()
-            // Asks for no folder's files: this is what has the computer say how Home is.
-            if showsHome { send(.folders([])) }
+            // The top of the drive, where the file of the tabs is (`TabsFile`). This also has the
+            // computer say how Home is.
+            tabsFollowed.parts = ""
+            if showsHome { send(.folders([""])) }
             Task { await self.checkFollowed() }
             Notices.shared.phone = self
             await tellNotices()
@@ -420,7 +425,7 @@ public final class Phone {
         await connect(to: computer, code: nil)
     }
 
-    private func take(_ tell: Tell) {
+    func take(_ tell: Tell) {
         switch tell {
         case .receipt(let token, let ok, let value):
             receipts.removeValue(forKey: token)?.finish(ok ? (value ?? "") : nil)
@@ -463,6 +468,7 @@ public final class Phone {
             listings[folder ?? Phone.top, default: 0] += 1
         case .bytes(let file, let picture?, let from, let size, let data):
             arrived(picture: PictureKey(file: file, picture: picture), from: from, size: size, data)
+        case .bytes(let file, nil, _, _, let data) where file == tabsFollowed.file: tookTabs(data)
         case .bytes(let file, nil, _, _, let data) where reading.remove(file) != nil:
             texts[file] = data
         case .noFile(let file, nil) where reading.remove(file) != nil:
@@ -512,6 +518,7 @@ public final class Phone {
             conversations[session] = nil
             unread.insert(session)
         case .home(let widgets): tookHome(widgets)
+        case .listing("", let top, let part, let more): tookListing(at: top, part, more: more)
         case .live(let file, let page): tookLive(page, of: file)
         case .noLive(let file) where lived[file] == .opening: lived[file] = .refused
         case .fetched(let live, let piece): liveViews[live]?.view?.take(piece)

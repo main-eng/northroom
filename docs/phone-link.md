@@ -685,8 +685,10 @@ Northroom on another computer shows this one's drive as this one's window does: 
 Home and sessions (ADR-0032). These messages are for a computer whose `can` lists `folders`. A
 file or folder is named by its path from the root (`/`), here and in the `file` of a `read` or a
 `write`, and a `stamp` is its `size` in bytes and when it was `changed`, in milliseconds since 1970. Northroom's phone lists a folder at a time by its id (`list`), and uses one of these: it sends
-`folders` naming none, to be told how Home is laid out (`drive-look`) at once and each time that
-changes. It runs the pages pinned there as live pages, each by its path.
+`folders` naming the drive itself, to be told how Home is laid out (`drive-look`) and what is at the
+drive's top (`listing`), at once and each time that changes. It runs the pages pinned to Home as live
+pages, each by its path, and reads and writes the file of its tabs there, `Phone tabs.json`
+([Widgets](widgets.md), _On your phone_).
 
 What the device asks:
 
