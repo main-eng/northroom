@@ -961,19 +961,45 @@ mod mac {
         fn drop(&mut self) {
             crate::platform::forget_hosted(&crate::platform::hosted_element(self.number));
             self.give_back_keys();
-            RETIRED.with(|retired| {
-                retired.borrow_mut().push(Retired {
-                    view: self.view,
-                    frames: 0,
-                })
-            });
+            retire(self.view);
         }
+    }
+
+    /// Keeps `view` until `let_go_retired` removes it. A theme's scene is dropped as the thread
+    /// exits, when the list may already be destroyed and no frame follows.
+    fn retire(view: Id) {
+        let _ = RETIRED.try_with(|retired| retired.borrow_mut().push(Retired { view, frames: 0 }));
     }
 
     #[cfg(test)]
     mod tests {
-        use super::{Affine, At, CFTypeRef, CGColor, Id, Rect, Stance, fill, turned};
+        use super::{
+            Affine, At, CFTypeRef, CGColor, Id, RETIRED, Rect, Stance, fill, retire, turned,
+        };
+        use crate::platform::{forget_hosted, show_hosted};
         use objc2::{class, msg_send};
+
+        /// A theme's scene lives as long as its thread, so its view can be dropped after the lists
+        /// that name it. A panic there aborts the app: quitting with a moving theme crashed.
+        #[test]
+        fn a_view_dropped_as_its_thread_ends_needs_no_list() {
+            struct Kept;
+            impl Drop for Kept {
+                fn drop(&mut self) {
+                    assert!(RETIRED.try_with(|_| ()).is_err(), "the list is gone first");
+                    forget_hosted("a view");
+                    retire(std::ptr::null_mut());
+                }
+            }
+            thread_local!(static KEPT: Kept = const { Kept });
+            let ended = std::thread::spawn(|| {
+                KEPT.with(|_| ());
+                // Used later, so gone sooner.
+                show_hosted("a view", std::ptr::null_mut());
+                RETIRED.with(|retired| assert!(retired.borrow().is_empty()));
+            });
+            assert!(ended.join().is_ok());
+        }
 
         /// Where `at` goes.
         fn sent(Affine([a, b, c, d, x, y]): Affine, at: (f64, f64)) -> (f64, f64) {

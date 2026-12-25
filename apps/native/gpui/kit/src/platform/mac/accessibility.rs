@@ -54,9 +54,10 @@ pub fn show_hosted(element: &str, view: *mut c_void) {
     VIEWS.with(|views| views.borrow_mut().insert(element.to_owned(), view as usize));
 }
 
-/// Removes the hosted view registered for `element`.
+/// Removes the hosted view registered for `element`. The list may already be destroyed when the
+/// thread exits.
 pub fn forget_hosted(element: &str) {
-    VIEWS.with(|views| views.borrow_mut().remove(element));
+    let _ = VIEWS.try_with(|views| views.borrow_mut().remove(element));
 }
 
 /// The text of an `NSString`, or none.
