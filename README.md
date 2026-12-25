@@ -1,11 +1,13 @@
 # Northroom
 
-Northroom is a desktop file browser for working with AI agents. It shows a folder on your
-computer. You can use your agents in conversations and terminals and preview their work as
-pages, live HTML, video, sound, pictures, 3D models and tables.
+**Your workspace, built by your AI.**
 
-It's free, has no accounts and generates nothing itself. Bring your own agent and model.
-Your files stay on your computer.
+Ask for a budget, a calendar or a weekly report, and it appears on your Home. Everything it
+makes is a file on your computer, so you keep it. Northroom opens over 40 kinds of file: pages,
+live HTML, spreadsheets, PDFs, video, sound, pictures and 3D models.
+
+It's free, has no accounts and has no AI of its own. Bring the one you already use, such as
+Claude Code, Codex or Cursor, in conversations or terminals.
 
 ## Install
 
@@ -14,12 +16,12 @@ Download the installer for your computer from the
 
 - **Mac (Apple chip):** `Northroom-<version>-arm64.zip`. Unzip it and move `Northroom.app` to
   Applications.
-- **Windows (x64):** `Northroom-<version>-x64.exe`. It installs for your user only. It is
-  unsigned, so Windows may warn first.
 - **Linux (x86_64):** `Northroom-<version>-x86_64.AppImage`. Make it executable and run it.
+  It needs `curl` to get your AIs, which a new Ubuntu leaves out: `sudo apt install curl`.
 
-Each release's `native-mac.yml`, `native-windows.yml` and `native-linux.yml` list every file's
-SHA-512 (base64) to check a download against. Intel Macs aren't supported; build from source.
+Each release's `native-mac.yml` and `native-linux.yml` list every file's SHA-512 (base64) to
+check a download against. Releases have no Windows installer or Intel Mac build; build those
+from source.
 
 Open it and pick a theme, the AIs you use and the folder your work is in. Northroom gets each AI
 ready and opens your browser to sign in to it, so there is nothing else to install. Later, if you
@@ -46,8 +48,8 @@ so a slow or missing data source cannot block switching indefinitely.
 
 ## Conversations
 
-On macOS and Linux, start a local session with `claude`, `codex`, `agy`, `opencode`, `gemini`
-or `grok` to open a conversation. You'll need a working sign-in and a model your account can
+On macOS and Linux, start a local session with `claude`, `codex`, `agy`, `opencode`, `gemini`,
+`grok` or `copilot` to open a conversation. You'll need a working sign-in and a model your account can
 use. Cursor, commands with extra arguments, remote sessions and Windows use the terminal.
 
 Type `/` to see the commands and settings available in this session. Use the arrow keys to
