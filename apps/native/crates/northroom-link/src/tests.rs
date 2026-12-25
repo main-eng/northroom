@@ -145,7 +145,9 @@ fn a_link_through_a_program_reaches_this_computer_s_own_socket() {
 #[test]
 fn a_program_that_cannot_reach_the_other_end_says_why() {
     let mut failing = std::process::Command::new("sh");
-    failing.args(["-c", "echo 'no route to the host' >&2; exit 255"]);
+    // Its output ends first, and the link must not be heard to close before it said why.
+    let says = "exec >&-; sleep 0.2; echo 'no route to the host' >&2; exit 255";
+    failing.args(["-c", says]);
     let client = Client::through(failing).expect("the program starts");
     assert_eq!(client.hear(WAIT), Heard::Closed);
     assert_eq!(client.said(), "no route to the host");

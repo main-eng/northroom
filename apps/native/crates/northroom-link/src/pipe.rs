@@ -79,6 +79,8 @@ fn carry(
     let saying = Arc::clone(said);
     let listener = std::thread::spawn(move || keep_said(errors, &saying));
     let heard = Arc::clone(line);
+    // The other side hears that the link closed once nobody can send on this any more.
+    let open = received.clone();
     let reader = std::thread::spawn(move || {
         let mut output = BufReader::new(output);
         wire::hear_from(&mut output, &heard, |bytes| received.send(bytes).is_ok());
@@ -95,6 +97,13 @@ fn carry(
     }
     let _ = child.kill();
     let _ = child.wait();
+    // Whoever hears that it closed asks why at once. What the program started may hold its error
+    // output for longer than it runs, and is not waited for.
+    let most = Instant::now() + LAST_WORDS;
+    while !listener.is_finished() && Instant::now() < most {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(open);
     let _ = reader.join();
     let _ = listener.join();
 }
