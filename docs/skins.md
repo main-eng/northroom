@@ -318,8 +318,8 @@ SVGs in `icons/` replace a glyph by its name. The names: `arrowLeft` `arrowRight
 `eyedropper` `slidersHorizontal` `plus` `file` `close` `caretUp` `caretDown` `caretRight` `filePlus`
 `folderPlus` `chartLine` `creditCard` `gamepad` `squaresFour` `terminalWindow` `terminalPlus`
 `copyPlus` `clipboardPaste` `arrowUpDown` `import` `microphone` `microphoneOff` `speakerHigh` `stop`
-`arrowUp` `arrowDown` `eye` `globe` `reload` `folderOpen` `pencilSimple` `trash` `fileText`
-`fileCode` `check` `gear` `filmStrip` `musicNote` `image` `cube` `sun` `sunset` `moon` `monitor`
+`arrowUp` `arrowDown` `eye` `globe` `reload` `sidebar` `folderOpen` `pencilSimple` `trash`
+`fileText` `fileCode` `check` `gear` `filmStrip` `musicNote` `image` `cube` `sun` `sunset` `moon` `monitor`
 `play` `playFill` `pause` `dotsSixVertical` `copy` `fileZip` `arrowSquareOut` `export` `textT`
 `textHOne` `textHTwo` `textHThree` `listBullets` `listNumbers` `checkSquare` `quotes` `code` `minus`
 `table` `circleNotch` `magnifyingGlass` `arrowCircleUp`, and the media player's: `mediaPlay`

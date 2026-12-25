@@ -1,5 +1,5 @@
-//! The title bar: the computer switcher, back, forward and home, the open tabs and the update
-//! button, laid out by the core (`nr_title_bar_lay_out`).
+//! The title bar: the sidebar's button, the computer switcher, back, forward and home, the open
+//! tabs and the update button, laid out by the core (`nr_title_bar_lay_out`).
 //!
 //! A press asks the core what is under it (`nr_title_bar_hit`); a press on the bar itself moves
 //! the window. A middle click closes the tab it releases on (`nr_title_bar_middle_up`), a right
@@ -10,12 +10,12 @@
 //! the row and reorders the tabs (`nr_title_bar_hold`, `nr_title_bar_carry`,
 //! `nr_title_bar_let_go`).
 //!
-//! Controls show tooltips (`nr_title_bar_tooltip`). Back, forward, home and the update button
-//! fade their background on hover (`nr_hover_level`). A hovered tab shows its close button over
-//! the end of its title, which fades out before it the way an overlong title fades at the tab's
-//! edge; the core says when and where (`nr_title_bar_tab`). A title that starts as another
-//! tab's does is cut in the middle instead, keeping the part that tells it apart
-//! (`title_bar::own_parts`, `kit::text::cut_keeping`).
+//! Controls show tooltips (`nr_title_bar_tooltip`). The sidebar's button, back, forward, home
+//! and the update button fade their background on hover (`nr_hover_level`). A hovered tab shows
+//! its close button over the end of its title, which fades out before it the way an overlong
+//! title fades at the tab's edge; the core says when and where (`nr_title_bar_tab`). A title
+//! that starts as another tab's does is cut in the middle instead, keeping the part that tells
+//! it apart (`title_bar::own_parts`, `kit::text::cut_keeping`).
 
 use super::{Ask, Screen, on_bubble, on_bubble_over};
 use crate::script::{Answer, Pointer, Route, Step, Table, workspace};
@@ -32,7 +32,7 @@ use kit::nr::*;
 use kit::text::{cut_keeping, draw_fading_line, draw_line, width};
 use kit::theme::{self, CONTROL_RADIUS, Face, Token, color, mixed};
 use northroom_core::terminal::activity::{Activity, Sign};
-use northroom_core::window::ffi::NrShort;
+use northroom_core::window::ffi::{NrShort, SidebarButton, sidebar_button, toggle_sidebar};
 use northroom_core::window::title_bar::{WindowButtons, own_parts};
 use std::ffi::CStr;
 use std::rc::Rc;
@@ -41,6 +41,8 @@ use std::rc::Rc;
 /// read through the drive (`Workspace::path`), which costs about 1 ms on a 5,000-file folder.
 #[derive(Default)]
 struct Bar {
+    /// The button that hides and shows the sidebar; `None` until the bar is first read.
+    sidebar: Option<SidebarButton>,
     titles: Vec<String>,
     /// Each title's width in the tab face, measured once the titles are read.
     measured: Vec<f64>,
@@ -94,6 +96,7 @@ impl Bar {
         let titles: Vec<String> = (0..count).map(|index| text(&nr_tab_title(index))).collect();
         let kept = own_parts(&titles.iter().map(String::as_str).collect::<Vec<_>>());
         Self {
+            sidebar: Some(sidebar_button()),
             measured: titles
                 .iter()
                 .map(|title| f64::from(width(title, title_face())))
@@ -208,6 +211,7 @@ impl TitleBar {
                 self.computers_menu(cx);
                 return;
             }
+            NrBarControl::Sidebar => toggle_sidebar(),
             NrBarControl::Back => nr_tab_back(),
             NrBarControl::Forward => nr_tab_forward(),
             NrBarControl::Close => nr_tab_close(hit.tab as usize),
@@ -522,6 +526,9 @@ fn paint(
             tab
         })
         .collect();
+    if let Some(sidebar) = read.sidebar {
+        paint_sidebar(window, cx, sidebar, rect(&bar.sidebar), &place);
+    }
     if let Some(computer) = &read.computer {
         paint_computer(window, cx, computer, &bar, &place);
     }
@@ -585,6 +592,31 @@ fn paint_row_fade(window: &mut Window, over: Bounds<Pixels>, angle_degrees: f32)
     ));
 }
 
+/// Paints the button that hides and shows the sidebar, at 50% opacity while there is none to
+/// show (Settings, or no drive yet). A dot at its corner says a session needs the person in a
+/// sidebar that is put away.
+fn paint_sidebar(
+    window: &mut Window,
+    cx: &mut App,
+    sidebar: SidebarButton,
+    button: Bounds<Pixels>,
+    place: &Placed,
+) {
+    let level = fade(window, c"sidebar", sidebar.works && place.lit(button));
+    place.light(window, button, 0.08 * level);
+    let ink = color(Token::Foreground);
+    let ink = if sidebar.works {
+        ink
+    } else {
+        theme::faded(ink, 0.5)
+    };
+    let glyph = place.at(kit::core::inset(button, 6.0, 6.0));
+    icons::draw(window, cx, Glyph::Sidebar, glyph, ink);
+    if sidebar.needs_you {
+        paint_needs_you(window, cx, glyph);
+    }
+}
+
 /// Paints the computer switcher: a screen, the name of the computer shown and a caret, lit
 /// under the pointer. A dot at the screen's corner says a session needs the person on a
 /// computer that is not shown.
@@ -602,8 +634,7 @@ fn paint_computer(
     let glyph = place.at(rect(&bar.computer_glyph));
     icons::draw(window, cx, Glyph::Monitor, glyph, ink);
     if computer.needs_you {
-        let dot = text(&nr_terminal_look(Activity::NeedsYou as u32).sign);
-        paint_corner_dot(window, cx, glyph, &dot, color(Token::StatusWarning));
+        paint_needs_you(window, cx, glyph);
     }
     let top = f32::from(place.at(button).center().y) - 8.0;
     draw_line(
@@ -807,6 +838,12 @@ fn paint_tab_mark(
     } else if read.unseen[index] {
         paint_corner_dot(window, cx, slot, Sign::Dot.name(), color(Token::StatusInfo));
     }
+}
+
+/// Draws the dot that says a session needs the person at the corner of a control's `glyph`.
+fn paint_needs_you(window: &mut Window, cx: &App, glyph: Bounds<Pixels>) {
+    let dot = text(&nr_terminal_look(Activity::NeedsYou as u32).sign);
+    paint_corner_dot(window, cx, glyph, &dot, color(Token::StatusWarning));
 }
 
 /// Draws a 5 pt `sign` dot (`kit::signs`) at the bottom-right of `slot`, ringed in the bar

@@ -233,6 +233,11 @@ pub enum NrMenu {
     Computers,
 }
 
+/// Whether the window shows a drive, and not Settings in its place.
+pub(crate) fn folder_shows() -> bool {
+    with_columns(|_| ()).is_some() && crate::ffi::nr_settings_tab() < 0
+}
+
 fn bar_state<'a>(
     update_label: &'a str,
     phones: &'a [crate::remote::app::Paired],
@@ -243,7 +248,7 @@ fn bar_state<'a>(
         stays: reached.then(crate::remote::stay::is_on),
         update_label,
         update_enabled: crate::update::ffi::menu_enabled(),
-        folder_shows: with_columns(|_| ()).is_some() && crate::ffi::nr_settings_tab() < 0,
+        folder_shows: folder_shows(),
         drive_changeable: crate::paths::get().fixed_drive.is_none(),
         sidebar_hidden: with_columns(|columns| columns.sidebar_hidden()).unwrap_or(false),
         widgets_hidden: with_columns(|columns| columns.widgets_hidden()).flatten(),
@@ -330,7 +335,7 @@ fn run_bar(command: BarCommand) -> Effect {
         BarCommand::ForgetPhone(key) => ask_to_forget_phone(key),
         BarCommand::ToggleStay => toggle_stay(),
         BarCommand::ToggleSidebar => {
-            with_columns(Columns::toggle_sidebar);
+            crate::window::ffi::toggle_sidebar();
             Effect::Changed
         }
         BarCommand::ToggleWidgets => {

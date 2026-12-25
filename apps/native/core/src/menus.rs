@@ -489,20 +489,23 @@ fn other_view_words(state: &BarState) -> Key {
     }
 }
 
+/// What hiding the sidebar, or showing it while it is `hidden`, is called: in the View menu and
+/// on the title bar's button.
+pub fn sidebar_words(hidden: bool) -> Key {
+    if hidden {
+        key::MENU_SHOW_SIDEBAR
+    } else {
+        key::MENU_HIDE_SIDEBAR
+    }
+}
+
 /// The menu bar. The sidebar item says what it does next, and is enabled while a folder shows.
 /// The update item shows the update's status and is disabled while one is in progress.
 pub fn menu_bar(state: BarState) -> Vec<Menu> {
     let say = |key: Key| strings::text(state.language, key);
-    let sidebar = Entry::item(
-        "sidebar",
-        say(if state.sidebar_hidden {
-            key::MENU_SHOW_SIDEBAR
-        } else {
-            key::MENU_HIDE_SIDEBAR
-        }),
-    )
-    .keys(SIDEBAR_KEYS)
-    .enabled(state.folder_shows);
+    let sidebar = Entry::item("sidebar", say(sidebar_words(state.sidebar_hidden)))
+        .keys(SIDEBAR_KEYS)
+        .enabled(state.folder_shows);
     let speech = Menu::new(
         say(key::MENU_SPEECH),
         vec![

@@ -10,6 +10,7 @@
 
 use crate::glyph::Glyph;
 use crate::menus::{Entry, Kind as EntryKind};
+use crate::terminal::activity::Activity;
 use crate::window::{SESSIONS_INSET, SESSION_HEADING_HEIGHT, SESSION_ROW_HEIGHT};
 
 /// What a row of the list is.
@@ -130,6 +131,14 @@ impl Row {
     }
 }
 
+/// Whether a session among `rows` needs the person, other than one the active tab shows: what a
+/// sidebar that is put away would have said.
+pub fn needs_elsewhere(rows: &[Row]) -> bool {
+    rows.iter().any(|row| {
+        row.kind == Kind::Session && row.activity == Activity::NeedsYou.number() && !row.shown
+    })
+}
+
 /// The open sessions as rows, each group under a heading that says what its sessions are
 /// doing (`sessions::grouped`, with each session as its row).
 pub fn headed(groups: Vec<(Row, Vec<Row>)>) -> Vec<Row> {
@@ -227,6 +236,35 @@ mod tests {
         assert_eq!((listed[0].activity, listed[2].activity), (4, 3));
         assert_eq!((top_of(&listed, 1), top_of(&listed, 2)), (26.0, 56.0));
         assert_eq!(height(&listed), 6.0 + 2.0 * 20.0 + 3.0 * 30.0 + 6.0);
+    }
+
+    #[test]
+    fn a_session_that_needs_the_person_is_told_of_unless_the_active_tab_shows_it() {
+        let session = |activity: Activity, shown: bool| Row {
+            activity: activity.number(),
+            shown,
+            ..Row::session("a", String::new(), String::new())
+        };
+        let heading = Row::heading("Needs you", Activity::NeedsYou.number());
+        let told = |rows: &[Row]| needs_elsewhere(rows);
+        assert!(!told(&[]));
+        assert!(
+            !told(std::slice::from_ref(&heading)),
+            "a heading waits for nobody"
+        );
+        assert!(!told(&[
+            session(Activity::Working, false),
+            session(Activity::Finished, false)
+        ]));
+        assert!(
+            !told(&[heading.clone(), session(Activity::NeedsYou, true)]),
+            "it is in sight"
+        );
+        assert!(told(&[
+            heading,
+            session(Activity::NeedsYou, true),
+            session(Activity::NeedsYou, false)
+        ]));
     }
 
     #[test]

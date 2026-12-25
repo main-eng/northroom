@@ -21,8 +21,8 @@ try { window.__nr.open('/Plan.md') } catch (error) {}
 document.addEventListener('click', () => window.__nr.open('/Films/Notes.md'))
 </script>"""
 # Points of the 1280 x 800 window: the tree's rows are 30 apart from y 61, the widget fills Home's
-# left third, and the house is the third button of the bar.
-HOUSE = "ev:click:151:21"
+# left third, and the house is the fourth button of the bar.
+HOUSE = "ev:click:177:21"
 STEPS = [
     ("home at first", "ev:wait,ev:wait"),
     ("pinned", "ev:rclick:80:91,ev:click:146:159,ev:wait,ev:wait,ev:wait"),

@@ -100,10 +100,12 @@ pub enum Glyph {
     Globe,
     /// Loads a web page again.
     Reload,
+    /// Shows or hides the sidebar: Lucide's panel-left.
+    Sidebar,
 }
 
 impl Glyph {
-    pub const ALL: [Glyph; 70] = [
+    pub const ALL: [Glyph; 71] = [
         Glyph::ArrowLeft,
         Glyph::ArrowRight,
         Glyph::House,
@@ -174,6 +176,7 @@ impl Glyph {
         Glyph::Eye,
         Glyph::Globe,
         Glyph::Reload,
+        Glyph::Sidebar,
     ];
 
     /// The name a shell knows the glyph by.
@@ -212,6 +215,7 @@ impl Glyph {
             Glyph::Eye => "eye",
             Glyph::Globe => "globe",
             Glyph::Reload => "reload",
+            Glyph::Sidebar => "sidebar",
             Glyph::FolderOpen => "folderOpen",
             Glyph::PencilSimple => "pencilSimple",
             Glyph::Trash => "trash",
@@ -270,6 +274,9 @@ impl Glyph {
             }
             Glyph::Reload => {
                 r##"<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>"##
+            }
+            Glyph::Sidebar => {
+                r##"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>"##
             }
             Glyph::Eye => {
                 r##"<path d="M2.062 12.348a1 1 0 0 1 0-.696a10.75 10.75 0 0 1 19.876 0a1 1 0 0 1 0 .696a10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>"##

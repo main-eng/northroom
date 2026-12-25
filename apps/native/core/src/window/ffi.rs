@@ -513,6 +513,8 @@ fn with_title_bar<T>(action: impl FnOnce(&mut crate::window::title_bar::TitleBar
 /// Title bar control frames (`title_bar::Layout`); a hidden control is all zero.
 #[repr(C)]
 pub struct NrTitleBar {
+    /// The button that hides and shows the sidebar.
+    pub sidebar: NrRect,
     /// The computer switcher (`title_bar::Switcher`): its frame, glyph and caret, where the
     /// computer's name starts and the room it has.
     pub computer: NrRect,
@@ -544,6 +546,7 @@ fn bar_of(layout: &crate::window::title_bar::Layout, carried: Option<usize>) -> 
     let (fade_before, fade_after) = layout.row_fades();
     let computer = layout.computer;
     NrTitleBar {
+        sidebar: rect(layout.sidebar),
         computer: rect(computer.map(|computer| computer.frame)),
         computer_glyph: rect(computer.map(|computer| computer.glyph)),
         computer_caret: rect(computer.map(|computer| computer.caret)),
@@ -631,6 +634,45 @@ pub unsafe extern "C" fn nr_title_bar_lay_out(
         });
         bar_of(bar.layout(), bar.carried())
     })
+}
+
+/// What the title bar's sidebar button shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SidebarButton {
+    /// A press hides or shows the sidebar: a drive shows, and not Settings, which has none.
+    pub works: bool,
+    /// The sidebar is put away and a session in it needs the person, other than the one the
+    /// active tab shows. Its row can't say so then, and the button does.
+    pub needs_you: bool,
+}
+
+pub fn sidebar_button() -> SidebarButton {
+    let works = crate::menus::ffi::folder_shows();
+    let hidden = with_columns(|columns| columns.sidebar_hidden()).unwrap_or(false);
+    SidebarButton {
+        works,
+        needs_you: works
+            && hidden
+            && crate::sessions::list::needs_elsewhere(&crate::sessions::ffi::listed_rows()),
+    }
+}
+
+/// Hides the sidebar, or shows it again (`Columns::toggle_sidebar`), while a drive shows.
+pub fn toggle_sidebar() {
+    if crate::menus::ffi::folder_shows() {
+        with_columns(crate::columns::Columns::toggle_sidebar);
+    }
+}
+
+/// What a press on the sidebar's button does, as the View menu says it; empty while it does
+/// nothing.
+fn sidebar_words() -> &'static str {
+    if !crate::menus::ffi::folder_shows() {
+        return "";
+    }
+    let hidden = with_columns(|columns| columns.sidebar_hidden()).unwrap_or(false);
+    let words = crate::menus::sidebar_words(hidden);
+    crate::strings::text(crate::ffi::interface_language(), words)
 }
 
 /// How a tab's name shows (`title_bar::Short`).
@@ -731,6 +773,8 @@ pub extern "C" fn nr_title_bar_scroll(
 pub enum NrBarControl {
     /// The bar itself, which moves the window.
     Bar,
+    /// The button that hides and shows the sidebar.
+    Sidebar,
     /// The computer switcher.
     Computer,
     Back,
@@ -829,6 +873,7 @@ pub extern "C" fn nr_title_bar_hit(x: f64, y: f64) -> NrTitleBarHit {
     use crate::window::title_bar::Control;
     let (control, tab) = match with_title_bar(|bar| bar.hit(x, y)) {
         Control::Bar => (NrBarControl::Bar, -1),
+        Control::Sidebar => (NrBarControl::Sidebar, -1),
         Control::Computer => (NrBarControl::Computer, -1),
         Control::Back => (NrBarControl::Back, -1),
         Control::Forward => (NrBarControl::Forward, -1),
@@ -861,6 +906,7 @@ pub unsafe extern "C" fn nr_title_bar_tooltip(
     let tips = crate::window::title_bar::Tips {
         can_go_back: back,
         can_go_forward: forward,
+        sidebar: sidebar_words(),
         update: &update,
     };
     let said = with_title_bar(|bar| bar.tooltip(x, y, &tips));
