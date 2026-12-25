@@ -1,14 +1,16 @@
 import PhoneLink
 import SwiftUI
 
-/// Changes the bar: the tabs in it can be moved, taken out, named and given a symbol, and a page
-/// of Home or any file of the drive can be put in. All of it is written into a file on the
-/// computer (`TabsFile`), and what an agent changes there shows here at once.
-struct TabsEditor: View {
+/// The app's settings: its tabs, and the computer it is paired with. The tabs can be moved, taken
+/// out, named and given a symbol, and a page of Home or any file of the drive can be put in. All of
+/// it is written into a file on the computer (`TabsFile`), and what an agent changes there shows here
+/// at once.
+struct SettingsScreen: View {
     @Environment(Phone.self) private var phone
     @Environment(\.dismiss) private var dismiss
     /// A file is being chosen.
     @State private var choosing = false
+    @State private var forgetting = false
 
     var body: some View {
         NavigationStack {
@@ -32,8 +34,8 @@ struct TabsEditor: View {
                         }
                     }
                     .onMove { from, to in phone.changeTabs { $0.move(from: from, to: to) } }
-                } footer: {
-                    Text(note)
+                } header: {
+                    Text("Tabs")
                 }
                 .disabled(!phone.changesTabs)
                 Section {
@@ -41,17 +43,28 @@ struct TabsEditor: View {
                         adding(tab.title, tab.icon) { withAnimation { phone.changeTabs { $0.add(tab.id) } } }
                     }
                     adding("Choose a File…", "doc.badge.plus") { choosing = true }
-                } header: {
-                    Text("Add")
                 } footer: {
-                    if phone.bar.isFull { Text("The bar holds five. Take one out to add another.") }
+                    Text(note)
                 }
                 .disabled(phone.bar.isFull || !phone.changesTabs)
+                Section(phone.computer?.name ?? "Computer") {
+                    Button("Forget This Computer", role: .destructive) { forgetting = true }
+                        .confirmationDialog(
+                            "Disconnect and remove this computer from the phone?",
+                            isPresented: $forgetting, titleVisibility: .visible
+                        ) {
+                            Button("Forget This Computer", role: .destructive) {
+                                dismiss()
+                                Task { await phone.forget() }
+                            }
+                        }
+                    NavigationLink("Acknowledgments") { Acknowledgments() }
+                }
             }
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif
-            .navigationTitle("Edit Tabs")
+            .navigationTitle("Settings")
             .toolbar { Button("Done") { dismiss() } }
             .navigationDestination(for: BarTab.self) { TabLook(tab: $0) }
         }
@@ -72,8 +85,8 @@ struct TabsEditor: View {
                 + "before. Ask your agent to fix it."
         }
         if !phone.changesTabs { return "The tabs can be changed while your computer is connected." }
-        return "Tap a tab to change its name and icon. Hold it and drag to move it. Or ask your agent: "
-            + "the tabs are in “\(TabsFile.name)” on your computer."
+        if phone.bar.isFull { return "There is room for five. Take one out to add another." }
+        return "Hold a tab and drag to move it, or ask your agent to change them."
     }
 
     private func adding(_ title: String, _ symbol: String, add: @escaping () -> Void) -> some View {

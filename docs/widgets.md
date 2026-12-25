@@ -105,8 +105,8 @@ under another. The short ones come first. You pin, move and take them off on you
 phone follows at once. It needs your computer on, with Northroom 1.16.0 or later open.
 
 Each page of Home after the first is a tab of its own at the foot of the phone. Put your trading
-widgets on the second page and the phone has a tab for trading. To change the tabs, press **Edit
-Tabs** at the end of the phone's Home:
+widgets on the second page and the phone has a tab for trading. To change the tabs, press
+**Settings** at the end of the phone's Home:
 
 - Press a tab to give it another name or icon. Hold it and drag to move it.
 - Press the red minus to take a tab out. The widgets of a page without a tab stand on Home.
@@ -116,7 +116,7 @@ There can be five tabs, and Home always stays. When Inbox or Files has no tab, o
 Home.
 
 Or ask your agent: "Put my to-do list in a tab on my phone." The tabs are in one file at the top of
-your drive, `Phone tabs.json`, and the phone follows it as it changes. Edit Tabs writes the same file.
+your drive, `Phone tabs.json`, and the phone follows it as it changes. Settings writes the same file.
 Until you change something there is no such file.
 
 ```json

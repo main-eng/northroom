@@ -5,10 +5,10 @@ The phone's side of the phone link (ADR-0016). The messages are in
 
 ```
 Sources/PhoneLink/         reading a pairing link, the messages, the connection (no screens)
-Sources/PhoneScreens/      the screens: scan, Home, inbox, chat, sessions, one session, files
+Sources/PhoneScreens/      the screens: scan, Home, inbox, one session, files, settings
 Sources/phone-link-check/  a device with no screen, for checking a running Northroom
 Tests/PhoneLinkTests/      the link and the messages, read and written
-Tests/PhoneScreensTests/   Markdown blocks, chat commands, follow-up history and the tabs
+Tests/PhoneScreensTests/   Markdown blocks, live pages, tables and the tabs
 App/                       the app itself: its entry and the `northroom://` link it opens
 UITests/                   the whole app against a running Northroom
 scripts/                   the phone's drawing beside the computer's (compare-drawings.sh)
@@ -32,29 +32,32 @@ The app opens on the computer's Home: the pages pinned there, live, one under an
 ([docs/widgets.md](../../docs/widgets.md), _On your phone_). A link in one opens its file here, or a
 website in that site's app. Pin and arrange them on the computer.
 
-Each page of Home after the first has a tab (`Tabs.swift`). Edit Tabs, at the end of Home, names,
-moves, removes and adds tabs (`TabsEditor.swift`). What they are is in `Phone tabs.json` at the top of
-the drive, which the phone follows and writes (`TabsFile.swift`).
+Each page of Home after the first has a tab (`Tabs.swift`). Settings, at the end of Home, names,
+moves, removes and adds tabs, forgets the computer and lists the acknowledgments (`Settings.swift`).
+What the tabs are is in `Phone tabs.json` at the top of the drive, which the phone follows and writes
+(`TabsFile.swift`).
+
+The phone is for talking to agents and looking at what they made. What a computer does better is left
+to it (ADR-0016): before adding a button here, see whether the screen can do without it.
 
 ## Start a conversation
 
-Pair with an updated computer. Tap Compose in Inbox to choose the agent and how to start.
-The Inbox menu holds Settings (default agent, custom command, clearing the inbox and forgetting
-the computer) and New Terminal. Clearing a row leaves the computer's session running.
+Pair with an updated computer. Tap the pencil in Inbox, choose the agent and the folder over the
+keyboard, and say what you want. The phone remembers the agent you used last. The agent works in a
+session on the computer, with its own sign-in, model and permissions, and both devices show the same
+conversation. Cursor, and any agent on a computer without the bridge, runs in a terminal instead.
 
-- **Live session** opens work in the drive or a top-level folder. With the desktop bridge,
-  Claude Code, Codex, Antigravity, OpenCode, Gemini and Grok can continue the same conversation
-  on both devices. Cursor, custom commands and computers without the bridge use a terminal.
-  Session options opens the terminal from a conversation.
-- **Quick chat** runs the program once per turn at the top of the drive. Follow-ups keep the
-  built-in agent selected when the chat started. Custom commands use the current setting.
-  Answers are saved under `Chats/` on the computer. A short chat ID distinguishes similar filenames.
+The inbox holds sessions and nothing else. Swipe a row to clear it, which leaves the session running,
+and pull the list down to bring cleared ones back.
 
 Tap Attach to reference drive files or pick photos and local files. The camera appears on
 supported devices. Use keyboard dictation for voice input. On send, the computer copies phone
 files to the top of the drive. Copies remain there even if the agent fails. Each message can
 include eight files, each phone upload up to 20 MiB. Agents can read the referenced files.
-Long-press a file in Files to ask about it or open it to share a copy. For text, pages and tables
+While an agent works and nothing is typed, Stop stands where Send does.
+
+Long-press a file in Files to ask about it or share a copy. Tap one to open it, and tap words, a cell
+or a field in it to change them; Undo appears once something was changed. For text, pages and tables
 the phone remembers your place in memory while paired.
 
 A notice opens the session. What the agent asks is answered there, or on its card in the inbox,
@@ -64,25 +67,8 @@ details are cut short, or that an agent the session's agent started asks, can on
 here. A program in a terminal that waits for a password is typed into in a password field, never
 answered with Enter or Escape. A computer from before offers a grant for this once and a rejection.
 
-### How quick chats continue
-
-| Command                                                 | How a chat continues                                                                |
-| ------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `claude`, `grok`                                        | Each program starts its own session with the chat ID and resumes it on later turns. |
-| `codex`, `opencode`                                     | The phone uses `codex exec` or `opencode run`.                                      |
-| `gemini`, `agy`, `antigravity`, `agent`, `cursor-agent` | The phone uses print mode with `-p`.                                                |
-
-For programs without a phone-selected session ID, each prompt can include up to 4 KiB of
-recent complete exchanges from this chat with the same program. A failure or change of program
-ends that history. A file chat includes its path. The paired computer saves questions and replies
-under `Chats/`. Existing custom commands, including paths and commands with flags, still need to
-accept Claude-style `-p`, `--session-id` and `--resume` arguments.
-
-Check the program's sign-in, model, workspace trust and permissions in a terminal first. The phone
-uses those settings. [Codex](https://developers.openai.com/codex/noninteractive/) expects the drive
-to be inside a Git repository. A chat cannot display an interactive permission request. Use a live session
-for work that needs one. The phone waits for one terminal to start before requesting another.
-After 20 seconds without a start reply it reconnects and discards the pending command.
+The phone waits for one terminal to start before requesting another. After 20 seconds without a
+start reply it reconnects and discards the pending command.
 
 ## Check a running Northroom
 
@@ -128,9 +114,8 @@ PNG using `xcrun simctl addmedia`. This test sends the first image to the scratc
 `ChangeTests` changes files, so give it a Northroom whose drive is a copy of the sample files
 (`NR_WORKSPACE`), never the drive you work in. `TEST_RUNNER_NR_TOUCH=0.3,0.228` is where it
 touches the document's page, as shares of the screen. `NativeViewsTests` needs the same: it
-types in `Documents/Launch plan.md` as it is laid out and takes three steps back, shows a table of
-delimited text and an SVG as their source, changes a cell three times and takes the three back,
-and shows a terminal's colours. `ColoursChartsModelsTests` needs the same, with
+types in `Documents/Launch plan.md` as it is laid out and takes three steps back, changes a cell
+three times and takes the three back, and shows a terminal's colours. `ColoursChartsModelsTests` needs the same, with
 `Documents/Code notes.md`, a page with code blocks, beside the sample files: it shows a source
 file, a page's code and, with `TEST_RUNNER_NR_STAND_IN=1`, the stand-in's code in a conversation
 in their colours, and a workbook's charts over its cells from `Spreadsheets/Charts.xlsx` (one

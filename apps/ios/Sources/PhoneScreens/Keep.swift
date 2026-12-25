@@ -2,65 +2,20 @@ import Foundation
 import PhoneLink
 import Security
 
-/// A folder of the computer's drive whose new files the inbox tells of, by the names that lead
-/// to it from the top: the computer's ids last only while its Northroom runs.
-public struct Followed: Codable, Hashable, Identifiable, Sendable {
-    public var path: [String]
-    public var id: String { path.joined(separator: "/") }
-    public var name: String { path.last ?? "" }
-}
-
-/// One row of the inbox.
+/// One row of the inbox: a session that was started for an ask, came to need the person, or
+/// finished.
 public struct Note: Codable, Hashable, Identifiable, Sendable {
-    public enum What: Codable, Hashable, Sendable {
-        /// A session started for an ask, came to need the person, or finished. `doing` is what
-        /// it said it was doing, or what was asked of it.
-        case session(id: String, name: String, activity: Activity, doing: String)
-        /// A file that is new in a followed folder.
-        case file(name: String, kind: String, folder: [String])
-    }
-
     public var id = UUID()
     public var at = Date()
     /// The person has opened it.
     public var read = false
-    /// The first words of a file, when they could be read.
+    /// The first words of what its agent last said.
     public var preview = ""
-    public var what: What
-
-    /// The session the row is for, when it is for one.
-    public var session: String? {
-        if case .session(let id, _, _, _) = what { id } else { nil }
-    }
-}
-
-/// A chat with the person's agent: what was asked and what it answered, a turn at a time. The
-/// computer keeps it too, as a page in its Chats folder.
-public struct Chat: Codable, Hashable, Identifiable, Sendable {
-    public struct Turn: Codable, Hashable, Sendable {
-        public var asked: String
-        /// Only the name of a supported program, never custom arguments.
-        var agent: String?
-        /// A local error is never part of the history sent on the next turn.
-        var failed: Bool?
-        /// What the agent answered, once it has.
-        public var answer: String?
-        public var at = Date()
-    }
-
-    public var id = UUID()
-    /// The page's name in the computer's Chats folder, once the first turn is asked.
-    public var name = ""
-    /// The file the chat is about, as its path from the top of the drive, when it is about one.
-    public var about: String?
-    public var turns: [Turn] = []
-    /// The person has seen its last answer.
-    public var read = true
-
-    /// When it was last written to.
-    public var at: Date { turns.last?.at ?? .distantPast }
-    /// Whether the agent has yet to answer.
-    public var waiting: Bool { turns.last.map { $0.answer == nil } ?? false }
+    public var session: String
+    public var name: String
+    public var activity: Activity
+    /// What it said it was doing, or what was asked of it.
+    public var doing: String
 }
 
 /// What this device keeps between runs: its private key, in the keychain, and the computer it
@@ -85,12 +40,6 @@ struct Keep {
         }
     }
 
-    /// The folders whose new files the inbox tells of.
-    var followed: [Followed] {
-        get { kept("followed") ?? [] }
-        nonmutating set { keep(newValue, as: "followed") }
-    }
-
     /// The tabs of the bar.
     var bar: Bar {
         get { kept("bar") ?? Bar() }
@@ -101,18 +50,6 @@ struct Keep {
     var notes: [Note] {
         get { kept("notes") ?? [] }
         nonmutating set { keep(newValue, as: "notes") }
-    }
-
-    /// The chats that have a turn, in the order they were started.
-    var chats: [Chat] {
-        get { kept("chats") ?? [] }
-        nonmutating set { keep(newValue, as: "chats") }
-    }
-
-    /// The names of the files already told of, by followed folder.
-    var told: [String: [String]] {
-        get { kept("told") ?? [:] }
-        nonmutating set { keep(newValue, as: "told") }
     }
 
     private func kept<T: Decodable>(_ key: String) -> T? {
@@ -152,11 +89,10 @@ struct Keep {
     /// Forgets the computer and this device's key, so a later pairing is as a new device.
     func forget() {
         computer = nil
-        followed = []
         bar = Bar()
         notes = []
-        chats = []
-        told = [:]
+        // What earlier versions kept: quick chats, and folders followed for their new files.
+        for old in ["chats", "followed", "told"] { UserDefaults.standard.removeObject(forKey: old) }
         SecItemDelete(Keep.secretQuery as CFDictionary)
     }
 }

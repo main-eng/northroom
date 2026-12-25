@@ -2,7 +2,8 @@ import PhoneLink
 import SwiftUI
 
 /// One session. What was said in it shows as a conversation when the computer can read its
-/// agent's history; its terminal shows otherwise, and is a button away either way.
+/// agent's history; its terminal shows otherwise, and where the agent asks what only the terminal
+/// can answer.
 struct SessionScreen: View {
     let session: String
     @Environment(Phone.self) private var phone
@@ -39,6 +40,10 @@ struct SessionScreen: View {
             if showing == nil { showing = found }
         }
         .onChange(of: running) { _, running in if !running { dismiss() } }
+        // What it comes to while it is on screen is not news in the inbox.
+        .onChange(of: phone.notes.last { $0.session == session }, initial: true) { _, note in
+            if let note { phone.read(note.id) }
+        }
     }
 
     /// Whether parts of the session's history are here.
@@ -104,8 +109,11 @@ struct ConversationScreen: View {
                         .font(.footnote).foregroundStyle(.secondary).padding()
                 } else {
                     let bridge = running?.bridge
-                    MessageComposer(draft: draft, focused: $writing,
-                        attach: bridge != nil && phone.can.contains("upload")) { text, files in
+                    MessageComposer(
+                        draft: draft, focused: $writing,
+                        attach: bridge != nil && phone.can.contains("upload"),
+                        stop: activity == .working ? { phone.stop(session) } : nil
+                    ) { text, files in
                         try await send(text, files, expecting: bridge)
                     }
                     .disabled(activity == .needsYou || bridge == "")
@@ -117,11 +125,6 @@ struct ConversationScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .tabBar)
         #endif
-        .toolbar {
-            Menu {
-                Button("Terminal", systemImage: "terminal", action: terminal)
-            } label: { Label("Session options", systemImage: "ellipsis.circle") }
-        }
         // Read again as the session works, and once more as it comes to rest.
         .task(id: activity) {
             await phone.readHistory(of: session)
@@ -175,7 +178,7 @@ struct PartView: View {
 
     var body: some View {
         switch part.part {
-        case "you": Bubble(text: part.text ?? "", mine: true)
+        case "you": Bubble(text: part.text ?? "")
         case "said":
             Said(text: part.text ?? "", code: part.code ?? [])
             ReplyFiles(text: part.text ?? "", session: session)

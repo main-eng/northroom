@@ -14,8 +14,7 @@ struct HomeScreen: View {
     @State private var linked: LinkedFile?
     /// The widgets in sight, or near enough to be drawn.
     @State private var drawn: Set<String> = []
-    /// The bar is being changed.
-    @State private var editing = false
+    @State private var settings = false
     /// The space around the widgets and between them.
     private static let space: CGFloat = 12
 
@@ -23,17 +22,22 @@ struct HomeScreen: View {
         NavigationStack {
             GeometryReader { room in
                 ScrollView {
-                    LazyVStack(spacing: HomeScreen.space) {
+                    // Not a lazy stack: scrolled to where a card is about to leave, that one laid
+                    // itself out without end.
+                    VStack(spacing: HomeScreen.space) {
                         if isHome, phone.waiting > 0, lacks(.inbox) { waiting }
                         ForEach(widgets) { widget in
                             WidgetCard(widget: widget, least: least(in: room.size.height)) {
                                 open($0, from: widget)
                             }
-                            .onAppear {
-                                drawn.insert(widget.id)
-                                phone.showWidget(widget.path)
+                            .onGeometryChange(for: Bool.self, of: HomeScreen.isNear) { near in
+                                if near {
+                                    drawn.insert(widget.id)
+                                    phone.showWidget(widget.path)
+                                } else {
+                                    drawn.remove(widget.id)
+                                }
                             }
-                            .onDisappear { drawn.remove(widget.id) }
                         }
                         // What was last shown must not pass for what is there now.
                         .opacity(phone.state == .connected ? 1 : 0.35)
@@ -43,27 +47,28 @@ struct HomeScreen: View {
                     .padding(HomeScreen.space)
                 }
             }
+            // A page opened over Home, or another tab's, may have taken a widget's place
+            // (`Phone.makeRoom`).
+            .onAppear {
+                for widget in widgets where drawn.contains(widget.id) { phone.showWidget(widget.path) }
+            }
             .background(Color.homeGround)
             .overlay { note }
-            // What scrolls by does not run into the clock.
-            .overlay(alignment: .top) {
-                Color.clear.frame(height: 0).background(.bar, ignoresSafeAreaEdges: .top)
-            }
-            // The tab says where this is, so there is no bar; back buttons still read the title.
+            .modifier(Barless())
+            // Back buttons read it.
             .navigationTitle(tab.title)
-            #if os(iOS)
-                .toolbar(.hidden, for: .navigationBar)
-            #endif
             .navigationDestination(item: $linked) { LinkedScreen(file: $0) }
         }
-        // A page opened over Home may have taken a widget's place (`Phone.makeRoom`).
-        .onChange(of: linked) { _, linked in
-            if linked == nil { drawn.forEach(phone.showWidget) }
-        }
-        .sheet(isPresented: $editing) { TabsEditor() }
+        .sheet(isPresented: $settings) { SettingsScreen() }
     }
 
     private var isHome: Bool { tab.what == .home }
+
+    /// Whether `card` is in sight or half a screen from it, and so runs.
+    nonisolated private static func isNear(_ card: GeometryProxy) -> Bool {
+        guard let sight = card.bounds(of: .scrollView(axis: .vertical)) else { return false }
+        return sight.insetBy(dx: 0, dy: -sight.height / 2).intersects(CGRect(origin: .zero, size: card.size))
+    }
 
     private var widgets: [PinnedPage] {
         HomeScreen.inOrder(phone.bar.widgets(of: tab, among: phone.home ?? []))
@@ -89,13 +94,14 @@ struct HomeScreen: View {
         .buttonBorderShape(.capsule)
     }
 
-    /// Under the last widget, as the button that changes an iPhone's own widgets is.
+    /// Under the last widget, as the button that changes an iPhone's own widgets is: the app's one
+    /// way to its settings.
     private var foot: some View {
         HStack(spacing: 10) {
             ForEach([BarTab.inbox, .files].filter(lacks)) { tab in
                 Button(tab.title, systemImage: tab.icon) { show(tab) }
             }
-            Button("Edit Tabs", systemImage: "slider.horizontal.3") { editing = true }
+            Button("Settings", systemImage: "gearshape") { settings = true }
         }
         .foregroundStyle(.primary)
         .buttonStyle(.bordered)
@@ -204,10 +210,11 @@ struct LinkedFile: Hashable, Identifiable {
     var path: String
     var id: String { path }
 
-    /// Its name as the computer lists it: a page without its extension.
-    var name: String {
+    /// What its screen is called (`Item.title`).
+    var title: String {
         let name = (path as NSString).lastPathComponent
-        return name.hasSuffix(".md") ? String(name.dropLast(3)) : name
+        let bare = (name as NSString).pathExtension.lowercased()
+        return ["md", "html", "htm"].contains(bare) ? (name as NSString).deletingPathExtension : name
     }
 }
 
@@ -234,7 +241,8 @@ struct LinkedScreen: View {
                         ProgressView()
                     }
                 }
-                .navigationTitle(file.name)
+                .modifier(Barless(on: inTab))
+                .navigationTitle(file.title)
                 #if os(iOS)
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar(inTab ? .automatic : .hidden, for: .tabBar)

@@ -71,7 +71,9 @@ struct MessageComposer: View {
     @Bindable var draft: Draft
     var focused: FocusState<Bool>.Binding
     var attach: Bool
-    var prompt = "Message"
+    /// Stops what the agent is doing; `nil` while it does nothing. It is where Send is until there
+    /// is something to send.
+    var stop: (() -> Void)?
     let send: (String, [String]) async throws -> Void
     @Environment(Phone.self) private var phone
     @State private var picking = false
@@ -104,11 +106,11 @@ struct MessageComposer: View {
             }
             HStack(alignment: .bottom, spacing: 6) {
                 if attach { attachments }
-                TextField(prompt, text: $draft.text, axis: .vertical)
+                TextField("Message", text: $draft.text, axis: .vertical)
                     .lineLimit(1...5)
                     .focused(focused)
                     .padding(.vertical, 14)
-                    .accessibilityIdentifier(prompt)
+                    .accessibilityIdentifier("Message")
                     .accessibilityHint("Type or use keyboard dictation")
                 if draft.busy {
                     ProgressView().frame(width: 44, height: 48)
@@ -121,6 +123,13 @@ struct MessageComposer: View {
                     }
                     .accessibilityLabel("Send")
                     .disabled(phone.state != .connected || phone.starting)
+                } else if let stop {
+                    Button(action: stop) {
+                        Image(systemName: "stop.circle.fill").font(.system(size: 34))
+                            .frame(width: 44, height: 48)
+                    }
+                    .accessibilityLabel("Stop")
+                    .disabled(phone.state != .connected)
                 }
             }
             .padding(.leading, attach ? 4 : 20).padding(.trailing, 5)

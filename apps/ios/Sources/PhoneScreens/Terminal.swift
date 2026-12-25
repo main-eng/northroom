@@ -11,10 +11,6 @@ struct TerminalScreen: View {
     var conversation: (() -> Void)?
     @Environment(Phone.self) private var phone
     @Environment(\.dismiss) private var dismiss
-    /// The keyboard types straight into the terminal, a key at a time, in place of the field.
-    @State private var direct = false
-    /// The keyboard is up for typing straight in.
-    @State private var typing = false
     @State private var message = ""
     @FocusState private var writing: Bool
     /// The lines the finger's drag has scrolled so far.
@@ -30,16 +26,10 @@ struct TerminalScreen: View {
                     Reaching().frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(.regularMaterial)
                 }
-                #if canImport(UIKit)
-                    KeyCatcher(
-                        active: $typing, typed: { phone.typed($0) }, erased: { phone.erased() }
-                    )
-                    .frame(width: 0, height: 0)
-                #endif
             }
             .clipped()
             .contentShape(Rectangle())
-            .onTapGesture { if direct { typing.toggle() } else { writing.toggle() } }
+            .onTapGesture { writing.toggle() }
             .gesture(scrolling)
             .accessibilityElement()
             .accessibilityIdentifier("Terminal")
@@ -57,7 +47,7 @@ struct TerminalScreen: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
                 if running?.answersWithKeys == true { answers }
-                if !direct { field }
+                field
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
         }
@@ -175,7 +165,7 @@ struct TerminalScreen: View {
         writing = true
     }
 
-    /// The keys a phone's keyboard lacks, and typing straight into the terminal.
+    /// The keys a phone's keyboard lacks.
     @ViewBuilder private var keys: some View {
         key("Escape", "escape", .escape)
         key("Tab", "arrow.right.to.line", .tab)
@@ -189,76 +179,12 @@ struct TerminalScreen: View {
         Button("Stop", systemImage: "stop.circle", role: .destructive) {
             Task { await phone.press(.interrupt) }
         }
-        Divider()
-        Toggle("Type Straight In", systemImage: "character.cursor.ibeam", isOn: $direct)
-            .onChange(of: direct) { _, direct in
-                writing = false
-                typing = direct
-            }
     }
 
     private func key(_ name: String, _ symbol: String, _ pressed: PressedKey) -> some View {
         Button(name, systemImage: symbol) { Task { await phone.press(pressed) } }
     }
 }
-
-#if canImport(UIKit)
-    import UIKit
-
-    /// Takes the keyboard for the terminal: what is typed goes out a key at a time, with no
-    /// text field in between.
-    private struct KeyCatcher: UIViewRepresentable {
-        @Binding var active: Bool
-        let typed: (String) -> Void
-        let erased: () -> Void
-
-        func makeUIView(context: Context) -> Keys { Keys() }
-
-        func updateUIView(_ keys: Keys, context: Context) {
-            keys.typed = typed
-            keys.erased = erased
-            keys.keyboardTaken = { active = $0 }
-            guard active != keys.isFirstResponder else { return }
-            // After this update, when the view is in its window.
-            DispatchQueue.main.async { [weak keys] in
-                guard let keys, keys.window != nil, active != keys.isFirstResponder else { return }
-                let changed = active ? keys.becomeFirstResponder() : keys.resignFirstResponder()
-                if !changed { active = keys.isFirstResponder }
-            }
-        }
-    }
-
-    private final class Keys: UIView, UIKeyInput {
-        var typed: (String) -> Void = { _ in }
-        var erased: () -> Void = {}
-        var keyboardTaken: (Bool) -> Void = { _ in }
-
-        // A terminal takes what is typed as it is.
-        var autocorrectionType = UITextAutocorrectionType.no
-        var autocapitalizationType = UITextAutocapitalizationType.none
-        var spellCheckingType = UITextSpellCheckingType.no
-        var smartQuotesType = UITextSmartQuotesType.no
-        var smartDashesType = UITextSmartDashesType.no
-        var smartInsertDeleteType = UITextSmartInsertDeleteType.no
-
-        override var canBecomeFirstResponder: Bool { true }
-        var hasText: Bool { true }
-        func insertText(_ text: String) { typed(text) }
-        func deleteBackward() { erased() }
-
-        override func becomeFirstResponder() -> Bool {
-            let became = super.becomeFirstResponder()
-            if became { keyboardTaken(true) }
-            return became
-        }
-
-        override func resignFirstResponder() -> Bool {
-            let resigned = super.resignFirstResponder()
-            if resigned { keyboardTaken(false) }
-            return resigned
-        }
-    }
-#endif
 
 /// The size of one character of the terminal's type.
 enum Cell {

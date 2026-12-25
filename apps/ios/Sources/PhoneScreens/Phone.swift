@@ -95,15 +95,9 @@ public final class Phone {
     public private(set) var screen: Screen?
     /// Set when the watched session ended.
     public private(set) var gone = false
-    /// The session this device just started, for the sessions screen to open, once.
-    public private(set) var started: String?
-    /// The inbox, in the order its rows came: a row a session, a row a new file.
+    /// The inbox, in the order its rows came: a row a session.
     public private(set) var notes: [Note] = []
-    /// The chats with the agent, in the order they were started.
-    public private(set) var chats: [Chat] = []
-    /// The folders whose new files the inbox tells of.
-    public private(set) var followed: [Followed] = []
-    /// The command that starts the person's agent in a terminal.
+    /// The command that starts the agent a new conversation is with: the one last used here.
     public var agent: String {
         didSet { keep.agent = agent }
     }
@@ -150,20 +144,16 @@ public final class Phone {
     public private(set) var unread: Set<String> = []
     /// The parts of a history one ask is for.
     private static let historyParts = 40
-    /// What is being typed over now: a cell, a run, a field or what a file holds.
+    /// What is being typed over now: a cell, a run or a field.
     public internal(set) var typing: Typing?
     /// The fields of a PDF's form on each page that is on screen.
     public internal(set) var fields: [PageKey: [FormField]] = [:]
-    /// The text each open file holds though it is not text, once the computer has said.
-    public internal(set) var held: [String: HeldText] = [:]
     /// The changes each file took here, oldest first, to take back one after another.
     public internal(set) var madeHere: [String: [Made]] = [:]
-    /// The changes taken back in each file, the last taken back last, to make again.
-    public internal(set) var takenBack: [String: [Made]] = [:]
     /// How the last save of each text file typed in here went.
     public internal(set) var saves: [String: Save] = [:]
-    /// The change each file was asked to take and has not answered, and which way.
-    var pending: [String: (made: Made, way: Way)] = [:]
+    /// The change each file was asked to take and has not answered, and whether it takes one back.
+    var pending: [String: (made: Made, back: Bool)] = [:]
     /// Each file as the computer last said it is, for the next write.
     var stamps: [String: Stamp] = [:]
     /// The text typed in each file while an earlier save of it is on its way.
@@ -172,11 +162,6 @@ public final class Phone {
     var saving: [String: Data] = [:]
     /// The width each page on screen was asked for, to ask again after a change.
     var pageWidths: [PageKey: Double] = [:]
-    /// The item each fetched file is, to fetch it again after a change.
-    var fetched: [String: Item] = [:]
-    /// The files open here that are text with a view of their own, which show as their source
-    /// too, and how each was when the computer said so.
-    public internal(set) var sources: [String: Stamp] = [:]
     /// The pages (Markdown) typed in as they are laid out, by file.
     public internal(set) var typedPages: [String: PageModel] = [:]
     /// Each source file open here in its colours, once the computer has said (`Colours`).
@@ -210,27 +195,14 @@ public final class Phone {
     /// The last key sent, which the next one waits for.
     private var sending: Task<Void, Never>?
     /// What an ask is waiting to type into the terminal it asked for, and what was asked.
-    /// `chat` is set when the terminal is only there to carry one turn of a chat.
     private struct Launch {
         let id = UUID()
-        var command: String?
-        var prompt = ""
-        var chat: UUID?
+        var command: String
+        var prompt: String
     }
 
     private var asking: Launch?
     var starting: Bool { asking != nil }
-    /// The terminals that carry a chat's turn: no row tells of them.
-    private var carrying: Set<String> = []
-    /// The files being read whole for their text, and the text of those that came.
-    private var reading: Set<String> = []
-    private var texts: [String: Data] = [:]
-    /// The folder at the top of the drive that chats are kept in, as pages.
-    public static let chatsFolder = "Chats"
-    /// The files whose first words are on their way, to the note they are for.
-    private var peeking: [String: UUID] = [:]
-    /// The bytes of a file read for its first words.
-    private static let peekBytes = 4096
     /// Each listed folder's parent and name, by its id, to say where a folder is from the top.
     var readingPlaces: [String: Int] = [:]
     private var filePaths: [String: String] = [:]
@@ -244,19 +216,9 @@ public final class Phone {
 
     public init() {
         computer = keep.computer
-        followed = keep.followed
         bar = keep.bar
         notes = keep.notes
         agent = keep.agent
-        // A turn that was waiting when the app last closed has no one waiting for it now.
-        chats = keep.chats.map { chat in
-            var chat = chat
-            if chat.waiting {
-                chat.turns[chat.turns.count - 1].answer = Phone.noAnswer
-                chat.turns[chat.turns.count - 1].failed = true
-            }
-            return chat
-        }
     }
 
     // MARK: Pairing and connecting
@@ -299,10 +261,7 @@ public final class Phone {
         typedPages = [:]
         keep.forget()
         computer = nil
-        followed = []
         notes = []
-        chats = []
-        carrying = []
         readingPlaces = [:]
         filePaths = [:]
         parents = [:]
@@ -332,7 +291,7 @@ public final class Phone {
     }
 
     private func drop() async {
-        cancelLaunch()
+        asking = nil
         let waiting = receipts
         receipts.removeAll()
         for reply in waiting.values { reply.finish(nil) }
@@ -382,7 +341,6 @@ public final class Phone {
             // computer say how Home is.
             tabsFollowed.parts = ""
             if showsHome { send(.folders([""])) }
-            Task { await self.checkFollowed() }
             Notices.shared.phone = self
             await tellNotices()
             Task { await Notices.shared.ask() }
@@ -438,23 +396,13 @@ public final class Phone {
         case .started(let session):
             guard let ask = asking else { return }
             asking = nil
-            if let command = ask.command {
-                if let id = ask.chat {
-                    guard chats.contains(where: { $0.id == id }) else { return }
-                    carrying.insert(session)
-                    say(command, to: session)
-                    return
-                }
-                let running = sessions.first { $0.id == session }
-                lastActivity[session] = .working
-                note(
-                    .session(
-                        id: session, name: running.map(Phone.title) ?? "Terminal",
-                        activity: .working, doing: ask.prompt))
-                say(command, to: session)
-            } else {
-                started = session
-            }
+            let running = sessions.first { $0.id == session }
+            lastActivity[session] = .working
+            note(
+                Note(
+                    session: session, name: running.map(Phone.title) ?? "Terminal",
+                    activity: .working, doing: ask.prompt))
+            say(ask.command, to: session)
         case .folder(let folder, let name, let items):
             folders[folder ?? Phone.top] = .listed(name: name, items: items)
             for item in items where item.isFolder { parents[item.id] = (folder, item.name) }
@@ -469,12 +417,6 @@ public final class Phone {
         case .bytes(let file, let picture?, let from, let size, let data):
             arrived(picture: PictureKey(file: file, picture: picture), from: from, size: size, data)
         case .bytes(let file, nil, _, _, let data) where file == tabsFollowed.file: tookTabs(data)
-        case .bytes(let file, nil, _, _, let data) where reading.remove(file) != nil:
-            texts[file] = data
-        case .noFile(let file, nil) where reading.remove(file) != nil:
-            texts[file] = Data()
-        case .bytes(let file, nil, _, _, let data) where peeking[file] != nil && arriving[file] == nil:
-            peeked(file, data)
         case .bytes(let file, nil, let from, let size, let data):
             arrived(file: file, from: from, size: size, data)
         case .noFile(let file, let picture?):
@@ -525,10 +467,6 @@ public final class Phone {
         case .liveChanged(let live, let reload): liveViews[live]?.view?.changed(reload: reload)
         case .blocks(let file, let page): tookBlocks(page, of: file)
         case .noBlocks(let file): refusedBlocks(file)
-        case .source(let file, let stamp):
-            sources[file] = stamp
-            stamps[file] = stamp
-        case .noSource(let file): sources[file] = nil
         case .colours(let file, let units, let colours):
             colouredFiles[file] = .coloured(units: units, colours)
         case .noColours(let file): colouredFiles[file] = .plain
@@ -596,17 +534,10 @@ public final class Phone {
 
     // MARK: One session
 
-    /// Asks the computer for a new terminal. `started` names it when it runs.
-    public func start() async {
-        await launch(Launch())
-    }
-
-    private func cancelLaunch() {
-        let pending = asking
-        asking = nil
-        if let id = pending?.chat, let chat = chats.first(where: { $0.id == id }), chat.waiting {
-            answered(id, chat.turns.count, with: Phone.noAnswer, failed: true)
-        }
+    /// Stops what `session`'s agent is doing, as Escape does on the computer. It can be written
+    /// to again at once.
+    func stop(_ session: String) {
+        send(.press(session: session, key: .escape))
     }
 
     /// Started replies carry no request ID. Only one request can be in flight,
@@ -627,13 +558,8 @@ public final class Phone {
 
     private func launchFailed(_ id: UUID) async {
         guard asking?.id == id else { return }
-        cancelLaunch()
+        asking = nil
         if let computer { await connect(to: computer, code: nil) }
-    }
-
-    /// The started session is open on screen.
-    public func openedStarted() {
-        started = nil
     }
 
     /// Starts the agent on `prompt` in a new terminal in `folder`, or at the top of the drive
@@ -823,12 +749,6 @@ public final class Phone {
         send(text == "\n" ? .press(session: session, key: .enter) : .keys(session: session, text: text))
     }
 
-    /// Erases the character before the cursor in the watched terminal.
-    public func erased() {
-        guard let session = watching?.session else { return }
-        send(.press(session: session, key: .backspace))
-    }
-
     /// Why an ask was not sent.
     enum Unsent: Equatable {
         /// It is longer than one message carries (`LinkError.tooLong`), which is refused here
@@ -862,22 +782,15 @@ public final class Phone {
 
     /// Adds a row. A session has one row: a new one takes the old one's place, and keeps what
     /// was asked of it when the session says nothing of what it is doing.
-    @discardableResult
-    private func note(_ what: Note.What) -> UUID {
-        var what = what
-        if case .session(let id, let name, let activity, let doing) = what,
-            let old = notes.firstIndex(where: { $0.session == id })
-        {
-            if doing.isEmpty, case .session(_, _, _, let before) = notes[old].what {
-                what = .session(id: id, name: name, activity: activity, doing: before)
-            }
+    private func note(_ note: Note) {
+        var note = note
+        if let old = notes.firstIndex(where: { $0.session == note.session }) {
+            if note.doing.isEmpty { note.doing = notes[old].doing }
             notes.remove(at: old)
         }
-        let note = Note(what: what)
         notes.append(note)
         if notes.count > Phone.notesKept { notes.removeFirst(notes.count - Phone.notesKept) }
         keep.notes = notes
-        return note.id
     }
 
     /// The person opened a row.
@@ -890,15 +803,6 @@ public final class Phone {
     /// The person cleared a row.
     public func clear(_ note: UUID) {
         notes.removeAll { $0.id == note }
-        keep.notes = notes
-    }
-
-    /// A file's first bytes came: its first words go on its row.
-    private func peeked(_ file: String, _ data: Data) {
-        guard let note = peeking.removeValue(forKey: file),
-            let index = notes.firstIndex(where: { $0.id == note })
-        else { return }
-        notes[index].preview = Phone.firstWords(of: String(decoding: data, as: UTF8.self))
         keep.notes = notes
     }
 
@@ -921,17 +825,9 @@ public final class Phone {
         return String(text.trimmingCharacters(in: .whitespaces).prefix(200))
     }
 
-    public func clearNotes() {
-        notes = []
-        chats.removeAll { !$0.waiting }
-        keepChats()
-        keep.notes = notes
-    }
-
     /// Tells of each session that has come to need the person or finished since it was last seen.
     private func noteChanges(in running: [Session]) {
-        carrying = carrying.filter { carried in running.contains { $0.id == carried } }
-        for session in running where !carrying.contains(session.id) {
+        for session in running {
             let before = lastActivity[session.id] ?? lastNoted(session.id)
             lastActivity[session.id] = session.activity
             guard session.activity != before,
@@ -942,8 +838,8 @@ public final class Phone {
                 send(.history(session: session.id, count: 4, grounds: saidGrounds))
             }
             note(
-                .session(
-                    id: session.id, name: Phone.title(of: session), activity: session.activity,
+                Note(
+                    session: session.id, name: Phone.title(of: session), activity: session.activity,
                     doing: session.doing))
         }
         lastActivity = lastActivity.filter { known in running.contains { $0.id == known.key } }
@@ -951,162 +847,16 @@ public final class Phone {
 
     /// What the inbox last told of a session, when this run has not seen it yet.
     private func lastNoted(_ session: String) -> Activity? {
-        for note in notes.reversed() {
-            if case .session(let id, _, let activity, _) = note.what, id == session { return activity }
-        }
-        return nil
-    }
-
-    // MARK: Chats
-
-    /// What a turn is answered with when no answer could be had.
-    static let noAnswer = "No answer came. Northroom has to be open on the computer."
-
-    /// What a turn is answered with when the agent wrote nothing: most often it is not there to
-    /// run.
-    static func nothingSaid(by agent: String) -> String {
-        if agent == "codex" {
-            return "No reply from Codex. Check that the drive is a Git repository and that `codex exec` works there."
-        }
-        let name = chatProgram(agent).map { "`\($0)`" } ?? "your agent"
-        return "No reply. Check that \(name) runs in a terminal on the computer."
-    }
-
-    /// The sessions the person runs: every one but the terminals that carry a chat's turn.
-    public var running: [Session] { sessions.filter { !carrying.contains($0.id) } }
-
-    /// A chat with nothing asked yet, about the file at `about` when it is about one. It is
-    /// kept once it has a turn.
-    public func newChat(about: String? = nil) -> UUID {
-        chats.removeAll { $0.turns.isEmpty }
-        let chat = Chat(about: about)
-        chats.append(chat)
-        return chat.id
-    }
-
-    /// Asks the agent `text` as the next turn of a chat. A terminal at the top of the drive
-    /// runs the agent once, with its answer written to the chat's page, and ends.
-    public func chat(_ text: String, in id: UUID, using selected: String? = nil) async {
-        let program = selected ?? agent
-        guard let index = chats.firstIndex(where: { $0.id == id }), !chats[index].waiting else { return }
-        let turn = chats[index].turns.count + 1
-        if turn == 1 { chats[index].name = Phone.chatName(for: text, at: Date(), id: id) }
-        chats[index].turns.append(Chat.Turn(asked: text, agent: Self.chatProgram(program)))
-        chats[index].read = true
-        keepChats()
-        guard state == .connected, link != nil, !starting else {
-            answered(id, turn, with: Phone.noAnswer, failed: true)
-            return
-        }
-        let chat = chats[index]
-        let tag = "\(id.uuidString.prefix(8))-\(turn)"
-        let command = Phone.chatCommand(agent: program, chat: chat, turn: turn, tag: tag)
-        await launch(Launch(command: command, prompt: text, chat: id))
-        Task { await self.awaitAnswer(to: id, turn: turn, tag: tag, page: chat.name, program: program) }
-    }
-
-    /// The line a shell runs for one turn: the question and the agent's answer go on the end of
-    /// the chat's page, between marks this device finds the answer by, and the shell ends.
-    static func chatCommand(agent: String, chat: Chat, turn: Int, tag: String) -> String {
-        let asked = chat.turns[turn - 1].asked
-        let page = quoted("\(chatsFolder)/\(chat.name).md")
-        return [
-            "mkdir -p \(chatsFolder)",
-            "printf '%s\\n\\n<!-- reply \(tag) -->\\n' \(quoted("**You:** " + asked)) >> \(page)",
-            "\(chatInvocation(agent: agent, chat: chat, turn: turn)) >> \(page) 2>/dev/null",
-            "printf '\\n<!-- end \(tag) -->\\n\\n' >> \(page)",
-            "exit",
-        ].joined(separator: "; ")
-    }
-
-    /// A chat's page name: the day and time, then the first words asked, as a file may be named.
-    static func chatName(for asked: String, at date: Date, id: UUID) -> String {
-        let stamp = DateFormatter()
-        stamp.locale = Locale(identifier: "en_US_POSIX")
-        stamp.dateFormat = "yyyy-MM-dd HHmm"
-        let plain = asked.unicodeScalars.map { scalar in
-            CharacterSet.alphanumerics.contains(scalar) && scalar.isASCII ? Character(scalar) : " "
-        }
-        let words = String(plain).split(separator: " ").prefix(6).joined(separator: " ")
-        let title = (stamp.string(from: date) + " " + words.prefix(40)).trimmingCharacters(in: .whitespaces)
-        // Repeated prompts within one minute still belong to different chats.
-        return title + " " + id.uuidString.prefix(8).lowercased()
-    }
-
-    /// The answer in a chat page's text: what lies between the turn's two marks, once both are
-    /// there.
-    static func answer(in page: String, tag: String) -> String? {
-        guard let start = page.range(of: "<!-- reply \(tag) -->"),
-            let end = page.range(of: "<!-- end \(tag) -->", range: start.upperBound..<page.endIndex)
-        else { return nil }
-        return page[start.upperBound..<end.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    /// Reads the chat's page every two seconds until the turn's answer is in it.
-    private func awaitAnswer(to id: UUID, turn: Int, tag: String, page: String, program: String) async {
-        for _ in 0..<300 {
-            try? await Task.sleep(for: .seconds(2))
-            guard chats.contains(where: { $0.id == id && $0.turns.count == turn && $0.waiting }) else { return }
-            guard let item = await file(named: page, in: [Phone.chatsFolder]),
-                let text = await text(of: item),
-                let answer = Phone.answer(in: text, tag: tag)
-            else { continue }
-            let message = answer.isEmpty ? Phone.nothingSaid(by: program) : answer
-            answered(id, turn, with: message, read: false, failed: answer.isEmpty)
-            return
-        }
-        answered(id, turn, with: Phone.noAnswer, read: false, failed: true)
-    }
-
-    private func answered(_ id: UUID, _ turn: Int, with answer: String, read: Bool = true, failed: Bool = false) {
-        guard let index = chats.firstIndex(where: { $0.id == id }), chats[index].turns.count == turn, chats[index].waiting
-        else { return }
-        chats[index].turns[turn - 1].failed = failed
-        chats[index].turns[turn - 1].answer = answer
-        chats[index].turns[turn - 1].at = Date()
-        chats[index].read = read
-        keepChats()
-    }
-
-    /// The person is looking at a chat.
-    public func readChat(_ id: UUID) {
-        guard let index = chats.firstIndex(where: { $0.id == id }), !chats[index].read else { return }
-        chats[index].read = true
-        keepChats()
-    }
-
-    public func clearChat(_ id: UUID) {
-        chats.removeAll { $0.id == id }
-        keepChats()
-    }
-
-    private func keepChats() {
-        keep.chats = chats.filter { !$0.turns.isEmpty }
-    }
-
-    /// The end of a file's text, read now: its last quarter of a megabyte.
-    private func text(of item: Item) async -> String? {
-        reading.insert(item.id)
-        texts[item.id] = nil
-        let from = max(0, (item.size ?? 0) - 256 * 1024)
-        try? await link?.ask(.read(file: item.id, from: from, length: Phone.pieceBytes))
-        for _ in 0..<50 where texts[item.id] == nil {
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-        reading.remove(item.id)
-        return texts.removeValue(forKey: item.id).map { String(decoding: $0, as: UTF8.self) }
+        notes.last { $0.session == session }?.activity
     }
 
     /// How many rows wait on the person: unopened ones, and sessions that need an answer.
     public var waiting: Int {
-let needing = Set(running.filter { $0.activity == .needsYou }.map(\.id))
-        let unread = notes.filter { note in
-            !note.read && !(note.session.map(needing.contains) ?? false)
-        }
-        return unread.count + chats.filter { !$0.read }.count + needing.count
+        let needing = Set(sessions.filter { $0.activity == .needsYou }.map(\.id))
+        return notes.count { !$0.read && !needing.contains($0.session) } + needing.count
     }
 
-    // MARK: Followed folders
+    // MARK: The drive's folders
 
     /// The path of the file `file` from the top of the drive, once its folder has been listed.
     func drivePath(of file: String) -> String? { filePaths[file] }
@@ -1122,26 +872,6 @@ let needing = Set(running.filter { $0.activity == .needsYou }.map(\.id))
             next = above.folder
         }
         return names
-    }
-
-    public func follows(_ folder: String) -> Bool {
-        guard let path = path(of: folder) else { return false }
-        return followed.contains { $0.path == path }
-    }
-
-    /// Follows `folder`, or stops following it.
-    public func toggleFollow(_ folder: String) {
-        guard let path = path(of: folder) else { return }
-        if let index = followed.firstIndex(where: { $0.path == path }) {
-            var told = keep.told
-            told[followed[index].id] = nil
-            keep.told = told
-            followed.remove(at: index)
-        } else {
-            followed.append(Followed(path: path))
-            Task { await checkFollowed() }
-        }
-        keep.followed = followed
     }
 
     /// Lists `folder` and waits for the answer, for a few seconds.
@@ -1168,35 +898,7 @@ let needing = Set(running.filter { $0.activity == .needsYou }.map(\.id))
         return nil
     }
 
-    /// Tells of the files that are new in each followed folder. The first look at a folder
-    /// tells only of its last file by name, the newest of files named by their date.
-    public func checkFollowed() async {
-        for followed in followed {
-            guard let items = await items(at: followed.path) else { continue }
-            let files = items.filter { !$0.isFolder && $0.kind != "terminal" }
-            var told = keep.told
-            let fresh: [Item]
-            if let before = told[followed.id] {
-                fresh = files.filter { !before.contains($0.name) }
-            } else {
-                fresh = files.max { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-                    .map { [$0] } ?? []
-            }
-            told[followed.id] = files.map(\.name)
-            keep.told = told
-            for file in fresh {
-                let row = note(.file(name: file.name, kind: file.kind, folder: followed.path))
-                // Only text has first words to show.
-                let words = ["html", "htm", "md", "txt"].contains(file.fileExtension ?? "")
-                if words || file.kind == "page" {
-                    peeking[file.id] = row
-                    send(.read(file: file.id, from: 0, length: Phone.peekBytes))
-                }
-            }
-        }
-    }
-
-    /// The file a note tells of, as the computer lists it now.
+    /// The file `name` in the folder `path` names from the top, as the computer lists it now.
     public func file(named name: String, in path: [String]) async -> Item? {
         await items(at: path)?.first { !$0.isFolder && $0.kind != "terminal" && ($0.fileName == name || $0.name == name) }
     }
@@ -1221,7 +923,6 @@ let needing = Set(running.filter { $0.activity == .needsYou }.map(\.id))
             return
         }
         arriving[item.id] = (handle, url)
-        fetched[item.id] = item
         fetches[item.id] = .fetching(received: 0, size: item.size ?? 0)
         send(.read(file: item.id, from: 0, length: Phone.pieceBytes))
     }

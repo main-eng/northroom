@@ -2,8 +2,8 @@ import XCTest
 
 /// The whole app against a running Northroom: pair, open a session, answer it.
 ///
-/// Needs a computer showing Connect Device… with one session running. Pass its pairing link as
-/// `TEST_RUNNER_NR_PAIR_LINK` to `xcodebuild test`; without it the test is skipped.
+/// Needs a computer showing Connect Device…. Pass its pairing link as `TEST_RUNNER_NR_PAIR_LINK`
+/// to `xcodebuild test`; without it the test is skipped. It starts a session when none runs.
 final class PairAndAnswerTests: XCTestCase {
     @MainActor
     func testPairingOpensASessionAndTypesIntoIt() throws {
@@ -11,7 +11,7 @@ final class PairAndAnswerTests: XCTestCase {
             let url = URL(string: link)
         else { throw XCTSkip("no pairing link given") }
         let app = XCUIApplication()
-        app.launchArguments = ["-unlocked", "YES"]
+        app.launchArguments = ["-agent", "echo asked:", "-unlocked", "YES"]
         app.launch()
         keep("1 scan")
 
@@ -40,8 +40,7 @@ final class PairAndAnswerTests: XCTestCase {
             keep("2 sessions")
             session.tap()
         } else {
-            more(in: app).tap()
-            app.buttons["New Terminal"].tap()
+            startTerminal(in: app)
         }
 
         let terminal = app.otherElements["Terminal"]
@@ -81,15 +80,15 @@ final class PairAndAnswerTests: XCTestCase {
     }
 }
 
-/// The inbox against a running Northroom: follow a folder, open its newest file, chat with the
-/// agent, start a session and write to it.
+/// The inbox against a running Northroom: start a session and write to it, clear its row and bring
+/// it back; nothing is on the way there but the pencil, and the app opens locked.
 ///
 /// Needs a computer showing Connect Device…. Pass its pairing link as
 /// `TEST_RUNNER_NR_PAIR_LINK`; without it the test is skipped. The agent is `echo asked:`, so
 /// what is asked is only echoed.
 final class InboxTests: XCTestCase {
     @MainActor
-    func testTheInboxTellsOfAFollowedFolderAChatAndASession() throws {
+    func testTheInboxHoldsSessionsAndNothingElse() throws {
         guard let link = ProcessInfo.processInfo.environment["NR_PAIR_LINK"],
             let url = URL(string: link)
         else { throw XCTSkip("no pairing link given") }
@@ -103,47 +102,10 @@ final class InboxTests: XCTestCase {
         openInbox(in: app)
         let pencil = app.buttons["Compose"]
         XCTAssertTrue(pencil.waitForExistence(timeout: 5), "the inbox has a pencil")
-        XCTAssertFalse(app.buttons["Sessions"].exists, "there is no sessions tab")
+        XCTAssertEqual(app.navigationBars["Inbox"].buttons.count, 1, "and only that")
         keep("1 empty inbox")
 
-        app.buttons["Files"].tap()
-        let notes = app.cells.staticTexts["Notes"]
-        XCTAssertTrue(notes.waitForExistence(timeout: 10), "the drive is listed")
-        notes.tap()
-        app.buttons["Follow"].tap()
-        XCTAssertTrue(app.buttons["Unfollow"].waitForExistence(timeout: 3), "the folder is followed")
-        app.buttons["Inbox"].tap()
-        let plan = app.staticTexts["Plan"]
-        XCTAssertTrue(plan.waitForExistence(timeout: 15), "its newest file has a row")
-        plan.tap()
-        let about = app.descendants(matching: .any)["Ask about this"]
-        XCTAssertTrue(about.waitForExistence(timeout: 10), "the file opens with a field to ask of it")
-        sleep(3)
-        keep("2 file from the inbox")
-        app.navigationBars.buttons["More"].firstMatch.tap()
-        let share = app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Share'")).firstMatch
-        XCTAssertTrue(share.waitForExistence(timeout: 5))
-        keep("2 share")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).tap()
-        app.navigationBars.buttons.firstMatch.tap()
-
-        pencil.tap()
-        app.buttons["Start, Live session"].tap()
-        app.buttons["Quick chat"].tap()
         let message = app.descendants(matching: .any)["Message"]
-        XCTAssertTrue(message.waitForExistence(timeout: 5), "the pencil opens a chat")
-        keep("3 new chat")
-        message.tap()
-        app.typeText("say it's working")
-        app.buttons["Send"].tap()
-        let answered = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'asked:'")).firstMatch
-        XCTAssertTrue(answered.waitForExistence(timeout: 40), "the agent's answer comes as a message")
-        keep("4 chat answered")
-        app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["say it's working"].waitForExistence(timeout: 5), "the chat has a row")
-        sleep(1)
-        keep("5 inbox")
-
         pencil.tap()
         XCTAssertTrue(message.waitForExistence(timeout: 5))
         message.tap()
@@ -162,19 +124,16 @@ final class InboxTests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap()
 
         XCTAssertTrue(pencil.waitForExistence(timeout: 5))
+        keep("6 inbox")
         started.swipeLeft()
         let clear = app.buttons["Clear"].firstMatch
         if clear.waitForExistence(timeout: 2) { clear.tap() }
         XCTAssertTrue(started.waitForNonExistence(timeout: 5))
-        more(in: app).tap()
-        let restore = app.buttons["Show hidden sessions"]
-        XCTAssertTrue(restore.waitForExistence(timeout: 4))
-        restore.tap()
-        more(in: app).tap()
-        XCTAssertFalse(app.buttons["All Sessions"].exists)
-        app.buttons["Settings"].tap()
-        XCTAssertTrue(app.buttons["Forget This Computer"].waitForExistence(timeout: 5))
-        keep("7 settings")
+        let list = app.collectionViews.firstMatch
+        list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+            .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)))
+        XCTAssertTrue(app.cells.firstMatch.waitForExistence(timeout: 5), "pulled down, it is back")
+        keep("7 back again")
 
         // Opened as the owner opens it, with nothing passed: locked until the system has
         // seen who holds the phone.
@@ -203,15 +162,24 @@ func openInbox(in app: XCUIApplication) {
     inbox.tap()
 }
 
-/// The inbox overflow menu is the last button of its bar.
+/// Starts a terminal from the inbox and opens it. The app was launched with an `-agent` that is no
+/// agent, whose command is typed into a terminal.
 @MainActor
-func more(in app: XCUIApplication) -> XCUIElement {
-    app.navigationBars["Inbox"].buttons["More"].firstMatch
+func startTerminal(in app: XCUIApplication) {
+    app.buttons["Compose"].tap()
+    let message = app.descendants(matching: .any)["Message"]
+    XCTAssertTrue(message.waitForExistence(timeout: 5))
+    message.tap()
+    app.typeText("hello")
+    app.buttons["Send"].tap()
+    let row = app.cells.firstMatch
+    XCTAssertTrue(row.waitForExistence(timeout: 15), "the terminal has a row")
+    row.tap()
 }
 
 /// Changing files from the phone against a running Northroom whose drive is a copy of the
-/// sample files: a table's cell typed over and taken back, a document's words, a text file,
-/// a picture's turn and what a sound says of itself.
+/// sample files: a table's cell typed over and taken back, a document's words and a text file. A
+/// file that was not changed has nothing over it but its name and the way back.
 ///
 /// Needs a computer showing Connect Device…. Pass its pairing link as
 /// `TEST_RUNNER_NR_PAIR_LINK`; without it the test is skipped.
@@ -234,6 +202,7 @@ final class ChangeTests: XCTestCase {
         show(["Spreadsheets", "Price list.csv"], in: app)
         let cell = app.staticTexts["cell 1 1"]
         XCTAssertTrue(cell.waitForExistence(timeout: 15), "the table's rows are shown")
+        XCTAssertEqual(app.navigationBars.buttons.count, 1, "only the way back")
         cell.tap()
         let value = app.buttons["field 1"]
         XCTAssertTrue(value.waitForExistence(timeout: 10), "the row opens whole")
@@ -248,6 +217,7 @@ final class ChangeTests: XCTestCase {
         keep("2 cell changed")
         app.buttons["Undo"].tap()
         XCTAssertTrue(wait(for: cell, toSay: "Morning Tide"), "the change is taken back")
+        XCTAssertTrue(app.buttons["Undo"].waitForNonExistence(timeout: 5), "with nothing left to undo")
         back(2, in: app)
 
         // A workbook's cell that a formula works out says why it is not typed over.
@@ -286,29 +256,6 @@ final class ChangeTests: XCTestCase {
         sleep(3)
         keep("7 text typed")
         back(2, in: app)
-
-        // A picture is turned.
-        show(["Pictures", "Launch announcement.png"], in: app)
-        sleep(4)
-        keep("8 picture")
-        app.buttons["Rotate"].tap()
-        sleep(5)
-        keep("9 picture turned")
-        back(2, in: app)
-
-        // What a sound says of itself is a form.
-        show(["Sound", "Harbor theme.mp3"], in: app)
-        let details = app.buttons["Details"]
-        XCTAssertTrue(details.waitForExistence(timeout: 15), "a sound has details")
-        details.tap()
-        let title = app.textFields.firstMatch
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
-        title.tap()
-        app.typeText("Harbor theme")
-        keep("10 details")
-        app.buttons["Done"].tap()
-        sleep(3)
-        keep("11 details saved")
     }
 
     /// Opens the file the names lead to from the folder shown.
@@ -498,17 +445,15 @@ final class ConversationTests: XCTestCase {
             let command = given["NR_AGENT_COMMAND"]
         else { throw XCTSkip("no pairing link or agent command given") }
         let app = XCUIApplication()
-        app.launchArguments = ["-unlocked", "YES"]
+        app.launchArguments = ["-agent", "echo asked:", "-unlocked", "YES"]
         app.launch()
         XCUIDevice.shared.system.open(url)
         let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
         if open.waitForExistence(timeout: 5) { open.tap() }
-        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
+        openInbox(in: app)
 
         // A new terminal has nothing said in it yet: it shows as a terminal.
-        app.buttons["Inbox"].tap()
-        more(in: app).tap()
-        app.buttons["New Terminal"].tap()
+        startTerminal(in: app)
         let terminal = app.otherElements["Terminal"]
         XCTAssertTrue(terminal.waitForExistence(timeout: 10), "a session with no history is a terminal")
         terminal.tap()
@@ -531,25 +476,14 @@ final class ConversationTests: XCTestCase {
         sleep(1)
         keep("3 steps")
 
-        app.buttons["Session options"].tap()
-        app.buttons["Terminal"].tap()
-        XCTAssertTrue(terminal.waitForExistence(timeout: 10), "the terminal is a button away")
-        sleep(2)
-        keep("4 terminal")
-        app.buttons["Conversation"].tap()
-        XCTAssertTrue(steps.waitForExistence(timeout: 10), "and the conversation a button back")
-
         // What is written under the conversation is typed into the session itself.
         let field = app.textFields["Message"].exists ? app.textFields["Message"] : app.textViews["Message"]
         field.tap()
         app.typeText("Groceries for all three")
         keep("5 writing")
         app.buttons["Send"].tap()
-        sleep(2)
-        app.buttons["Session options"].tap()
-        app.buttons["Terminal"].tap()
-        XCTAssertTrue(terminal.waitForExistence(timeout: 10))
-        sleep(2)
+        XCTAssertTrue(
+            app.staticTexts["Groceries for all three"].waitForExistence(timeout: 10), "it is said there")
         keep("6 typed")
     }
 
@@ -585,7 +519,7 @@ final class MobileBridgeTests: XCTestCase {
         let field = app.descendants(matching: .any)["Message"]
         XCTAssertTrue(field.waitForExistence(timeout: 8))
         keep("2 compose")
-        app.buttons["Agent, Claude Code"].tap()
+        app.buttons["Agent, Claude Code"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Codex"].waitForExistence(timeout: 5))
         keep("2 providers")
         app.buttons["Claude Code"].tap()
@@ -604,7 +538,8 @@ final class MobileBridgeTests: XCTestCase {
         let output = app.buttons["Open readme.md"]
         XCTAssertTrue(output.waitForExistence(timeout: 8))
         output.tap()
-        XCTAssertTrue(app.staticTexts["Work notes"].waitForExistence(timeout: 10))
+        let heading = app.textViews.matching(NSPredicate(format: "value == 'Work notes'")).firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 10))
         keep("4 file")
         app.buttons["Close"].firstMatch.tap()
         // The stand-in's own choices, as the computer lists them.
@@ -622,7 +557,22 @@ final class MobileBridgeTests: XCTestCase {
             XCTAssertTrue(app.staticTexts[expected].waitForExistence(timeout: 10))
         }
         keep("7 resolved")
+        // While it works Send's place holds Stop, which ends the turn; its bar has only the way back.
+        field.tap()
+        app.typeText("slow")
+        app.buttons["Send"].tap()
+        let stop = app.buttons["Stop"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 10), "a turn at work can be stopped")
+        XCTAssertEqual(app.navigationBars.buttons.count, 1)
+        keep("7 working")
+        stop.tap()
+        XCTAssertTrue(stop.waitForNonExistence(timeout: 10), "and it is")
+        XCTAssertTrue(app.descendants(matching: .any)["Working"].waitForNonExistence(timeout: 5))
+        keep("7 stopped")
         app.navigationBars.buttons.firstMatch.tap()
+        // The tab counts what waits in its value: nothing, as all of it was watched here.
+        XCTAssertEqual(app.tabBars.buttons["Inbox"].value as? String ?? "", "")
+        keep("7 inbox")
         app.buttons["Files"].tap()
         XCTAssertTrue(file.waitForExistence(timeout: 10))
         file.press(forDuration: 0.8)
@@ -834,7 +784,8 @@ final class HomeTests: XCTestCase {
         sleep(3)
         keep("1 home")
         button.tap()
-        XCTAssertTrue(app.navigationBars[file[1]].waitForExistence(timeout: 3), "the file opens at once")
+        let title = (file[1] as NSString).deletingPathExtension
+        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 3), "the file opens at once")
         XCTAssertTrue(app.webViews.staticTexts.firstMatch.waitForExistence(timeout: 15), "and shows")
         sleep(3)
         keep("2 file")
@@ -853,7 +804,11 @@ final class HomeTests: XCTestCase {
             keep("4 home again")
         }
         for number in 5...7 {
+            // What a swipe returns to is a screen at rest: one that lays itself out without end
+            // makes it wait a minute.
+            let began = Date()
             app.swipeUp(velocity: .slow)
+            XCTAssertLessThan(Date().timeIntervalSince(began), 30, "Home comes to rest")
             sleep(2)
             keep("\(number) further down")
         }
@@ -873,7 +828,8 @@ final class HomeTests: XCTestCase {
             let link = app.webViews.buttons[names[1]]
             XCTAssertTrue(link.waitForExistence(timeout: 15), "the page runs")
             link.tap()
-            XCTAssertTrue(app.navigationBars[names[2]].waitForExistence(timeout: 5), "its link opens")
+            let title = (names[2] as NSString).deletingPathExtension
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5), "its link opens")
             sleep(2)
             keep("9 opened from a page")
             app.navigationBars.buttons.firstMatch.tap()
@@ -936,7 +892,7 @@ final class TabsTests: XCTestCase {
         keep("3 home again")
 
         openEditor(in: app)
-        keep("4 edit tabs")
+        keep("4 settings")
         row(page, in: app).staticTexts[page].tap()
         let name = app.textFields["Name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5), "a tab opens to be changed")
@@ -944,7 +900,7 @@ final class TabsTests: XCTestCase {
         name.typeText("Markets")
         app.buttons["bolt"].tap()
         keep("5 its name and symbol")
-        app.navigationBars.buttons["Edit Tabs"].tap()
+        app.navigationBars.buttons["Settings"].tap()
         XCTAssertTrue(row("Markets", in: app).waitForExistence(timeout: 5), "it has its name")
 
         app.buttons["Remove Files"].tap()
@@ -969,8 +925,8 @@ final class TabsTests: XCTestCase {
         XCTAssertTrue(said.contains(#""name":"Markets""#) && said.contains(#""icon":"bolt""#), said)
         XCTAssertTrue(said.contains("\"\(file[0])/\(file[1])\""), said)
         bar.buttons[own].tap()
-        XCTAssertTrue(app.navigationBars[file[1]].waitForExistence(timeout: 10), "the file is its tab")
-        XCTAssertTrue(widgets.staticTexts.firstMatch.waitForExistence(timeout: 15), "and runs")
+        XCTAssertTrue(widgets.staticTexts.firstMatch.waitForExistence(timeout: 15), "the file runs in it")
+        XCTAssertFalse(app.navigationBars.firstMatch.exists, "with no bar over it")
         XCTAssertTrue(bar.isHittable, "over the bar, which stays")
         sleep(2)
         keep("7 the file's tab")
@@ -1039,7 +995,7 @@ final class TabsTests: XCTestCase {
     /// Scrolls Home to its end, where the bar is changed.
     @MainActor
     private func showFoot(in app: XCUIApplication) {
-        let edit = app.buttons["Edit Tabs"]
+        let edit = app.buttons["Settings"]
         for _ in 0..<12 where !(edit.exists && edit.isHittable) { app.swipeUp() }
         XCTAssertTrue(edit.isHittable, "Home ends with the button that changes the bar")
     }
@@ -1048,8 +1004,8 @@ final class TabsTests: XCTestCase {
     private func openEditor(in app: XCUIApplication) {
         showFoot(in: app)
         keep("3b the foot of Home")
-        app.buttons["Edit Tabs"].tap()
-        XCTAssertTrue(app.navigationBars["Edit Tabs"].waitForExistence(timeout: 5))
+        app.buttons["Settings"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -1063,8 +1019,8 @@ final class TabsTests: XCTestCase {
 
 /// The phone's own views of files against a running Northroom whose drive is a copy of the
 /// sample files: a page typed in as it is laid out and its changes taken back three steps, a
-/// file with a view of its own shown as its source, a table's cell changed three times and
-/// taken back three times, and a terminal's colours. Needs what `ChangeTests` needs.
+/// table's cell changed three times and taken back three times, and a terminal's colours. Needs
+/// what `ChangeTests` needs.
 final class NativeViewsTests: XCTestCase {
     @MainActor
     func testFilesAreShownAndTypedInAsOnTheComputer() throws {
@@ -1072,7 +1028,7 @@ final class NativeViewsTests: XCTestCase {
             let url = URL(string: link)
         else { throw XCTSkip("no pairing link given") }
         let app = XCUIApplication()
-        app.launchArguments = ["-unlocked", "YES"]
+        app.launchArguments = ["-agent", "echo asked:", "-unlocked", "YES"]
         app.launch()
         XCUIDevice.shared.system.open(url)
         let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
@@ -1081,7 +1037,6 @@ final class NativeViewsTests: XCTestCase {
         app.buttons["Files"].tap()
 
         typeInAPage(app)
-        showSources(app)
         takeBackThreeChanges(app)
         terminalColours(app)
     }
@@ -1115,28 +1070,6 @@ final class NativeViewsTests: XCTestCase {
     }
 
     @MainActor
-    private func showSources(_ app: XCUIApplication) {
-        show(["Spreadsheets", "Price list.csv"], in: app)
-        XCTAssertTrue(app.staticTexts["cell 1 1"].waitForExistence(timeout: 15), "the table shows")
-        let source = app.buttons["Show Source"]
-        XCTAssertTrue(source.waitForExistence(timeout: 10), "delimited text has a source")
-        source.tap()
-        XCTAssertTrue(app.textViews["text"].waitForExistence(timeout: 15), "its source is typed in")
-        sleep(1)
-        keep("source 1 delimited text")
-        app.buttons["Hide Source"].tap()
-        XCTAssertTrue(app.staticTexts["cell 1 1"].waitForExistence(timeout: 15), "the table again")
-        back(2, in: app)
-        show(["Pictures", "Logo.svg"], in: app)
-        XCTAssertTrue(app.buttons["Show Source"].waitForExistence(timeout: 15), "an SVG has a source")
-        app.buttons["Show Source"].tap()
-        XCTAssertTrue(app.textViews["text"].waitForExistence(timeout: 15))
-        sleep(1)
-        keep("source 2 svg")
-        back(2, in: app)
-    }
-
-    @MainActor
     private func takeBackThreeChanges(_ app: XCUIApplication) {
         show(["Spreadsheets", "Price list.csv"], in: app)
         let cell = app.staticTexts["cell 1 1"]
@@ -1157,17 +1090,13 @@ final class NativeViewsTests: XCTestCase {
             XCTAssertTrue(wait(for: cell, toSay: name), "taken back to \(name)")
         }
         keep("undo 2 three steps back")
-        app.buttons["Redo"].tap()
-        XCTAssertTrue(wait(for: cell, toSay: "Dawn Tide"), "made again")
-        keep("undo 3 one made again")
         back(2, in: app)
     }
 
     @MainActor
     private func terminalColours(_ app: XCUIApplication) {
         app.buttons["Inbox"].tap()
-        more(in: app).tap()
-        app.buttons["New Terminal"].tap()
+        startTerminal(in: app)
         let terminal = app.otherElements["Terminal"]
         XCTAssertTrue(terminal.waitForExistence(timeout: 15))
         sleep(2)
@@ -1379,11 +1308,10 @@ final class DrawingTests: XCTestCase {
         for (index, path) in files.split(separator: ";").enumerated() {
             // The top of the drive: back out of the file and its folders (a file hides the tab
             // bar), then a touch on the tab shown goes back to its top.
-            for _ in 0..<6 where !app.buttons["Files"].exists {
-                app.navigationBars.buttons.element(boundBy: 0).tap()
-            }
-            app.buttons["Files"].tap()
-            app.buttons["Files"].tap()
+            let tab = app.tabBars.buttons["Files"]
+            for _ in 0..<6 where !tab.exists { app.navigationBars.buttons.element(boundBy: 0).tap() }
+            tab.tap()
+            tab.tap()
             let names = path.split(separator: "/").map(String.init)
             guard show(names, in: app) else { continue }
             // Drawn once nothing is still on its way, or after a while.

@@ -19,28 +19,6 @@ struct PageEditor: View {
                 ProgressView()
             }
         }
-        .toolbar {
-            if let page {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    Button {
-                        page.undo()
-                        phone.stepped(in: item.id)
-                    } label: {
-                        Image(systemName: "arrow.uturn.backward")
-                    }
-                    .accessibilityLabel("Undo")
-                    .disabled(!page.canUndo || page.holding)
-                    Button {
-                        page.redo()
-                        phone.stepped(in: item.id)
-                    } label: {
-                        Image(systemName: "arrow.uturn.forward")
-                    }
-                    .accessibilityLabel("Redo")
-                    .disabled(!page.canRedo || page.holding)
-                }
-            }
-        }
         .task(id: item.id) {
             page = phone.openTypedPage(item.id)
             // A change someone else makes to the file shows while the page is open.

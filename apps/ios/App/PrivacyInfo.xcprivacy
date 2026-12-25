@@ -9,7 +9,7 @@
             <string>NSPrivacyAccessedAPICategoryUserDefaults</string>
             <key>NSPrivacyAccessedAPITypeReasons</key>
             <array>
-                <!-- Local pairing details, inbox, chats and agent preference. -->
+                <!-- Local pairing details, inbox and agent preference. -->
                 <string>CA92.1</string>
             </array>
         </dict>

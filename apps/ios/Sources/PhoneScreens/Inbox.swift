@@ -1,20 +1,19 @@
 import PhoneLink
 import SwiftUI
 
-/// The inbox. First the sessions that need an answer, then the sessions at work; then, newest first, a row for each chat, each session that came
-/// to something and each new file of the folders the person follows. A row not yet opened has a
-/// dot and a heavier name. The pencil starts a conversation.
+/// The inbox: the sessions that need an answer, then those at work, then the rest, newest first. A
+/// row not yet opened has a dot and a heavier name. The pencil starts a conversation.
 struct InboxScreen: View {
     /// It is open over another screen, and closes.
     var closes = false
     @Environment(Phone.self) private var phone
     @Environment(\.dismiss) private var dismiss
-    /// The session, chat or file on screen, when one is.
+    /// The session on screen, when one is.
     @State private var path = NavigationPath()
-    @State private var settings = false
     @State private var composing = false
-    // Clearing a row never stops the session. Show it again on new activity.
-    @State private var hiddenSessions = Set<String>()
+    /// Clearing a row never stops its session. It is back on new activity, or when the list is
+    /// pulled down.
+    @State private var cleared = Set<String>()
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -29,12 +28,12 @@ struct InboxScreen: View {
                         .buttonStyle(.plain)
                         .edgeToEdge()
                 }
-                ForEach(rows) { row in
-                    Button { open(row) } label: { label(row) }
+                ForEach(notes) { note in
+                    Button { open(note) } label: { InboxRow(note: note, running: running(note)) }
                         .buttonStyle(.plain)
                         .edgeToEdge()
                         .swipeActions {
-                            Button("Clear", systemImage: "trash", role: .destructive) { clear(row) }
+                            Button("Clear", systemImage: "trash", role: .destructive) { clear(note) }
                         }
                 }
                 ForEach(remaining) { session in
@@ -44,12 +43,16 @@ struct InboxScreen: View {
                     }
                     .buttonStyle(.plain).edgeToEdge()
                     .swipeActions {
-                        Button("Hide", systemImage: "eye.slash") { hiddenSessions.insert(session.id) }
+                        Button("Clear", systemImage: "trash", role: .destructive) {
+                            cleared.insert(session.id)
+                        }
                     }
                 }
             }
             .listStyle(.plain)
-            .overlay { if needing.isEmpty && working.isEmpty && remaining.isEmpty && rows.isEmpty { empty } }
+            .overlay {
+                if needing.isEmpty && working.isEmpty && remaining.isEmpty && notes.isEmpty { empty }
+            }
             // The tab says where this is, so the bar has no title; back buttons still read it.
             .navigationTitle("Inbox")
             #if os(iOS)
@@ -62,11 +65,6 @@ struct InboxScreen: View {
                 Notices.shared.tapped = nil
                 path = NavigationPath([session])
             }
-            .navigationDestination(for: Item.self) { FileScreen(item: $0) }
-            .navigationDestination(for: UUID.self) { ChatScreen(chat: $0) }
-            .navigationDestination(for: Report.self) { report in
-                ReportScreen(report: report) { path.append($0) }
-            }
             .toolbar {
                 ToolbarItem(placement: .principal) { Text("").accessibilityHidden(true) }
                 if closes {
@@ -75,134 +73,60 @@ struct InboxScreen: View {
                 ToolbarItem(placement: .primaryAction) {
                     Button("Compose", systemImage: "square.and.pencil") { composing = true }
                 }
-                ToolbarItem(placement: .secondaryAction) {
-                    Button("Settings", systemImage: "gearshape") { settings = true }
-                }
-                if !hiddenSessions.isEmpty {
-                    ToolbarItem(placement: .secondaryAction) {
-                        Button("Show hidden sessions", systemImage: "eye") { hiddenSessions.removeAll() }
-                    }
-                }
-                ToolbarItem(placement: .secondaryAction) {
-                    Button("New Terminal", systemImage: "terminal") { Task { await phone.start() } }
-                        .disabled(phone.starting || phone.state != .connected)
-                }
             }
-            .sheet(isPresented: $settings) { PhoneSettings() }
             .sheet(isPresented: $composing) {
-                Compose { destination in
+                Compose { session in
                     composing = false
-                    switch destination {
-                    case .session(let id): path.append(id)
-                    case .chat(let id): path.append(id)
-                    }
+                    path.append(session)
                 }
             }
-            .onChange(of: phone.running) { _, sessions in
-                guard !hiddenSessions.isEmpty else { return }
+            .onChange(of: phone.sessions) { _, sessions in
+                guard !cleared.isEmpty else { return }
                 let quiet = sessions.filter { $0.activity == .idle || $0.activity == .finished }
-                hiddenSessions.formIntersection(quiet.map(\.id))
+                cleared.formIntersection(quiet.map(\.id))
             }
-            // A terminal started from the overflow menu opens.
-            .onChange(of: phone.started) { _, started in
-                guard let started else { return }
-                path.append(started)
-                phone.openedStarted()
-            }
-            .task(id: phone.state) { await phone.checkFollowed() }
-            .refreshable { await phone.checkFollowed() }
+            .refreshable { cleared.removeAll() }
         }
     }
 
-    private var empty: some View {
-        ContentUnavailableView {
-            Label("Your inbox is clear", systemImage: "tray")
-        } description: {
-            Text(
-                "Start a conversation or follow a folder in Files to see new work here."
-            )
-        } actions: {
-            Button("New conversation") { composing = true }.buttonStyle(.borderedProminent)
+    @ViewBuilder private var empty: some View {
+        if phone.state == .connected {
+            ContentUnavailableView("No sessions", systemImage: "tray")
+        } else {
+            Reaching()
         }
     }
 
-    private var remaining: [Session] {
-        let listed = hiddenSessions.union(phone.notes.compactMap(\.session))
-        return phone.running.filter { ($0.activity == .idle || $0.activity == .finished) && !listed.contains($0.id) }
-    }
+    private var needing: [Session] { phone.sessions.filter { $0.activity == .needsYou } }
+    private var working: [Session] { phone.sessions.filter { $0.activity == .working } }
 
-    private var needing: [Session] { phone.running.filter { $0.activity == .needsYou } }
-    private var working: [Session] { phone.running.filter { $0.activity == .working } }
-
-    /// A row below the sessions: a chat, or a note of a session or a file.
-    private enum Row: Identifiable {
-        case chat(Chat)
-        case note(Note)
-
-        var id: UUID {
-            switch self {
-            case .chat(let chat): chat.id
-            case .note(let note): note.id
-            }
-        }
-
-        var at: Date {
-            switch self {
-            case .chat(let chat): chat.at
-            case .note(let note): note.at
-            }
-        }
-    }
-
-    /// The chats that have a turn and the notes, newest first. A session listed above has no
-    /// second row here.
-    private var rows: [Row] {
+    /// The notes, newest first. A session listed above has no second row here.
+    private var notes: [Note] {
         let above = Set((needing + working).map(\.id))
-        let notes = phone.notes.filter { note in note.session.map { !above.contains($0) } ?? true }
-        let chats = phone.chats.filter { !$0.turns.isEmpty }
-        return (notes.map(Row.note) + chats.map(Row.chat)).sorted { $0.at > $1.at }
+        return phone.notes.filter { !above.contains($0.session) }.sorted { $0.at > $1.at }
     }
 
-    @ViewBuilder private func label(_ row: Row) -> some View {
-        switch row {
-        case .chat(let chat): ChatRow(chat: chat)
-        case .note(let note): InboxRow(note: note, running: running(note))
+    /// The sessions at rest that no note tells of.
+    private var remaining: [Session] {
+        let listed = cleared.union(phone.notes.map(\.session))
+        return phone.sessions.filter {
+            ($0.activity == .idle || $0.activity == .finished) && !listed.contains($0.id)
         }
     }
 
     /// The session a row is for, while it runs.
     private func running(_ note: Note) -> Session? {
-        phone.running.first { $0.id == note.session }
+        phone.sessions.first { $0.id == note.session }
     }
 
-    private func clear(_ row: Row) {
-        switch row {
-        case .chat(let chat): phone.clearChat(chat.id)
-        case .note(let note):
-            if let session = running(note) { hiddenSessions.insert(session.id) }
-            phone.clear(note.id)
-        }
-    }
-
-    private func open(_ row: Row) {
-        switch row {
-        case .chat(let chat): path.append(chat.id)
-        case .note(let note): open(note)
-        }
+    private func clear(_ note: Note) {
+        if running(note) != nil { cleared.insert(note.session) }
+        phone.clear(note.id)
     }
 
     private func open(_ note: Note) {
         phone.read(note.id)
-        switch note.what {
-        case .session(let id, _, _, _):
-            if running(note) != nil { path.append(id) }
-        case .file(let name, _, let folder):
-            Task {
-                guard let item = await phone.file(named: name, in: folder) else { return }
-                let from = (folder + [item.fileName]).joined(separator: "/")
-                path.append(Report(item: item, path: from))
-            }
-        }
+        if running(note) != nil { path.append(note.session) }
     }
 }
 
@@ -282,24 +206,6 @@ private struct WorkingRow: View {
     }
 }
 
-/// A chat: what was first asked, and the last answer.
-private struct ChatRow: View {
-    let chat: Chat
-
-    var body: some View {
-        RowFrame(
-            title: chat.turns.first?.asked ?? "", when: chat.at.formatted(.dateTime.hour().minute()),
-            words: chat.turns.last?.answer ?? "Thinking…", heavy: chat.waiting || !chat.read
-        ) {
-            if chat.waiting {
-                ProgressView().controlSize(.mini)
-            } else {
-                Circle().fill(chat.read ? Color.clear : Color.accentColor)
-            }
-        }
-    }
-}
-
 /// One row: a dot while it is unopened or needs the person, what it is called and when, and
 /// what it came to with its first words.
 private struct InboxRow: View {
@@ -310,18 +216,11 @@ private struct InboxRow: View {
 
     var body: some View {
         RowFrame(
-            title: title, when: note.at.formatted(.dateTime.hour().minute()), words: words,
+            title: note.name, when: note.at.formatted(.dateTime.hour().minute()), words: words,
             heavy: !note.read
         ) {
             Circle().fill(dot)
         }
-    }
-
-    /// What the session is at now while it runs, or what the row last heard of it.
-    private var activity: Activity? {
-        if let running { return running.activity }
-        if case .session(_, _, let activity, _) = note.what { return activity }
-        return nil
     }
 
     private var dot: Color {
@@ -329,27 +228,16 @@ private struct InboxRow: View {
         return note.read ? .clear : .accentColor
     }
 
-    private var title: String {
-        switch note.what {
-        case .session(_, let name, _, _): name
-        case .file(let name, _, _): name
-        }
-    }
-
-    /// What a session came to, then what it said; a file's first words, or its folder.
+    /// What the session said last, or what it came to and what was asked of it.
     private var words: String {
-        switch note.what {
-        case .file(_, _, let folder): return note.preview.isEmpty ? folder.last ?? "" : note.preview
-        case .session(_, _, _, let said):
-            if !note.preview.isEmpty { return note.preview }
-            let doing = running.map(\.doing).flatMap { $0.isEmpty ? nil : $0 } ?? said
-            return doing.isEmpty ? state : "\(state). \(doing)"
-        }
+        if !note.preview.isEmpty { return note.preview }
+        let doing = running.map(\.doing).flatMap { $0.isEmpty ? nil : $0 } ?? note.doing
+        return doing.isEmpty ? state : "\(state). \(doing)"
     }
 
     private var state: String {
-        guard running != nil else { return "Ended" }
-        switch activity {
+        guard let running else { return "Ended" }
+        switch running.activity {
         case .needsYou: return "Needs you"
         case .finished: return "Finished"
         case .working: return "Working"

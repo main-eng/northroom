@@ -51,7 +51,6 @@ public final class PageModel {
     public private(set) var titled = false
     public private(set) var blocks: [Block] = []
     public private(set) var canUndo = false
-    public private(set) var canRedo = false
     /// Where the caret is, as the views say.
     public var place: Caret?
     /// Where a view is asked to put the caret, once: after Return, Backspace at a line's start,
@@ -60,7 +59,7 @@ public final class PageModel {
     /// Whether the computer said the file is no page that may be typed in: it is shown as its
     /// text instead.
     public var refused = false
-    /// Whether an undo or a redo is on its way: typing waits for what it brings.
+    /// Whether an undo is on its way: typing waits for what it brings.
     public var holding: Bool {
         outbox.contains(where: PageModel.isHistory)
             || sent.contains { PageModel.isHistory($0.steps) }
@@ -82,7 +81,7 @@ public final class PageModel {
     }
 
     private static func isHistory(_ steps: [BlockStep]) -> Bool {
-        steps == [.undo] || steps == [.redo]
+        steps == [.undo]
     }
 
     /// The block named `id`, and where it is.
@@ -253,13 +252,6 @@ public final class PageModel {
         due = true
     }
 
-    /// Makes the last change taken back again.
-    public func redo() {
-        guard canRedo else { return }
-        outbox.append([.redo])
-        due = true
-    }
-
     // MARK: Rules shown at once, as the computer's page editor has them
 
     /// The block a new line goes on as: a list goes on, anything else starts plain words.
@@ -367,7 +359,6 @@ public final class PageModel {
     public func take(_ page: PageBlocks) {
         if let batch = page.batch { sent.removeAll { $0.batch <= batch } }
         canUndo = page.undo
-        canRedo = page.redo
         titled = page.titled
         guard sent.isEmpty, outbox.isEmpty else { return }
         revision = page.revision

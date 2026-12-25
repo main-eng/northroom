@@ -86,6 +86,10 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
     private weak var phone: Phone?
     /// Takes WebKit's calls for this, which WebKit holds on to, without keeping this alive.
     private let forwarder: Forwarder
+    #if os(iOS)
+        /// Hands Home the finger where nothing in a widget moves for it.
+        private var handOver: HandOver?
+    #endif
     /// The requests on their way to the computer.
     private var requests = LiveRequests()
     /// Whether the block list is in place, before which nothing loads.
@@ -140,6 +144,7 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
             presses.cancelsTouchesInView = false
             presses.delegate = self
             webView.addGestureRecognizer(presses)
+            if asWidget != nil { handOver = HandOver(of: webView) }
         #endif
         phone.answer(page.live, to: self)
         Task { await load() }
@@ -312,6 +317,61 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
             _ recognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
         ) -> Bool { true }
+    }
+
+    /// Hands the scroll view a page stands in a finger that nothing in the page moves any further
+    /// for, as at the end of a list that scrolls there. UIKit hands it to the next scroll view out
+    /// alone, which is the page's own: at its end too, that one kept it, and Home stood still.
+    @MainActor
+    private final class HandOver: NSObject, UIGestureRecognizerDelegate {
+        private weak var page: UIView?
+        /// What scrolls in the page under the finger.
+        private var under: [UIScrollView] = []
+
+        init(of page: UIView) {
+            self.page = page
+            super.init()
+            // It does nothing itself: that it begins is what stops the page's own.
+            let drag = UIPanGestureRecognizer()
+            drag.cancelsTouchesInView = false
+            drag.delegate = self
+            page.addGestureRecognizer(drag)
+        }
+
+        func gestureRecognizer(_ drag: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            under = []
+            var view = touch.view
+            while let part = view, part !== page {
+                if let part = part as? UIScrollView { under.append(part) }
+                view = part.superview
+            }
+            return true
+        }
+
+        func gestureRecognizerShouldBegin(_ drag: UIGestureRecognizer) -> Bool {
+            guard let way = (drag as? UIPanGestureRecognizer)?.velocity(in: page), abs(way.y) > abs(way.x)
+            else { return false }
+            return !under.contains { part in
+                guard part.isScrollEnabled else { return false }
+                let inset = part.adjustedContentInset, at = part.contentOffset.y
+                let end = part.contentSize.height + inset.bottom - part.bounds.height
+                return way.y < 0 ? at < end - 1 : at > 1 - inset.top
+            }
+        }
+
+        /// The page's own wait to hear that something in it moves.
+        func gestureRecognizer(
+            _ drag: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer
+        ) -> Bool { scrolls(other, inPage: true) }
+
+        func gestureRecognizer(
+            _ drag: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool { scrolls(other, inPage: false) }
+
+        private func scrolls(_ other: UIGestureRecognizer, inPage: Bool) -> Bool {
+            guard let page, let part = other.view as? UIScrollView else { return false }
+            return other === part.panGestureRecognizer && part.isDescendant(of: page) == inPage
+        }
     }
 #endif
 

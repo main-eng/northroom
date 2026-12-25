@@ -12,9 +12,6 @@ struct FileScreen: View {
     var inTab = false
     @Environment(Phone.self) private var phone
 
-    @State private var sharing = false
-    /// Whether the file shows as its source (View ▸ Show Source on the computer).
-    @State private var asSource = false
     /// The file its live page opened.
     @State private var linked: LinkedFile?
 
@@ -28,9 +25,7 @@ struct FileScreen: View {
 
     var body: some View {
         Group {
-            if asSource {
-                SourceText(item: item)
-            } else if isModel {
+            if isModel {
                 ModelView(file: item.id, name: item.name)
             } else if case .pages(let width, let height, let count) = phone.paged[item.id] {
                 PagesView(file: item.id, pageWidth: width, pageHeight: height, count: count)
@@ -48,7 +43,9 @@ struct FileScreen: View {
                 ProgressView()
             }
         }
-        .navigationTitle(item.name)
+        // A tab says which file this is.
+        .modifier(Barless(on: inTab && !undoes))
+        .navigationTitle(item.title)
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(inTab ? .automatic : .hidden, for: .tabBar)
@@ -56,45 +53,18 @@ struct FileScreen: View {
         .safeAreaInset(edge: .bottom, spacing: 0) { TypeOverBar(file: item.id) }
         .navigationDestination(item: $linked) { LinkedScreen(file: $0) }
         .toolbar {
-            ChangeButtons(item: item, asSource: $asSource)
-            ToolbarItem(placement: .secondaryAction) {
-                if case .ready(let url) = phone.fetches[item.id] {
-                    ShareLink(item: url).disabled(phone.saves[item.id] == .saving)
-                } else {
-                    Button("Share", systemImage: "square.and.arrow.up") {
-                        sharing = true
-                        phone.fetch(item)
-                    }.disabled(phone.state != .connected || phone.fetches[item.id] != nil)
-                }
+            if undoes {
+                Button("Undo", systemImage: "arrow.uturn.backward") { phone.takeBack(in: item.id) }
+                    .disabled(phone.typedPages[item.id]?.holding == true)
             }
-        }
-        .sheet(isPresented: $sharing, onDismiss: { phone.discard(item.id) }) {
-            NavigationStack {
-                Group {
-                    switch phone.fetches[item.id] {
-                    case .ready(let url): ShareLink(item: url).buttonStyle(.borderedProminent)
-                    case .failed: Text("Couldn’t prepare a copy.")
-                    default: ProgressView("Preparing a copy…")
-                    }
-                }
-                .navigationTitle(item.fileName)
-                .toolbar { Button("Done") { sharing = false } }
-            }.presentationDetents([.medium])
         }
         .task {
             if FileScreen.isWebPage(item), phone.runsLivePages {
-                phone.askSource(of: item.id)
                 phone.openLive(item.id)
                 return
             }
             // A page is typed in as it is laid out, from the blocks the computer reads.
             if typedAsLaidOut { return }
-            // A page is text; any other file may hold text about itself, or be text with a
-            // view of its own.
-            if item.kind != "page" {
-                phone.askHeld(of: item.id)
-                phone.askSource(of: item.id)
-            }
             if FileScreen.fetchedKinds.contains(item.kind) {
                 phone.fetch(item)
             } else {
@@ -133,6 +103,9 @@ struct FileScreen: View {
         }
     }
 
+    /// Whether the file took a change here to take back: the one thing its bar ever offers.
+    private var undoes: Bool { phone.canTakeBack(in: item.id) }
+
     /// Whether the file is a 3D model the computer draws.
     private var isModel: Bool {
         switch phone.modelled[item.id] {
@@ -167,25 +140,9 @@ struct FileScreen: View {
     }
 }
 
-/// A file that is text with a view of its own, shown as its text to type in: its source, as
-/// View ▸ Show Source shows it on the computer. It is written a second after typing stops,
-/// only while the computer's file is as it was read.
-private struct SourceText: View {
-    let item: Item
-    @Environment(Phone.self) private var phone
-
-    var body: some View {
-        Group {
-            switch phone.fetches[item.id] {
-            case .ready(let url): TextFile(item: item, url: url, isPage: false).id(url)
-            case .failed:
-                ContentUnavailableView(
-                    "Can't read this file", systemImage: "exclamationmark.triangle")
-            default: ProgressView()
-            }
-        }
-        .task { if phone.fetches[item.id] == nil { phone.fetch(item) } }
-    }
+extension Item {
+    /// What its screen is called: a page the person made is not called by its kind of file.
+    var title: String { FileScreen.isWebPage(self) ? (name as NSString).deletingPathExtension : name }
 }
 
 /// How a kind of file is shown.
@@ -221,8 +178,8 @@ private struct FileView: View {
         case .picture: Picture(url: url)
         case .film: Film(url: url)
         case .web: WebPage(url: url)
-        case .page: TextFile(item: item, url: url, isPage: true).id(url)
-        case .text: TextFile(item: item, url: url, isPage: false).id(url)
+        case .page: PageFile(item: item, url: url)
+        case .text: TextFile(item: item, url: url).id(url)
         case .unknown:
             ContentUnavailableView(
                 "No view for this kind yet", systemImage: "doc",
@@ -308,6 +265,16 @@ private struct Film: View {
         var body: some View { PlainText(text: (try? String(contentsOf: url, encoding: .utf8)) ?? "") }
     }
 #endif
+
+/// A page (Markdown) of a computer that does not send its blocks: read, not typed in.
+private struct PageFile: View {
+    let item: Item
+    let url: URL
+
+    var body: some View {
+        PageText(text: (try? String(contentsOf: url, encoding: .utf8)) ?? "", file: item.id)
+    }
+}
 
 /// Text as it is written, in the terminal's type.
 struct PlainText: View {
