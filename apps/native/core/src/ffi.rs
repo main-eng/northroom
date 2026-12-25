@@ -1117,7 +1117,8 @@ pub(crate) fn watch_open_columns() {
         crate::remote::app::view(&key, looked, files);
     }
     if let Some(watch) = app().watcher.relock().as_mut() {
-        watch.watch(&folders);
+        let all = watch.watch(&folders);
+        UNWATCHED.store(!all, std::sync::atomic::Ordering::SeqCst);
         watch.watch_held(&crate::page::watch::logs());
     }
 }
@@ -1129,10 +1130,15 @@ pub(crate) fn folders_changed() {
     FOLDERS_CHANGED.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// A listed folder could not be watched, as where a Linux computer has no watches left, so nothing
+/// tells of what changes in it.
+static UNWATCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Lists the tree again (`nr_columns_refresh`) if a listed folder may have changed since it last
-/// was. The shell asks each time the core woke it.
+/// was, or one is not watched. The shell asks each time the core woke it.
 pub fn columns_follow_disk() {
-    if FOLDERS_CHANGED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if FOLDERS_CHANGED.swap(false, SeqCst) || UNWATCHED.load(SeqCst) {
         nr_columns_refresh();
     }
 }
@@ -4677,6 +4683,14 @@ pub(crate) fn change_appearance(
         crate::remote::app::look_changed();
     }
     changed
+}
+
+/// A person who is new here picks a theme in the first run, as `action` says. The look gets no age
+/// by it: linked to a computer they have made their own, this one follows that, not it this one.
+pub(crate) fn first_appearance(
+    action: impl FnOnce(&mut crate::settings::appearance::Settings) -> bool,
+) -> bool {
+    keep_appearance(action)
 }
 
 /// The person changed the look at `changed` on another of their computers, to `appearance`

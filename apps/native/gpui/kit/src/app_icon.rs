@@ -5,6 +5,7 @@
 use crate::backdrop::{Picture as Shown, read_picture};
 use crate::platform::Pixels as Read;
 use crate::svg_picture::Drawn;
+use northroom_core::settings::appearance::icon::MOST;
 use northroom_core::skin::icon::{Icon, Paint, Picture, SIDE, drawn, subject};
 use northroom_core::skin::picture::Pixels;
 use std::path::Path;
@@ -33,9 +34,11 @@ fn seen(read: &Read) -> Pixels<'_> {
     }
 }
 
-/// Whether the file at `path` is a picture an icon can be made of.
+/// Whether the file at `path` is a picture an icon can be made of. One too large to be kept is not
+/// read to find out: taking it says so.
 pub fn reads(path: &Path) -> bool {
-    read(path, 16).is_some()
+    let large = std::fs::metadata(path).is_ok_and(|about| about.len() > MOST);
+    large || read(path, 16).is_some()
 }
 
 /// `icon` drawn, in the window's colour space, or `None` when its picture can't be read.

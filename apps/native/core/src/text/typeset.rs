@@ -587,6 +587,7 @@ pub(crate) mod test_measure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Relock;
     use std::collections::HashMap;
 
     fn words(text: &str, font: Font) -> Stretch<'_> {
@@ -612,6 +613,7 @@ mod tests {
 
     #[test]
     fn a_text_that_was_measured_is_not_shaped_again_until_what_decides_its_measure_changes() {
+        let _alone = crate::text::typeface::ALONE.relock();
         let mut kept = Kept::new(KEPT);
         let mut shaped = 0;
         let mut ask = |stretch: Stretch, width: f64, wraps: bool| {

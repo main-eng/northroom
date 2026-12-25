@@ -482,7 +482,7 @@ impl Paint<'_> {
 
     fn control(&mut self, control: &Control, nth: usize) {
         let coming = self.coming(nth);
-        let over = control.pressable && self.pointed == control.part;
+        let over = control.pressable && (control.on || self.pointed == control.part);
         let over = level(self.window, &format!("control/{:?}", control.part), over);
         let mut frame = self.placed.at(&control.frame);
         frame.origin.y += coming.down;

@@ -1024,6 +1024,7 @@ mod tests {
 
     #[test]
     fn words_neither_face_has_are_the_platforms_to_measure() {
+        let _alone = ALONE.relock();
         set_fallback(Box::new(|text, font| {
             text.chars().count() as f64 * font.size
         }));

@@ -174,6 +174,22 @@ def somebody_new(folder, app):
         raise ValueError("the first message was not answered")
 
 
+def with_no_settings(folder, app):
+    """Somebody whose computer has no settings file yet. The theme they pick has no age, so a
+    computer linked to this one keeps the look the person made there."""
+    person(folder, "dark")
+    (folder / "support/settings.json").unlink()
+    steps = [WAIT, "ev:key:return", WAIT, WAIT, "ev:key:right", WAIT, WAIT]
+    steps += ["ev:observe", "ev:key:return", WAIT, WAIT, "ev:observe"]
+    theme, agents = seen(folder, app, steps)
+    same("the first step", theme["first_run"][0], "Theme")
+    says(agents, "Which AIs")
+    if not settings(folder)["appearance"]["skin"]:
+        raise ValueError("no theme was kept")
+    age = (folder / "support/look-changed").read_text().split()[0]
+    same("when the look was chosen", age, "0")
+
+
 def in_the_light(folder, app):
     """A light theme pressed in the row, and the way back from the folder to it."""
     person(folder, "light")
@@ -204,10 +220,23 @@ def whose_folder_has_gone(folder, app):
     same("the theme kept", settings(folder)["appearance"]["skin"], "noir")
 
 
+def whose_settings_are_broken(folder, app):
+    """Somebody who wrote a mistake into their settings is no newcomer, and loses nothing."""
+    person(folder, "dark")
+    broken = '{ "appearance": { "skin": "noir" }, "drive": "/Work", }\n'
+    (folder / "support/settings.json").write_text(broken)
+    (asked,) = seen(folder, app, [WAIT, WAIT, WAIT, "ev:observe", "ev:shot:folder"])
+    same("the only step", asked["first_run"][0], "Folder")
+    says(asked, "is not valid JSON")
+    same("the settings", (folder / "support/settings.json").read_text(), broken)
+
+
 PEOPLE = {
     "new": somebody_new,
+    "bare": with_no_settings,
     "light": in_the_light,
     "moved": whose_folder_has_gone,
+    "broken": whose_settings_are_broken,
 }
 
 

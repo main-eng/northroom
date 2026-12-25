@@ -74,6 +74,8 @@ pub struct Control {
     /// Whether it is the filled button, not bare words.
     pub filled: bool,
     pub pressable: bool,
+    /// The keys are on it.
+    pub on: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -273,6 +275,7 @@ fn controls(shown: &Shown, left: f64, top: f64, measure: &mut Measure) -> Vec<Co
             words,
             filled: true,
             pressable: *pressable,
+            on: shown.on_button,
         });
     } else {
         // Bare words stand level with the question's.
@@ -300,6 +303,7 @@ fn controls(shown: &Shown, left: f64, top: f64, measure: &mut Measure) -> Vec<Co
             words,
             filled: false,
             pressable: true,
+            on: shown.on_button && part == Part::Later,
         });
     }
     controls

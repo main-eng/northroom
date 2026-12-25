@@ -69,6 +69,12 @@ impl Preparing {
         stands
     }
 
+    /// Has it started in `place` the next time it is: what the person's shell gives a program came
+    /// to be known after it was first.
+    pub fn tries_in(&mut self, place: &Place) {
+        self.place = place.clone();
+    }
+
     pub fn is_ready(&self) -> bool {
         self.run.state.relock().stands == Stands::Ready
     }
@@ -217,15 +223,23 @@ pub fn learns(agent: Agent, keeps_in: &Path) -> bool {
 #[cfg(all(test, unix))]
 pub(super) mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
     /// A bridge that runs `script`, started in a folder of its own.
     pub(in crate::first_run) fn place(folder: &Path, script: &str) -> Place {
         let program = folder.join("bridge");
-        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).expect("written");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-            .expect("allowed");
+        // Written by a program of its own. Were it open here, what another test starts at that
+        // moment would hold it too, and Linux runs no file that is held to be written.
+        let written = Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"printf '#!/bin/sh\n%s\n' "$1" > "$0" && chmod 755 "$0""#,
+            ])
+            .arg(&program)
+            .arg(script)
+            .status()
+            .expect("a shell");
+        assert!(written.success(), "the bridge");
         Place {
             program,
             keeps_in: folder.join("kept"),
@@ -315,6 +329,25 @@ pub(super) mod tests {
             assert!(began.elapsed() < Duration::from_secs(10));
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn one_started_before_the_shell_answered_is_tried_again_with_what_it_said() {
+        let folder = tempfile::tempdir().expect("folder");
+        let known = place(
+            folder.path(),
+            r#"test -n "$THEIRS" && echo '{"ready": true}' && exit 0
+            echo '{"failed": "No network."}'; exit 1"#,
+        );
+        let bare = Place {
+            environment: Vec::new(),
+            ..known.clone()
+        };
+        let mut preparing = Preparing::start(Agent::Codex, &bare);
+        until(&mut preparing, &Stands::Failed("No network.".to_owned()));
+        preparing.tries_in(&known);
+        preparing.press();
+        until(&mut preparing, &Stands::Ready);
     }
 
     #[test]

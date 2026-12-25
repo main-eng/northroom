@@ -54,6 +54,8 @@ mod tests {
         assert_eq!(called(&at), "Documents");
     }
 
+    // Only a Linux desktop has the file, and `/data` is no whole path on Windows.
+    #[cfg(unix)]
     #[test]
     fn a_desktop_in_another_language_names_its_own() {
         let home = Path::new("/home/ada");
@@ -76,7 +78,8 @@ mod tests {
         std::fs::create_dir(&work).expect("work");
         assert!(holds(&resolved, home.path()));
         assert!(holds(resolved.parent().expect("around it"), home.path()));
-        assert!(holds(Path::new("/"), home.path()));
+        let root = resolved.ancestors().last().expect("the disk's own folder");
+        assert!(holds(root, home.path()));
         assert!(!holds(&work, home.path()));
     }
 }

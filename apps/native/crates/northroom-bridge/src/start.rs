@@ -5,7 +5,8 @@
 //! and when another is fetched, is `ready`'s to say.
 //!
 //! The registry and the programs are fetched with `curl` and unpacked with `unzip` or `tar`,
-//! which macOS and Linux have: the bridge links no network library of its own. On a computer with
+//! which macOS has and most Linux systems do (a new Ubuntu has no `curl`, and is told so): the
+//! bridge links no network library of its own. On a computer with
 //! no Node, a Node package is run by one the bridge fetches too (`node`).
 
 use crate::client::Runs;
@@ -14,8 +15,10 @@ use crate::registry::{self, How, Listed};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
 /// The registry as last fetched, and how long it is used before it is fetched again.
@@ -36,6 +39,8 @@ const CLAUDE_VARIABLE: &str = "CLAUDE_CODE_EXECUTABLE";
 const CLAUDE_PROGRAM: &str = "claude";
 /// What has the Claude agent run Claude Code to say whether the person is signed in.
 const CLAUDE_STATUS: [&str; 3] = ["--cli", "auth", "status"];
+/// How long it has to answer. A Mac looks a program over the first time it runs, which takes a while.
+const STATUS_WITHIN: Duration = Duration::from_secs(30);
 
 /// What the app sets in a session so that an agent's own terminal program reports its
 /// activity and its conversation to the terminal (the app's hooks do nothing without it).
@@ -120,13 +125,22 @@ fn ran(command: &mut Command, name: &str) -> Result<(), String> {
     let output = command
         .stdin(Stdio::null())
         .output()
-        .map_err(|error| format!("{name} could not be run ({error})"))?;
+        .map_err(|error| not_run(name, &error))?;
     if output.status.success() {
         return Ok(());
     }
     let said = String::from_utf8_lossy(&output.stderr);
     let said = said.lines().last().unwrap_or("").trim();
     Err(format!("{name} failed: {said}"))
+}
+
+/// Why the program `name` did not run. One that is missing is a thing the person can put right.
+fn not_run(name: &str, error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        format!("this computer has no {name}. Install {name} (on Ubuntu: sudo apt install {name}), then try again")
+    } else {
+        format!("{name} could not be run ({error})")
+    }
 }
 
 /// Starts the agent `listed`, which is ready to be (`ready::ready`), in `folder`.
@@ -184,7 +198,27 @@ pub(crate) fn is_signed_in(listed: &Listed, keeps_in: &Path, folder: &Path) -> O
     let mut asked = command(listed, keeps_in).ok()?;
     asked.args(CLAUDE_STATUS);
     asked.current_dir(folder).stdin(Stdio::null());
-    account_said(&asked.output().ok()?.stdout)
+    account_said(&said_within(&mut asked, STATUS_WITHIN)?)
+}
+
+/// What `command` says before it ends, or `None` when it has not `within` that long: it is ended
+/// then, and what it started that still holds its output is not waited on.
+fn said_within(command: &mut Command, within: Duration) -> Option<Vec<u8>> {
+    let mut child = command.stdout(Stdio::piped()).spawn().ok()?;
+    let mut output = child.stdout.take()?;
+    let (says, said) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if output.read_to_end(&mut bytes).is_ok() {
+            let _ = says.send(bytes);
+        }
+    });
+    let said = said.recv_timeout(within).ok();
+    if said.is_none() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    said
 }
 
 /// What Claude's program said of the account, as JSON: whether there is one signed in.
@@ -574,6 +608,31 @@ mod tests {
         for else_said in ["", "Not logged in", "{}", r#"{"loggedIn": "yes"}"#] {
             assert_eq!(said(else_said), None, "{else_said}");
         }
+    }
+
+    #[test]
+    fn a_program_that_never_answers_is_not_waited_on() {
+        let shell = |script: &str| {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]);
+            command
+        };
+        let long = Duration::from_secs(20);
+        assert_eq!(
+            said_within(&mut shell("echo yes"), long).as_deref(),
+            Some(&b"yes\n"[..])
+        );
+        // One it started holds its output after it is ended.
+        let began = std::time::Instant::now();
+        let hangs = said_within(&mut shell("sleep 30 & wait"), Duration::from_millis(50));
+        assert_eq!(hangs, None);
+        assert!(began.elapsed() < long);
+    }
+
+    #[test]
+    fn a_download_with_no_program_for_it_says_what_to_install() {
+        let said = ran(&mut Command::new("no-such-program-here"), "curl").expect_err("none");
+        assert!(said.contains("sudo apt install curl"), "{said}");
     }
 
     #[test]

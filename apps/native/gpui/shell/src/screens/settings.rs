@@ -95,21 +95,47 @@ fn sized((width, height): (f32, f32)) -> Size {
     }
 }
 
-/// Puts on a skin made of the picture at `path`.
-fn skin_of(path: &Path) -> bool {
-    let named = c(&path.to_string_lossy());
-    // SAFETY: a NUL-terminated path.
-    unsafe { nr_skin_from_picture(named.as_ptr()) }
+/// What the person picks a picture for.
+#[derive(Clone, Copy)]
+enum For {
+    /// A skin made of it.
+    Skin,
+    /// The app's icon.
+    Icon,
 }
 
-/// Makes the picture at `path` the app's icon, when it is one that can be drawn.
-fn icon_of(path: &Path) -> bool {
-    #[cfg(target_os = "macos")]
-    if !kit::app_icon::reads(path) {
-        northroom_core::app_ffi::icon_refused(&std::io::ErrorKind::InvalidData.into());
-        return false;
+impl For {
+    /// Why the picture at `path` can't be used, where that takes reading it: not for the window's
+    /// thread, since a large one takes seconds.
+    fn refuses(self, path: &Path) -> Option<std::io::Error> {
+        match self {
+            Self::Skin => None,
+            Self::Icon => no_icon(path),
+        }
     }
-    northroom_core::app_ffi::icon_from_picture(path)
+
+    /// Uses the picture at `path`. Whether the look is another for it.
+    fn take(self, path: &Path) -> bool {
+        match self {
+            Self::Skin => {
+                let named = c(&path.to_string_lossy());
+                // SAFETY: a NUL-terminated path.
+                unsafe { nr_skin_from_picture(named.as_ptr()) }
+            }
+            Self::Icon => northroom_core::app_ffi::icon_from_picture(path),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn no_icon(path: &Path) -> Option<std::io::Error> {
+    (!kit::app_icon::reads(path)).then(|| std::io::ErrorKind::InvalidData.into())
+}
+
+/// Only a Mac's icon is the app's to change.
+#[cfg(not(target_os = "macos"))]
+fn no_icon(_: &Path) -> Option<std::io::Error> {
+    None
 }
 
 struct Built {
@@ -190,7 +216,7 @@ impl Settings {
         match unsafe { nr_settings_act(named.as_ptr(), value.as_ptr()) } {
             NrSettingsActed::Nothing => {}
             NrSettingsActed::ThemeChanged => cx.emit(Ask::ThemeChanged),
-            NrSettingsActed::AskForIcon => self.ask_for_picture(icon_of, window, cx),
+            NrSettingsActed::AskForIcon => self.ask_for_picture(For::Icon, window, cx),
         }
         if rebuild {
             self.reload(window, cx);
@@ -200,14 +226,8 @@ impl Settings {
         cx.emit(Ask::Changed);
     }
 
-    /// Asks the person for a picture with the system's file picker and hands it to `take`, which
-    /// says whether the look is another for it.
-    fn ask_for_picture(
-        &mut self,
-        take: fn(&Path) -> bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Asks the person for a picture with the system's file picker, and uses it for `what`.
+    fn ask_for_picture(&mut self, what: For, window: &mut Window, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
@@ -221,7 +241,16 @@ impl Settings {
             let Some(path) = paths.first() else {
                 return;
             };
-            let taken = take(path);
+            let looked = path.clone();
+            let look = async move { what.refuses(&looked) };
+            let refused = cx.background_executor().spawn(look).await;
+            let taken = match refused {
+                Some(error) => {
+                    northroom_core::app_ffi::icon_refused(&error);
+                    false
+                }
+                None => what.take(path),
+            };
             let _ = settings.update_in(cx, |settings, window, cx| {
                 if taken {
                     cx.emit(Ask::ThemeChanged);
@@ -247,7 +276,7 @@ impl Settings {
             skins::Picked::Skin(id) => self.act(keep, id, true, window, cx),
             skins::Picked::Try(id) => self.act(try_on, id, true, window, cx),
             skins::Picked::Back => self.act(try_on, "", true, window, cx),
-            skins::Picked::FromPicture => self.ask_for_picture(skin_of, window, cx),
+            skins::Picked::FromPicture => self.ask_for_picture(For::Skin, window, cx),
             skins::Picked::Resized => self.lay_out(cx),
             skins::Picked::Share(id, at) => {
                 let at = Bounds::new(*at, gpui::size(gpui::px(1.0), gpui::px(1.0)));

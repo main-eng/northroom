@@ -265,7 +265,10 @@ pub struct Described {
     #[serde(skip_serializing_if = "Fonts::is_empty")]
     pub fonts: Fonts,
     /// How its name stands in its painting as a person picks a theme for the first time.
-    #[serde(skip_serializing_if = "title::Title::is_default")]
+    #[serde(
+        deserialize_with = "title::read",
+        skip_serializing_if = "title::Title::is_default"
+    )]
     pub title: title::Title,
     #[serde(skip_serializing_if = "Sounds::is_empty")]
     pub sounds: Sounds,

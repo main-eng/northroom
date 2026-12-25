@@ -8,7 +8,7 @@
 //! ```
 
 use crate::theme::Mode;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -50,6 +50,13 @@ impl Default for Title {
             dark: String::new(),
         }
     }
+}
+
+/// Reads the `title` a skin says. One written wrong is as if it said none, and the rest of the skin
+/// stays: `title` was no word of a skin's before 1.18.0, so one may hold anything.
+pub(super) fn read<'de, D: Deserializer<'de>>(said: D) -> Result<Title, D::Error> {
+    let said = serde_json::Value::deserialize(said)?;
+    Ok(serde_json::from_value(said).unwrap_or_default())
 }
 
 /// How the lines of a name measure, all at one size.
@@ -200,6 +207,21 @@ mod tests {
         };
         let set = gone.set(ART, (500.0, 1400.0), measured(1));
         assert!(set.size > 0.0);
+    }
+
+    #[test]
+    fn a_title_written_wrong_loses_only_itself() {
+        for wrong in [r#""My skin""#, r#"{ "weight": "bold" }"#, "7", "null"] {
+            let written =
+                format!(r##"{{ "name": "Lake", "picture": "a.png", "title": {wrong} }}"##);
+            let skin: crate::skin::Described = serde_json::from_str(&written).expect(wrong);
+            assert_eq!(skin.name, "Lake");
+            assert_eq!(skin.drawn.picture, "a.png");
+            assert!(skin.title.is_default(), "{wrong}");
+        }
+        let told: crate::skin::Described =
+            serde_json::from_str(r#"{ "title": { "words": "LAKE" } }"#).expect("a title");
+        assert_eq!(told.title.words, "LAKE");
     }
 
     #[test]

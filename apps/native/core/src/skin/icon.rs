@@ -18,6 +18,9 @@ const RADIUS: f32 = 0.2237;
 /// The light along the tile's edge, which keeps a dark one apart from a dark Dock.
 const EDGE: f32 = 5.0;
 const EDGE_LIGHT: f32 = 0.14;
+/// The most pixels a picture is read with on its long side. One with a small mark in much empty
+/// room would ask for tens of thousands, and a drawing (SVG) is made as large as it is asked for.
+const LONGEST: f64 = 4096.0;
 /// How much of a painting's height the icon takes, so its subject fills the tile.
 const PAINTING: f64 = 0.82;
 
@@ -77,10 +80,11 @@ pub struct Square {
 
 impl Square {
     /// How many pixels a picture `width` × `height` needs on its long side for the square to have
-    /// one for each of the tile's.
+    /// one for each of the tile's, `LONGEST` at most.
     pub fn long_side(&self, width: usize, height: usize) -> u32 {
         let shape = height as f64 / width.max(1) as f64;
-        (TILE as f64 / self.side.max(0.01) * shape.max(1.0)).ceil() as u32
+        let long = TILE as f64 / self.side.max(0.01) * shape.max(1.0);
+        long.ceil().min(LONGEST) as u32
     }
 
     /// The square moved and shrunk into a picture `width` × `height`, when it was found in
@@ -455,6 +459,28 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn a_small_mark_in_much_empty_room_asks_for_no_more_than_a_picture_s_size() {
+        // A drawing is made as large as it is asked for: these asked for 82,400 pixels on a side,
+        // which is 27 GB, and for 527,360.
+        for (width, height, mark) in [(640, 640, 6), (64, 640, 1)] {
+            let dot = |at: usize, whole: usize| at.abs_diff(whole / 2) * 2 < mark;
+            let bgra = made(width, height, |x, y| {
+                [0, 0, 0, u8::from(dot(x, width) && dot(y, height)) * 255]
+            });
+            let square = subject(&pixels(width, height, &bgra), 1.0).expect("the mark");
+            assert!(square.side < 0.02, "{square:?}");
+            assert_eq!(square.long_side(width, height), LONGEST as u32);
+        }
+        // One of a usual size is read as large as the tile has pixels for.
+        let half = Square {
+            x: 0.0,
+            y: 0.0,
+            side: 0.5,
+        };
+        assert_eq!(half.long_side(300, 200), 2 * TILE as u32);
+    }
+
     fn pixels(width: usize, height: usize, bgra: &[u8]) -> Pixels<'_> {
         Pixels {
             width,
@@ -534,7 +560,7 @@ mod tests {
         let low = square.within(1000, 200);
         assert_eq!((low.x, low.y, low.side), (0.6, 0.0, 0.2));
         assert_eq!(square.long_side(1600, 900), 2060);
-        assert_eq!(square.long_side(900, 1800), 4120);
+        assert_eq!(square.long_side(900, 1200), 2747, "a tall one's long side");
     }
 
     #[test]

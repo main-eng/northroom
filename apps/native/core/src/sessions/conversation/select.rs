@@ -562,6 +562,7 @@ mod tests {
     use super::*;
     use crate::sessions::conversation::layout::{lay_out, Opened};
     use crate::text::typeset::measure;
+    use crate::Relock;
     use std::cell::Cell;
 
     thread_local! {
@@ -717,6 +718,7 @@ mod tests {
 
     #[test]
     fn what_is_found_or_selected_sets_only_the_words_it_marks_and_once() {
+        let _alone = crate::text::typeface::ALONE.relock();
         let paragraphs: Vec<String> = (0..60).map(|at| format!("Paragraph {at} of it")).collect();
         let part = said(&paragraphs.join("\n\n"));
         let laid = laid(&part);

@@ -8,7 +8,7 @@ use crate::settings::page::{Choice, Control, Row, Section};
 use crate::skin::icon::{Icon, Picture};
 use crate::strings::{self, key, Key};
 use crate::theme::Mode;
-use std::io::{Error, ErrorKind, Result};
+use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::path::{Path, PathBuf};
 
 pub const ACTION: &str = "appearance.icon";
@@ -22,12 +22,28 @@ const PICTURE: &str = "picture";
 /// What the person's picture is called beside the settings file, before its extension.
 const FILE: &str = "App icon";
 /// A larger file is no picture anyone means for an icon.
-const MOST: u64 = 64 * 1024 * 1024;
+pub const MOST: u64 = 64 * 1024 * 1024;
 
 /// Whether a use of the control asks the shell for a picture, which it hands to
 /// `app_ffi::icon_from_picture`.
 pub(crate) fn asks_for_a_picture(action: &str, value: &str) -> bool {
     action == ACTION && value == PICTURE
+}
+
+/// What the picture at `path` holds, `MOST` bytes at most. Only a plain file is one: a pipe would
+/// be waited on for ever.
+fn picture_of(path: &Path) -> Result<Vec<u8>> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MOST + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MOST {
+        return Err(Error::new(ErrorKind::FileTooLarge, "larger than 64 MB"));
+    }
+    Ok(bytes)
 }
 
 impl Settings {
@@ -80,17 +96,16 @@ impl Settings {
     /// change their own. It takes the place of the one before.
     pub fn take_icon(&mut self, picture: &Path) -> Result<()> {
         let folder = self.beside().ok_or(ErrorKind::NotFound)?.to_path_buf();
-        if std::fs::metadata(picture)?.len() > MOST {
-            return Err(Error::new(ErrorKind::FileTooLarge, "larger than 64 MB"));
-        }
         // Read whole first: the one picked may be the copy itself.
-        let bytes = std::fs::read(picture)?;
+        let bytes = picture_of(picture)?;
         let extension = picture.extension().and_then(|extension| extension.to_str());
         let extension = extension.unwrap_or("png").to_lowercase();
         let name = format!("{FILE}.{extension}");
         let writing = folder.join(format!(".{name}"));
         std::fs::create_dir_all(&folder)?;
-        std::fs::write(&writing, bytes)?;
+        // Made anew: what a file left there names may be a link out of the folder.
+        let _ = std::fs::remove_file(&writing);
+        std::fs::File::create_new(&writing)?.write_all(&bytes)?;
         std::fs::rename(&writing, folder.join(&name)).inspect_err(|_| {
             let _ = std::fs::remove_file(&writing);
         })?;
@@ -242,6 +257,22 @@ mod tests {
             None,
             "a way out of the folder"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_left_where_the_copy_is_written_is_not_written_through() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut settings = Settings::open(&folder.path().join("settings.json"));
+        let (picked, theirs) = (folder.path().join("cat.png"), folder.path().join("theirs"));
+        std::fs::write(&picked, "a cat").expect("written");
+        std::fs::write(&theirs, "theirs").expect("written");
+        std::os::unix::fs::symlink(&theirs, folder.path().join(".App icon.png")).expect("a link");
+        settings.take_icon(&picked).expect("taken");
+        assert_eq!(std::fs::read(&theirs).expect("read"), b"theirs");
+        let copy = std::fs::read(folder.path().join("App icon.png")).expect("read");
+        assert_eq!(copy, b"a cat");
+        assert!(settings.take_icon(folder.path()).is_err(), "a folder");
     }
 
     #[test]

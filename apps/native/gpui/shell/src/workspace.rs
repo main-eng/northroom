@@ -284,7 +284,7 @@ impl Workspace {
     }
 
     /// Shows the first run over everything while no folder is open, and until the person is
-    /// through it: a folder is open before its last step. Returns whether the window shows it.
+    /// through it: a folder is open before its last step. Returns whether the window is past it.
     fn sync_first_run(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(first_run) = &self.first_run {
             let Some(says) = first_run.read(cx).is_over() else {

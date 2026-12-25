@@ -240,20 +240,23 @@ mod tests {
         };
         let home = start::programs(keeps_in).join("an-agent").join("1.0.0");
         fs::create_dir_all(&home).expect("its folder");
-        let file = home.join("agent");
-        // Written by a program of its own. Were it open here, what another test starts at that
-        // moment would hold it too, and Linux runs no file that is held to be written.
+        write_runnable(&home.join("agent"), script);
+        Program::of(&listed, keeps_in, keeps_in)
+    }
+
+    /// Writes `script` at `file` by a program of its own. Were it open here, what another test
+    /// starts at that moment would hold it too, and Linux runs no file that is held to be written.
+    fn write_runnable(file: &Path, script: &str) {
         let written = Command::new("/bin/sh")
             .args([
                 "-c",
                 r#"printf '#!/bin/sh\n%s\n' "$1" > "$0" && chmod 755 "$0""#,
             ])
-            .arg(&file)
+            .arg(file)
             .arg(script)
             .status()
             .expect("a shell");
-        assert!(written.success(), "its program");
-        Program::of(&listed, keeps_in, keeps_in)
+        assert!(written.success(), "a program to run");
     }
 
     /// How the program ended, run as `runs` has it.
@@ -289,8 +292,7 @@ mod tests {
         let kept = tempfile::tempdir().expect("folder");
         let mut program = program(kept.path(), "exit 1");
         let named = kept.path().join("named");
-        fs::write(&named, "#!/bin/sh\necho \"$*\" > said\n").expect("written");
-        fs::set_permissions(&named, fs::Permissions::from_mode(0o755)).expect("allowed");
+        write_runnable(&named, r#"echo "$*" > said"#);
         let runs = Runs {
             program: Some(named.to_string_lossy().into_owned()),
             arguments: vec!["login".to_owned()],

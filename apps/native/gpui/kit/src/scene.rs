@@ -424,7 +424,10 @@ pub fn lay(window: &mut Window) {
         let calm = !crate::title::moves();
         let act = crate::title::showing().map_or(Act::Off, |showing| showing.act);
         shown.view.play(act, calm);
-        letter_again((width, height));
+        // Once the first run is over nobody sees the letters.
+        if act != Act::Off {
+            letter_again((width, height));
+        }
         shown.host.place(area, window);
         shown.view.place(shown.host.layer(), stage);
         Some(shown.view.clone())

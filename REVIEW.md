@@ -30,6 +30,8 @@ Skins, SVGs, fonts, pictures, documents and every path an agent names are untrus
   hangs it at every start when a setting names it (1.13.0: an SVG `<image href="/dev/zero">`, a
   pipe named as a picture). Open only plain files, and read no more than a limit. An open made
   only to watch a file waits on a pipe too (1.17.0: a pipe named as a database's `-wal`).
+- A picture asked for at a size worked out from what it holds. A drawing (SVG) is made as large as
+  it is asked for, so the size has a limit of its own (1.18.0: a small mark in an icon, 27 GB).
 - A size taken from what a file says (its metadata, a header, a link's target) instead of what is
   read, and compressed data inflated to its end (1.13.0: a WOFF2 Brotli bomb).
 - A link where the app writes a file: replace it, never write through it (1.13.0).
@@ -156,6 +158,11 @@ The Mac a review runs on never runs this code.
   last partial page, keep the arrows in place and switch appearance while browsing another collection.
 - A select that clips its longest label after accounting for its swatch and caret.
 - A choice made in one place, undone when the settings file is next read (1.13.0).
+- A choice the app makes for a person, or lets them try, counted as theirs. What is newest wins
+  between their computers, so a new one's defaults would replace the look made on the other
+  (1.18.0: the first run). A person whose folder or settings can't be read is not a new one.
+- A step whose only way on is a press of the pointer. Go through it with the keys alone, with
+  every request failed (1.18.0: signing in, in the first run).
 
 ### Disk and processes
 

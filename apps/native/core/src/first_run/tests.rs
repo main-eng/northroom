@@ -198,6 +198,75 @@ fn the_person_signs_in_to_those_that_ask_and_one_is_enough() {
     assert_eq!(default.as_deref(), Some(start::plain(Agent::Codex)));
 }
 
+/// Goes to the last step with the first two agents picked, by the keys alone.
+fn signing_in_by_keys(computer: &Computer, script: &str) -> FirstRun {
+    let mut first = computer.asking(script, &[]);
+    for key in [Key::Space, Key::Down, Key::Space, Key::Return] {
+        first.key(key);
+    }
+    assert!(matches!(first.key(Key::Return), Does::Opens(_)));
+    assert_eq!(first.key(Key::Escape), Does::Nothing, "it is being opened");
+    assert_eq!(first.opened(String::new()), Does::Steps);
+    first
+}
+
+#[test]
+fn the_keys_reach_the_button_whether_an_agent_is_ready_or_none_is() {
+    let computer = Computer::new();
+    let mut first = signing_in_by_keys(&computer, SIGNS_IN);
+    until(&mut first, |shown| {
+        shown.rows.iter().all(|row| row.pressable)
+    });
+    first.key(Key::Down);
+    assert_eq!(
+        first.key(Key::Return),
+        Does::Shows,
+        "it signs in to the second"
+    );
+    let shown = until(&mut first, |shown| shown.goes_on.is_some());
+    assert!(shown.rows[0].pressable && !shown.on_button);
+    first.key(Key::Down);
+    let shown = first.shown();
+    assert_eq!((shown.on, shown.on_button), (None, true));
+    assert_eq!(first.key(Key::Return), Does::Ends);
+
+    // With none ready, and with none that takes a press.
+    for script in [r#"echo '{"failed": "No network."}'"#, "read -r order"] {
+        let mut first = signing_in_by_keys(&Computer::new(), script);
+        until(&mut first, |shown| {
+            script.starts_with("read") || shown.rows.iter().all(|row| row.pressable)
+        });
+        assert_eq!(first.key(Key::Up), Does::Shows);
+        let shown = first.shown();
+        assert!(shown.on_button && shown.later.is_some());
+        assert_eq!(first.key(Key::Return), Does::Ends);
+    }
+}
+
+#[test]
+fn a_folder_picked_after_the_person_went_back_changes_nothing() {
+    let computer = Computer::new();
+    let mut first = computer.asking(READY, &[Agent::Claude]);
+    first.press(Part::On);
+    assert_eq!(first.press(Part::Row(1)), Does::PicksFolder);
+    assert_eq!(first.key(Key::Escape), Does::Steps);
+    assert_eq!(first.choose(computer.at("home/Documents")), Does::Nothing);
+    assert_eq!(first.step(), Step::Agents);
+}
+
+#[test]
+fn what_was_picked_is_found_by_a_person_who_quit_before_the_end() {
+    let computer = Computer::new();
+    let file = computer.at("settings.json");
+    assert_eq!(kept_picks(&file), []);
+    let mut first = computer.asking(READY, &[]);
+    for at in [3, 0] {
+        first.press(Part::Row(at));
+    }
+    first.press(Part::On);
+    assert_eq!(kept_picks(&file), [Agent::Grok, Agent::Claude]);
+}
+
 #[test]
 fn an_agent_alone_is_asked_for_by_name_and_settles_by_itself() {
     let computer = Computer::new();
@@ -273,6 +342,27 @@ fn a_person_whose_folder_has_gone_is_asked_for_a_folder_alone() {
     assert_eq!(first.key(Key::Escape), Does::Nothing);
     assert!(matches!(first.key(Key::Return), Does::Opens(_)));
     assert_eq!(first.opened(String::new()), Does::Ends);
+}
+
+#[test]
+fn only_a_person_who_never_chose_a_folder_is_new_here() {
+    let computer = Computer::new();
+    let file = computer.at("settings.json");
+    let missing = |written: &str| {
+        std::fs::write(&file, written).expect("written");
+        folder_is_missing(&file)
+    };
+    assert_eq!(folder_is_missing(&file), None, "no settings");
+    assert_eq!(missing(r#"{ "agents": ["claude"] }"#), None);
+    // Gone, and there again since it could not be opened as the app started.
+    let gone = missing(r#"{ "drive": "/no/such/Work" }"#).expect("gone");
+    assert!(gone.contains("Work"), "{gone}");
+    let there = std::fs::canonicalize(computer.at("home")).expect("home");
+    let named = serde_json::json!({ "drive": there }).to_string();
+    assert!(missing(&named).is_some_and(|why| why.contains("home")));
+    // Written by hand, and broken.
+    let broken = missing(r#"{ "drive": "/a", }"#).expect("broken");
+    assert!(broken.contains("not valid JSON"), "{broken}");
 }
 
 #[test]

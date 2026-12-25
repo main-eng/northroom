@@ -1337,7 +1337,7 @@ fn in_tray(state: SubState, ended: Option<u64>, now: u64) -> bool {
 /// goes. `None` for never.
 fn tray_changes_in(agents: &[Sub], now: u64) -> Option<u64> {
     let next = |sub: &Sub| match (sub.ended, sub.began) {
-        (Some(ended), _) => (ended + TRAY_LINGERS).checked_sub(now),
+        (Some(ended), _) => ended.saturating_add(TRAY_LINGERS).checked_sub(now),
         (None, Some(began)) => Some(1000 - now.saturating_sub(began) % 1000),
         (None, None) => None,
     };

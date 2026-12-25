@@ -113,6 +113,8 @@ pub struct Shown {
     pub rows: Vec<Row>,
     /// The row pointed at, or reached by the keys.
     pub on: Option<usize>,
+    /// The keys are on the button under the rows, past the last of them.
+    pub on_button: bool,
     /// Said under the rows: why a folder was refused, or what is wrong with one.
     pub warns: String,
     /// The button's words, and whether it can be pressed.
@@ -245,32 +247,56 @@ fn went_wrong(stands: &Stands) -> Option<&str> {
     }
 }
 
+/// Why a person who has used the app has no folder open now, as the settings file `file` has it:
+/// they are asked for a folder alone, and their look stays as it is. `None` for one who is new here.
+fn folder_is_missing(file: &Path) -> Option<String> {
+    // One that can't be read may name a folder, and nothing can be kept in it until it is put right.
+    if let Err(why) = crate::settings::file::read(file) {
+        return Some(why);
+    }
+    match selection::read(file) {
+        Selection::Unconfigured => None,
+        // One that is there now was not as the app started, or could not be listed.
+        Selection::Ready(folder) | Selection::Unavailable(folder) => {
+            let folder = place::called(&folder);
+            Some(say(key::FIRST_RUN_FOLDER_GONE).replace("{folder}", &folder))
+        }
+    }
+}
+
+/// The app's own environment, for an agent got ready before the person's shell has said what it
+/// gives a program: it has less in it, but the home folder and the system's programs are found.
+fn own_environment() -> Vec<(String, String)> {
+    std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .collect()
+}
+
 impl FirstRun {
     /// Begins it on this computer.
     pub fn begin() -> Self {
         let paths = crate::paths::get();
-        let gone = match selection::read(&paths.settings_file) {
-            Selection::Unavailable(folder) => Some(place::called(&folder)),
-            _ => None,
-        };
+        let missing = folder_is_missing(&paths.settings_file);
         let place = crate::sessions::bridge::program().map(|program| Place {
             program,
             keeps_in: paths.bridge(),
-            environment: Vec::new(),
+            environment: own_environment(),
         });
+        let picks = kept_picks(&paths.settings_file);
         let home = std::env::home_dir().filter(|home| home.is_absolute());
         crate::sessions::ffi::find_installed_agents();
         let keeps = Keeps {
             settings_file: paths.settings_file,
             support: paths.support,
         };
-        let mut first = Self::with(gone.is_some(), place, home, keeps);
+        let mut first = Self::with(missing.is_some(), place, home, keeps);
+        first.picked = !picks.is_empty();
+        first.picks = picks;
         let worn = crate::ffi::with_appearance(|settings| settings.worn_tile().to_owned());
         first.themes = themes(&worn);
-        if let Some(gone) = gone {
-            first.refusal = say(key::FIRST_RUN_FOLDER_GONE).replace("{folder}", &gone);
-        } else {
-            first.wear(0);
+        match missing {
+            Some(why) => first.refusal = why,
+            None => first.wear(0),
         }
         first
     }
@@ -337,6 +363,9 @@ impl FirstRun {
     fn found(&mut self, found: Found) {
         if let Some(place) = &mut self.place {
             place.environment = found.environment;
+            for preparing in &mut self.preparing {
+                preparing.tries_in(place);
+            }
         }
         let known = Agent::PICKED_FROM.into_iter();
         let here: Vec<Agent> = known
@@ -357,7 +386,7 @@ impl FirstRun {
         let Some(theme) = self.themes.get(self.theme) else {
             return;
         };
-        crate::ffi::change_appearance(|settings| settings.act(action, &theme.id));
+        crate::ffi::first_appearance(|settings| settings.act(action, &theme.id));
     }
 
     // MARK: What shows
@@ -469,6 +498,7 @@ impl FirstRun {
             })
             .to_owned(),
             on: rows.get(self.on).map(|_| self.on),
+            on_button: self.on >= rows.len(),
             rows,
             warns: wrong.into_iter().flatten().next().unwrap_or_default(),
             goes_on: ready.then(|| (say(key::FIRST_RUN_CONTINUE).to_owned(), true)),
@@ -522,6 +552,9 @@ impl FirstRun {
     }
 
     pub fn key(&mut self, pressed: Key) -> Does {
+        if self.opening {
+            return Does::Nothing;
+        }
         match (self.step, pressed) {
             (Step::Open, _) => self.press(Part::World),
             (Step::Theme, Key::Left | Key::Right) => {
@@ -535,29 +568,38 @@ impl FirstRun {
             (_, Key::Up | Key::Down) => self.step_rows(pressed == Key::Down),
             // Return goes on once there is something to go on with; the space bar picks.
             (Step::Agents, Key::Return) if !self.picks.is_empty() => self.press(Part::On),
-            (Step::SignIn, Key::Return) if !self.row_takes_a_press() => {
-                match self.shown().goes_on {
-                    Some(_) => self.press(Part::On),
-                    None => Does::Nothing,
-                }
-            }
+            (Step::SignIn, Key::Return | Key::Space) => self.press_reached(pressed),
             (_, Key::Return | Key::Space) => self.press(Part::Row(self.on)),
             (_, Key::Left | Key::Right) => Does::Nothing,
         }
     }
 
-    fn row_takes_a_press(&mut self) -> bool {
+    /// Presses what the keys are on at the last step: a row, or the button past the last of them,
+    /// so a person with no pointer can go on whatever became of the agents. Return goes on from a
+    /// row with nothing left to ask, too.
+    fn press_reached(&mut self, pressed: Key) -> Does {
         let shown = self.shown();
-        shown.rows.get(self.on).is_some_and(|row| row.pressable)
+        let goes_on = shown.goes_on.is_some();
+        match shown.rows.get(self.on).map(|row| row.pressable) {
+            Some(true) => self.press(Part::Row(self.on)),
+            Some(false) if goes_on && pressed == Key::Return => self.press(Part::On),
+            Some(false) => Does::Nothing,
+            None if goes_on => self.press(Part::On),
+            None => self.press(Part::Later),
+        }
     }
 
     fn step_rows(&mut self, down: bool) -> Does {
         let rows = self.shown().rows;
-        let count = rows.len();
+        let mut stops: Vec<bool> = rows.iter().map(|row| row.pressable).collect();
+        if self.step == Step::SignIn {
+            stops.push(true);
+        }
+        let count = stops.len();
         let by = if down { 1 } else { count.saturating_sub(1) };
         let next = (1..=count)
             .map(|steps| (self.on + by * steps) % count)
-            .find(|&at| rows[at].pressable);
+            .find(|&at| stops[at]);
         match next {
             Some(at) if self.point(Part::Row(at)) => Does::Shows,
             _ => Does::Nothing,
@@ -693,6 +735,10 @@ impl FirstRun {
     /// first: it holds the keys and settings of everything they use, and an agent works in all of
     /// the folder it is given.
     pub fn choose(&mut self, folder: PathBuf) -> Does {
+        // The person went back while the platform's window was open.
+        if self.step != Step::Folder || self.opening {
+            return Does::Nothing;
+        }
         let resolved = std::fs::canonicalize(&folder).unwrap_or(folder);
         let home = self.home.as_deref();
         if home.is_some_and(|home| place::holds(&resolved, home)) {
@@ -772,6 +818,18 @@ fn themes(worn: &str) -> Vec<Theme> {
         themes.sort_by_key(|theme| theme.id != worn);
     }
     themes
+}
+
+/// The agents picked before in the settings file `file` (`keep_picks`), by a person who quit before
+/// the end.
+fn kept_picks(file: &Path) -> Vec<Agent> {
+    let settings = crate::settings::file::read(file).unwrap_or_default();
+    let picked = |command: &String| {
+        let mut offered = Agent::PICKED_FROM.into_iter();
+        offered.find(|&agent| start::plain(agent) == command)
+    };
+    let listed = Listed::read(&settings);
+    listed.commands.iter().filter_map(picked).collect()
 }
 
 /// Keeps `picks` in the settings file `file` as commands the new-session menu lists, in place of

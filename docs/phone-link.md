@@ -850,7 +850,7 @@ decline it.
 
 - `{"type":"compose","token":"…","program":"claude","folder":"…"}` starts a bridged session.
   Omit the folder id for the drive root. The host advertises this when the bridge is available.
-  Programs are `claude`, `codex`, `agy`, `opencode`, `gemini` and `grok`. The receipt gives the
+  Programs are `claude`, `codex`, `agy`, `opencode`, `gemini`, `grok` and `copilot`. The receipt gives the
   session id after a sessions update. Wait for its nonempty `bridge` before sending text.
 - `{"type":"message","token":"…","session":"…","bridge":"…","text":"…","files":[]}`
   delivers up to 65,536 bytes of text and eight drive file ids to that conversation. If the
