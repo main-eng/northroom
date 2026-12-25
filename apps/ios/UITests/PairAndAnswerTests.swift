@@ -337,6 +337,38 @@ final class NoticeTests: XCTestCase {
         keep("2 opened")
     }
 
+    /// `NR_FILES_OVER=1` says that the drive's `Phone tabs.json` has the inbox in the bar and Files
+    /// not, so that Files opens over the tabs. The notice handed in names a session and says "Needs
+    /// you".
+    @MainActor
+    func testATapOpensTheInboxInPlaceOfFiles() throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let link = given["NR_PAIR_LINK"], let url = URL(string: link), given["NR_FILES_OVER"] == "1"
+        else { throw XCTSkip("no pairing link given, or Files has a tab") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES", "-notices", "YES"]
+        app.launch()
+        XCUIDevice.shared.system.open(url)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let open = springboard.buttons["Open"]
+        if open.waitForExistence(timeout: 5) { open.tap() }
+        let allow = springboard.buttons["Allow"]
+        if allow.waitForExistence(timeout: 20) { allow.tap() }
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 30), "it paired")
+        let files = app.buttons["Files"]
+        for _ in 0..<12 where !(files.exists && files.isHittable) { app.swipeUp() }
+        files.tap()
+        XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 5), "Files is over Home")
+        XCUIDevice.shared.press(.home)
+        let words = NSPredicate(format: "label CONTAINS 'Needs you'")
+        let notice = springboard.descendants(matching: .any).matching(words).firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 90), "the notice came")
+        notice.tap()
+        XCTAssertTrue(app.buttons["Close"].waitForNonExistence(timeout: 10), "Files is not over it")
+        XCTAssertTrue(app.tabBars.buttons["Inbox"].isSelected, "the inbox is in front")
+        keep("3 the inbox")
+    }
+
     @MainActor
     private func keep(_ name: String) {
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -560,9 +592,11 @@ final class MobileBridgeTests: XCTestCase {
         // While it works Send's place holds Stop, which ends the turn; its bar has only the way back.
         field.tap()
         app.typeText("slow")
-        app.buttons["Send"].tap()
+        app.buttons["Send"].doubleTap()
         let stop = app.buttons["Stop"]
         XCTAssertTrue(stop.waitForExistence(timeout: 10), "a turn at work can be stopped")
+        sleep(1)
+        XCTAssertTrue(stop.isEnabled, "but not by the second of two presses on Send")
         XCTAssertEqual(app.navigationBars.buttons.count, 1)
         keep("7 working")
         stop.tap()
@@ -762,7 +796,39 @@ final class LivePageTests: XCTestCase {
 /// `NR_LIVE_EXPECT` the words a widget says once a database it asked is changed, which whoever
 /// runs this does once the log names the picture "7 further down". `NR_PAGE_LINK` is a page at the
 /// top of the drive, the label of its button that opens another file, and that file's name.
+/// `NR_HOME_WORDS` is what each widget of Home says, from its top to its end.
 final class HomeTests: XCTestCase {
+    /// The computer runs eight pages at once for a phone. Home may hold more, and each in sight runs.
+    @MainActor
+    func testEveryWidgetInSightRuns() throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let link = given["NR_PAIR_LINK"], let url = URL(string: link),
+            let words = given["NR_HOME_WORDS"]?.split(separator: "|").map(String.init)
+        else { throw XCTSkip("no pairing link or words given") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES"]
+        app.launch()
+        XCUIDevice.shared.system.open(url)
+        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        if open.waitForExistence(timeout: 5) { open.tap() }
+        XCTAssertTrue(app.webViews.staticTexts[words[0]].waitForExistence(timeout: 40), "Home runs")
+
+        func eachRuns(_ words: [String], turn: () -> Void) {
+            for word in words {
+                let said = app.webViews.staticTexts[word]
+                for _ in 0..<12 where !(said.exists && said.isHittable) {
+                    turn()
+                    _ = said.waitForExistence(timeout: 3)
+                }
+                XCTAssertTrue(said.isHittable, "\(word) runs")
+            }
+        }
+        eachRuns(words) { app.swipeUp(velocity: .slow) }
+        keep("1 the end")
+        eachRuns(words.reversed()) { app.swipeDown(velocity: .slow) }
+        keep("2 the top again")
+    }
+
     @MainActor
     func testPinnedPagesRunOpenFilesAndHearOfChanges() throws {
         let given = ProcessInfo.processInfo.environment
@@ -1052,6 +1118,20 @@ final class TabsTests: XCTestCase {
         let now = ["Home", own, "Money", "All"]
         shows(now, in: bar)
         keep("9 an agent changed it")
+        // An agent may name a file before it has written it.
+        let coming = URL(fileURLWithPath: drive).appendingPathComponent("\(file[0])/Coming.html")
+        try agents.replacingOccurrences(of: "\(file[0])/\(file[1])", with: "\(file[0])/Coming.html")
+            .write(to: tabs, atomically: true, encoding: .utf8)
+        shows(["Home", "Coming", "Money", "All"], in: bar)
+        bar.buttons["Coming"].tap()
+        XCTAssertTrue(app.staticTexts["This file is gone"].waitForExistence(timeout: 10))
+        try "<!doctype html><p>It came".write(to: coming, atomically: true, encoding: .utf8)
+        XCTAssertTrue(widgets.staticTexts["It came"].waitForExistence(timeout: 10), "it shows once it is there")
+        keep("9b a file that came")
+        bar.buttons["Home"].tap()
+        try agents.write(to: tabs, atomically: true, encoding: .utf8)
+        try FileManager.default.removeItem(at: coming)
+        shows(now, in: bar)
         // One it can't read changes nothing.
         try "{ \"tabs\": [".write(to: tabs, atomically: true, encoding: .utf8)
         openEditor(in: app)

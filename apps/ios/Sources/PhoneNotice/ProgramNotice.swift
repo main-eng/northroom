@@ -28,6 +28,8 @@ public struct ProgramNotice: Decodable, Equatable, Sendable {
     /// Where a shown notice keeps that a program sent it, and what a tap on it opens.
     public static let levelKey = "level"
     public static let linkKey = "link"
+    /// Where a shown alarm keeps that it rang.
+    private static let rangKey = "rang"
 
     /// The key programs seal with, made from the phone's notice key. It can't be turned back
     /// into that one.
@@ -67,5 +69,18 @@ public struct ProgramNotice: Decodable, Equatable, Sendable {
         if let link { content.userInfo[ProgramNotice.linkKey] = link }
         content.interruptionLevel = level == .quiet ? .passive : .timeSensitive
         content.sound = level == .quiet ? nil : .default
+    }
+
+    /// The alarm that `content` shows rang, so it makes no sound of its own.
+    public static func markRung(_ content: UNMutableNotificationContent) {
+        content.userInfo[rangKey] = true
+        content.sound = nil
+    }
+
+    /// Whether the alarm shown under the name `identifier` rang already. That a notice of the name
+    /// is among the `shown` does not say so: it may have been less loud, or come before it could
+    /// be opened or alarms were allowed.
+    public static func hasRung(_ identifier: String, among shown: [UNNotificationRequest]) -> Bool {
+        shown.contains { $0.identifier == identifier && $0.content.userInfo[rangKey] as? Bool == true }
     }
 }

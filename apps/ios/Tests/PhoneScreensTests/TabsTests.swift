@@ -90,9 +90,9 @@ struct TabsTests {
         let home = home(first, trading, ["/d/A.html"])
         bar.take(home)
         // Files before the pages.
-        bar.move(from: [4], to: 1)
+        bar.order([0, 4, 1, 2, 3].map { bar.tabs[$0].id })
         #expect(titles(bar) == ["Home", "Files", "Trading Desk", "A", "Inbox"])
-        bar.move(from: [1], to: 3)
+        bar.order([0, 2, 1, 3, 4].map { bar.tabs[$0].id })
         #expect(titles(bar) == ["Home", "Trading Desk", "Files", "A", "Inbox"])
         let page = bar.tabs[3].id
         bar.remove(page)
@@ -244,5 +244,41 @@ struct TabsTests {
         #expect(titles(phone.bar) == ["Home", "Agent"] && !phone.changesTabs)
         phone.take(try listing(nil))
         #expect(titles(phone.bar) == ["Home", "Inbox", "Files"] && phone.changesTabs)
+    }
+
+    /// The person goes on changing the tabs while what an agent wrote is on its way here: it is not
+    /// written over unread, and neither's change is lost.
+    @MainActor
+    @Test func whatIsChangedWhileTheFileIsReadGoesIntoWhatItSays() throws {
+        defer { Keep().bar = Bar() }
+        let (phone, file) = (Phone(), "/d/Phone tabs.json")
+        let agents = Data(#"{"tabs":[{"show":"home"},{"show":"Agent.md"},{"show":"files"}]}"#.utf8)
+        phone.state = .connected
+        phone.can = ["folders", "write"]
+        // As the app opens, the file is there and its bytes are not here yet.
+        phone.take(try listing(5))
+        phone.changeTabs { $0.name("files", "All") }
+        phone.changeTabs { $0.order(["files", "inbox", "home"]) }
+        #expect(titles(phone.bar) == ["All", "Inbox", "Home"])
+        #expect(phone.saves[file] == nil && phone.saving[file] == nil, "nothing is written over it")
+        phone.take(.bytes(file: file, picture: nil, from: 0, size: agents.count, agents))
+        #expect(titles(phone.bar) == ["All", "Home", "Agent"])
+        func written() throws -> [String] {
+            let data = try #require(phone.saving[file])
+            return try #require(TabsFile.tabs(in: data, top: "/d")).filter { !$0.hidden }.map(\.title)
+        }
+        #expect(try written() == ["All", "Home", "Agent"])
+        #expect(phone.stamps[file] == Stamp(size: 9, changed: 5), "only over what was read")
+
+        // An agent writes it again first, and the person types on before that is here.
+        phone.take(.kept(file: file, Stamp(size: 9, changed: 7)))
+        phone.changeTabs { $0.name("files", "Everything") }
+        #expect(phone.saves[file] == .kept)
+        phone.take(.bytes(file: file, picture: nil, from: 0, size: agents.count, agents))
+        #expect(titles(phone.bar) == ["Home", "Agent", "Everything"])
+        #expect(try written() == ["Home", "Agent", "Everything"])
+        #expect(phone.stamps[file] == Stamp(size: 9, changed: 7))
+        phone.take(.written(file: file, Stamp(size: 9, changed: 8)))
+        #expect(phone.tabsFollowed.held.isEmpty && phone.saves[file] == .saved)
     }
 }

@@ -1,15 +1,15 @@
+import ImageIO
+import MetalKit
 import PhoneLink
 import SwiftUI
+import os
 
 #if canImport(UIKit)
-    import ImageIO
-    import MetalKit
     import UIKit
-    import os
-
-    /// Why a painting was not drawn here, for the system's log.
-    private let paintingLog = Logger(subsystem: "com.northroom.phone", category: "theme")
 #endif
+
+/// Why a painting was not drawn here, for the system's log.
+private let paintingLog = Logger(subsystem: "com.northroom.phone", category: "theme")
 
 /// A theme's painting ready to draw. This device's GPU draws it with the computer's own shader,
 /// translated for Metal, from the computer's own numbers (`scene::sent`): the painting moved by its
@@ -20,26 +20,22 @@ final class Painting: Sendable {
     let shader: String
     /// The painting behind glass, for the whole window.
     let frosted: Image
-    #if canImport(UIKit)
-        let scene: PaintedScene
+    let scene: PaintedScene
 
-        /// Made anew from the files here for a `window` so many points large, or from what `before`
-        /// holds of the same files, as the light of a day changes over one picture.
-        init?(_ pictured: Pictured, shader: String, window: CGSize, after before: Painting?) {
-            let same = before.flatMap { before in
-                before.shader == shader && before.pictured.files == pictured.files ? before.scene : nil
-            }
-            guard let scene = same ?? PaintedScene(pictured, shader: shader, window: window),
-                let frosted = scene.frosted(pictured.scene, window: window)
-            else { return nil }
-            self.pictured = pictured
-            self.shader = shader
-            self.scene = scene
-            self.frosted = Image(decorative: frosted, scale: 1)
+    /// Made anew from the files here for a `window` so many points large, or from what `before`
+    /// holds of the same files, as the light of a day changes over one picture.
+    init?(_ pictured: Pictured, shader: String, window: CGSize, after before: Painting?) {
+        let same = before.flatMap { before in
+            before.shader == shader && before.pictured.files == pictured.files ? before.scene : nil
         }
-    #else
-        init?(_ pictured: Pictured, shader: String, window: CGSize, after before: Painting?) { return nil }
-    #endif
+        guard let scene = same ?? PaintedScene(pictured, shader: shader, window: window),
+            let frosted = scene.frosted(pictured.scene, window: window)
+        else { return nil }
+        self.pictured = pictured
+        self.shader = shader
+        self.scene = scene
+        self.frosted = Image(decorative: frosted, scale: 1)
+    }
 }
 
 extension Pictured {
@@ -68,222 +64,226 @@ private enum Numbers {
     static let lights = 73
 }
 
-#if canImport(UIKit)
-    /// A painting on the GPU, and what draws it. Nothing of it changes once it is made.
-    final class PaintedScene: @unchecked Sendable {
-        /// The shader as the computer sends it, and what its functions are called.
-        private struct Shader: Decodable {
-            var source: String
-            var cover: String
-            var frost: String
-            var shade: String
+/// A painting on the GPU, and what draws it. Nothing of it changes once it is made.
+final class PaintedScene: @unchecked Sendable {
+    /// The shader as the computer sends it, and what its functions are called.
+    private struct Shader: Decodable {
+        var source: String
+        var cover: String
+        var frost: String
+        var shade: String
+    }
+
+    let device: MTLDevice
+    private let queue: MTLCommandQueue
+    private let frost: MTLRenderPipelineState
+    private let shade: MTLRenderPipelineState
+    private let sampler: MTLSamplerState
+    let picture: MTLTexture
+    private let depth: MTLTexture
+    private let night: MTLTexture?
+    /// Stands for the frosted copy, which only glass drawn by the shader itself is read from.
+    private let blank: MTLTexture
+
+    /// The frosted copy is this many times smaller than the window (`FROST_SHRINKS`).
+    private static let shrinks = 8
+
+    /// The pixels a point the moving scene is drawn at: enough for a painting, and less than
+    /// half the work of the screen's three.
+    static let scale: CGFloat = 2
+
+    /// The most pixels a side is drawn from: Metal ends the app over a texture longer than the GPU
+    /// takes, which many a phone's does up to 16384.
+    static let sideMost = 8192.0
+
+    init?(_ pictured: Pictured, shader: String, window: CGSize) {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
+            let file = Gallery.file(shader), let sent = try? Data(contentsOf: file),
+            let shader = try? JSONDecoder().decode(Shader.self, from: sent)
+        else { return nil }
+        func pipeline(_ library: MTLLibrary, _ function: String) throws -> MTLRenderPipelineState {
+            let described = MTLRenderPipelineDescriptor()
+            described.vertexFunction = library.makeFunction(name: shader.cover)
+            described.fragmentFunction = library.makeFunction(name: function)
+            described.colorAttachments[0].pixelFormat = .bgra8Unorm
+            return try device.makeRenderPipelineState(descriptor: described)
         }
-
-        let device: MTLDevice
-        private let queue: MTLCommandQueue
-        private let frost: MTLRenderPipelineState
-        private let shade: MTLRenderPipelineState
-        private let sampler: MTLSamplerState
-        private let picture: MTLTexture
-        private let depth: MTLTexture
-        private let night: MTLTexture?
-        /// Stands for the frosted copy, which only glass drawn by the shader itself is read from.
-        private let blank: MTLTexture
-
-        /// The frosted copy is this many times smaller than the window (`FROST_SHRINKS`).
-        private static let shrinks = 8
-
-        /// The pixels a point the moving scene is drawn at: enough for a painting, and less than
-        /// half the work of the screen's three.
-        static let scale: CGFloat = 2
-
-        init?(_ pictured: Pictured, shader: String, window: CGSize) {
-            guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
-                let file = Gallery.file(shader), let sent = try? Data(contentsOf: file),
-                let shader = try? JSONDecoder().decode(Shader.self, from: sent)
-            else { return nil }
-            func pipeline(_ library: MTLLibrary, _ function: String) throws -> MTLRenderPipelineState {
-                let described = MTLRenderPipelineDescriptor()
-                described.vertexFunction = library.makeFunction(name: shader.cover)
-                described.fragmentFunction = library.makeFunction(name: function)
-                described.colorAttachments[0].pixelFormat = .bgra8Unorm
-                return try device.makeRenderPipelineState(descriptor: described)
-            }
-            do {
-                let library = try device.makeLibrary(source: shader.source, options: nil)
-                frost = try pipeline(library, shader.frost)
-                shade = try pipeline(library, shader.shade)
-            } catch {
-                paintingLog.error("the scene's shader was not taken: \(error)")
-                return nil
-            }
-            let sampling = MTLSamplerDescriptor()
-            sampling.minFilter = .linear
-            sampling.magFilter = .linear
-            sampling.mipFilter = .linear
-            // It covers the window by its height, so more of it than that is never seen.
-            let tall = window.height * PaintedScene.scale
-            guard let sampler = device.makeSamplerState(descriptor: sampling),
-                let picture = PaintedScene.read(pictured.picture, tall: tall, on: device, by: queue),
-                let blank = PaintedScene.texture(width: 1, height: 1, on: device)
-            else { return nil }
-            blank.replace(
-                region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: [0, 0, 0, 255] as [UInt8],
-                bytesPerRow: 4)
-            self.device = device
-            self.queue = queue
-            self.sampler = sampler
-            self.picture = picture
-            self.blank = blank
-            // Without a depth all of it is far: rain falls before it and nothing sways.
-            depth = pictured.depth.flatMap { PaintedScene.read($0, tall: tall, on: device, by: queue) } ?? blank
-            night = pictured.night.flatMap {
-                PaintedScene.read($0, tall: tall, as: picture, on: device, by: queue)
-            }
+        do {
+            let library = try device.makeLibrary(source: shader.source, options: nil)
+            frost = try pipeline(library, shader.frost)
+            shade = try pipeline(library, shader.shade)
+        } catch {
+            paintingLog.error("the scene's shader was not taken: \(error)")
+            return nil
         }
-
-        private static func texture(
-            width: Int, height: Int, copies: Bool = false, usage: MTLTextureUsage = .shaderRead,
-            on device: MTLDevice
-        ) -> MTLTexture? {
-            let described = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: copies)
-            described.usage = usage
-            return device.makeTexture(descriptor: described)
-        }
-
-        /// The file `name` as a texture with its smaller copies, about `tall` pixels high; the
-        /// middle of it in the shape `of` another, so the two stand on each other unstretched.
-        private static func read(
-            _ name: String, tall: CGFloat, as other: MTLTexture? = nil, on device: MTLDevice,
-            by queue: MTLCommandQueue
-        ) -> MTLTexture? {
-            guard let file = Gallery.file(name),
-                let source = CGImageSourceCreateWithURL(file as CFURL, nil),
-                let about = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-                let width = about[kCGImagePropertyPixelWidth] as? Double,
-                let height = about[kCGImagePropertyPixelHeight] as? Double, width > 0, height > 0
-            else { return nil }
-            let long = max(width, height) * min(1, tall / min(width, height))
-            let options: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: Int(long.rounded()),
-            ]
-            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-            else { return nil }
-            let (wide, high) = (other?.width ?? image.width, other?.height ?? image.height)
-            var bytes = [UInt8](repeating: 0, count: wide * high * 4)
-            let drawn = bytes.withUnsafeMutableBytes { bytes in
-                guard
-                    let context = CGContext(
-                        data: bytes.baseAddress, width: wide, height: high, bitsPerComponent: 8,
-                        bytesPerRow: wide * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                        bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue
-                            | CGBitmapInfo.byteOrder32Little.rawValue)
-                else { return false }
-                let fill = max(Double(wide) / Double(image.width), Double(high) / Double(image.height))
-                let size = CGSize(width: Double(image.width) * fill, height: Double(image.height) * fill)
-                context.draw(
-                    image,
-                    in: CGRect(
-                        origin: CGPoint(x: (Double(wide) - size.width) / 2, y: (Double(high) - size.height) / 2),
-                        size: size))
-                return true
-            }
-            guard drawn, let texture = texture(width: wide, height: high, copies: true, on: device),
-                let commands = queue.makeCommandBuffer(), let copying = commands.makeBlitCommandEncoder()
-            else { return nil }
-            texture.replace(
-                region: MTLRegionMake2D(0, 0, wide, high), mipmapLevel: 0, withBytes: bytes,
-                bytesPerRow: wide * 4)
-            if texture.mipmapLevelCount > 1 { copying.generateMipmaps(for: texture) }
-            copying.endEncoding()
-            commands.commit()
-            return texture
-        }
-
-        /// `numbers` for a window `size` pixels large, `scale` to a point.
-        private func filled(
-            _ numbers: [Float], size: CGSize, scale: CGFloat, time: Float = 0, pointer: SIMD2<Float> = .zero
-        ) -> [Float] {
-            var numbers = numbers
-            numbers[Numbers.size] = Float(size.width)
-            numbers[Numbers.size + 1] = Float(size.height)
-            numbers[Numbers.art] = Float(picture.width)
-            numbers[Numbers.art + 1] = Float(picture.height)
-            numbers[Numbers.pointer] = pointer.x
-            numbers[Numbers.pointer + 1] = pointer.y
-            numbers[Numbers.time] = time
-            numbers[Numbers.scale] = Float(scale)
-            return numbers
-        }
-
-        private func encode(
-            _ pipeline: MTLRenderPipelineState, _ numbers: [Float], into pass: MTLRenderPassDescriptor,
-            _ commands: MTLCommandBuffer
-        ) {
-            guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
-            encoder.setRenderPipelineState(pipeline)
-            encoder.setFragmentBytes(numbers, length: numbers.count * 4, index: 0)
-            for (at, texture) in [picture, depth, blank, night ?? picture].enumerated() {
-                encoder.setFragmentTexture(texture, index: at)
-            }
-            encoder.setFragmentSamplerState(sampler, index: 0)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-            encoder.endEncoding()
-        }
-
-        /// The scene as it is behind glass in a `window` so many points large, drawn small.
-        func frosted(_ numbers: [Float], window: CGSize) -> CGImage? {
-            guard numbers.count > Numbers.lights else { return nil }
-            let scale = PaintedScene.scale
-            let size = CGSize(width: window.width * scale, height: window.height * scale)
-            let width = Int((size.width / CGFloat(PaintedScene.shrinks)).rounded(.up))
-            let height = Int((size.height / CGFloat(PaintedScene.shrinks)).rounded(.up))
-            guard
-                let target = PaintedScene.texture(
-                    width: width, height: height, usage: .renderTarget, on: device),
-                let commands = queue.makeCommandBuffer()
-            else { return nil }
-            let pass = MTLRenderPassDescriptor()
-            pass.colorAttachments[0].texture = target
-            pass.colorAttachments[0].loadAction = .clear
-            pass.colorAttachments[0].storeAction = .store
-            encode(frost, filled(numbers, size: size, scale: scale), into: pass, commands)
-            commands.commit()
-            commands.waitUntilCompleted()
-            guard commands.status == .completed else {
-                paintingLog.error("the scene was not frosted: \(String(describing: commands.error))")
-                return nil
-            }
-            var bytes = [UInt8](repeating: 0, count: width * height * 4)
-            target.getBytes(
-                &bytes, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
-            guard let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
-            return CGImage(
-                width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
-                bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                bitmapInfo: CGBitmapInfo(
-                    rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue
-                        | CGBitmapInfo.byteOrder32Little.rawValue),
-                provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-        }
-
-        /// Draws the open scene as it is at `time` into `view`.
-        @MainActor func draw(_ numbers: [Float], in view: MTKView, time: Float, pointer: SIMD2<Float>) {
-            guard numbers.count > Numbers.lights, let pass = view.currentRenderPassDescriptor,
-                let drawable = view.currentDrawable, let commands = queue.makeCommandBuffer()
-            else { return }
-            let filled = filled(
-                numbers, size: view.drawableSize, scale: view.contentScaleFactor, time: time,
-                pointer: pointer)
-            encode(shade, filled, into: pass, commands)
-            commands.present(drawable)
-            commands.commit()
+        let sampling = MTLSamplerDescriptor()
+        sampling.minFilter = .linear
+        sampling.magFilter = .linear
+        sampling.mipFilter = .linear
+        // It covers the window by its height, so more of it than that is never seen.
+        let tall = window.height * PaintedScene.scale
+        guard let sampler = device.makeSamplerState(descriptor: sampling),
+            let picture = PaintedScene.read(pictured.picture, tall: tall, on: device, by: queue),
+            let blank = PaintedScene.texture(width: 1, height: 1, on: device)
+        else { return nil }
+        blank.replace(
+            region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: [0, 0, 0, 255] as [UInt8],
+            bytesPerRow: 4)
+        self.device = device
+        self.queue = queue
+        self.sampler = sampler
+        self.picture = picture
+        self.blank = blank
+        // Without a depth all of it is far: rain falls before it and nothing sways.
+        depth = pictured.depth.flatMap { PaintedScene.read($0, tall: tall, on: device, by: queue) } ?? blank
+        night = pictured.night.flatMap {
+            PaintedScene.read($0, tall: tall, as: picture, on: device, by: queue)
         }
     }
 
+    private static func texture(
+        width: Int, height: Int, copies: Bool = false, usage: MTLTextureUsage = .shaderRead,
+        on device: MTLDevice
+    ) -> MTLTexture? {
+        let described = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: copies)
+        described.usage = usage
+        return device.makeTexture(descriptor: described)
+    }
+
+    /// The file `name` as a texture with its smaller copies, about `tall` pixels high; the
+    /// middle of it in the shape `of` another, so the two stand on each other unstretched.
+    private static func read(
+        _ name: String, tall: CGFloat, as other: MTLTexture? = nil, on device: MTLDevice,
+        by queue: MTLCommandQueue
+    ) -> MTLTexture? {
+        guard let file = Gallery.file(name),
+            let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+            let about = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = about[kCGImagePropertyPixelWidth] as? Double,
+            let height = about[kCGImagePropertyPixelHeight] as? Double, width > 0, height > 0
+        else { return nil }
+        let long = min(sideMost, max(width, height) * min(1, tall / min(width, height)))
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: Int(long.rounded()),
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { return nil }
+        let (wide, high) = (other?.width ?? image.width, other?.height ?? image.height)
+        var bytes = [UInt8](repeating: 0, count: wide * high * 4)
+        let drawn = bytes.withUnsafeMutableBytes { bytes in
+            guard
+                let context = CGContext(
+                    data: bytes.baseAddress, width: wide, height: high, bitsPerComponent: 8,
+                    bytesPerRow: wide * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue
+                        | CGBitmapInfo.byteOrder32Little.rawValue)
+            else { return false }
+            let fill = max(Double(wide) / Double(image.width), Double(high) / Double(image.height))
+            let size = CGSize(width: Double(image.width) * fill, height: Double(image.height) * fill)
+            context.draw(
+                image,
+                in: CGRect(
+                    origin: CGPoint(x: (Double(wide) - size.width) / 2, y: (Double(high) - size.height) / 2),
+                    size: size))
+            return true
+        }
+        guard drawn, let texture = texture(width: wide, height: high, copies: true, on: device),
+            let commands = queue.makeCommandBuffer(), let copying = commands.makeBlitCommandEncoder()
+        else { return nil }
+        texture.replace(
+            region: MTLRegionMake2D(0, 0, wide, high), mipmapLevel: 0, withBytes: bytes,
+            bytesPerRow: wide * 4)
+        if texture.mipmapLevelCount > 1 { copying.generateMipmaps(for: texture) }
+        copying.endEncoding()
+        commands.commit()
+        return texture
+    }
+
+    /// `numbers` for a window `size` pixels large, `scale` to a point.
+    private func filled(
+        _ numbers: [Float], size: CGSize, scale: CGFloat, time: Float = 0, pointer: SIMD2<Float> = .zero
+    ) -> [Float] {
+        var numbers = numbers
+        numbers[Numbers.size] = Float(size.width)
+        numbers[Numbers.size + 1] = Float(size.height)
+        numbers[Numbers.art] = Float(picture.width)
+        numbers[Numbers.art + 1] = Float(picture.height)
+        numbers[Numbers.pointer] = pointer.x
+        numbers[Numbers.pointer + 1] = pointer.y
+        numbers[Numbers.time] = time
+        numbers[Numbers.scale] = Float(scale)
+        return numbers
+    }
+
+    private func encode(
+        _ pipeline: MTLRenderPipelineState, _ numbers: [Float], into pass: MTLRenderPassDescriptor,
+        _ commands: MTLCommandBuffer
+    ) {
+        guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setFragmentBytes(numbers, length: numbers.count * 4, index: 0)
+        for (at, texture) in [picture, depth, blank, night ?? picture].enumerated() {
+            encoder.setFragmentTexture(texture, index: at)
+        }
+        encoder.setFragmentSamplerState(sampler, index: 0)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.endEncoding()
+    }
+
+    /// The scene as it is behind glass in a `window` so many points large, drawn small.
+    func frosted(_ numbers: [Float], window: CGSize) -> CGImage? {
+        guard numbers.count > Numbers.lights else { return nil }
+        let scale = PaintedScene.scale
+        let size = CGSize(width: window.width * scale, height: window.height * scale)
+        let width = Int((size.width / CGFloat(PaintedScene.shrinks)).rounded(.up))
+        let height = Int((size.height / CGFloat(PaintedScene.shrinks)).rounded(.up))
+        guard
+            let target = PaintedScene.texture(
+                width: width, height: height, usage: .renderTarget, on: device),
+            let commands = queue.makeCommandBuffer()
+        else { return nil }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        encode(frost, filled(numbers, size: size, scale: scale), into: pass, commands)
+        commands.commit()
+        commands.waitUntilCompleted()
+        guard commands.status == .completed else {
+            paintingLog.error("the scene was not frosted: \(String(describing: commands.error))")
+            return nil
+        }
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        target.getBytes(
+            &bytes, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        guard let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
+        return CGImage(
+            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo(
+                rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue
+                    | CGBitmapInfo.byteOrder32Little.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+
+    /// Draws the open scene as it is at `time` into `view`.
+    @MainActor func draw(_ numbers: [Float], in view: MTKView, time: Float, pointer: SIMD2<Float>) {
+        guard numbers.count > Numbers.lights, let pass = view.currentRenderPassDescriptor,
+            let drawable = view.currentDrawable, let commands = queue.makeCommandBuffer()
+        else { return }
+        let filled = filled(
+            numbers, size: view.drawableSize, scale: PaintedScene.scale, time: time,
+            pointer: pointer)
+        encode(shade, filled, into: pass, commands)
+        commands.present(drawable)
+        commands.commit()
+    }
+}
+
+#if canImport(UIKit)
     /// The painting itself, alive: what drifts in it drifts, and it turns by its depth as the phone
     /// is tilted, as it follows the pointer on the computer. It moves only while `moves`, and is
     /// drawn once otherwise.

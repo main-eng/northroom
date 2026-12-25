@@ -1,6 +1,8 @@
-import Foundation
+import ImageIO
 import PhoneLink
+import SwiftUI
 import Testing
+import UniformTypeIdentifiers
 
 @testable import PhoneScreens
 
@@ -58,6 +60,113 @@ struct ThemeTests {
         #expect(Gallery.file("") == nil)
         #expect(Gallery().want(["../../secret"]) == nil)
     }
+
+    /// Keeps `bytes` as a file of a theme's. Returns its name.
+    private func keep(_ bytes: Data) throws -> String {
+        let gallery = Gallery()
+        let name = Gallery.name(of: bytes)
+        _ = gallery.want([name])
+        _ = gallery.took(name, from: 0, size: bytes.count, bytes)
+        try #require(gallery.isWhole)
+        return name
+    }
+
+    /// A shader that takes what the computer's takes, and draws white. Each is a file of its own, as
+    /// tests that run at once each take theirs away.
+    private var shader: Data {
+        get throws {
+            let source = """
+                // \(UUID())
+                using namespace metal;
+                vertex float4 cover(uint at [[vertex_id]]) { return float4(at == 1 ? 3 : -1, at == 2 ? 3 : -1, 0, 1); }
+                fragment float4 white() { return float4(1); }
+                """
+            return try JSONEncoder().encode(
+                ["source": "#include <metal_stdlib>\n" + source, "cover": "cover", "frost": "white", "shade": "white"])
+        }
+    }
+
+    private func picture(_ width: Int, _ height: Int) throws -> Data {
+        let context = try #require(
+            CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let bytes = NSMutableData()
+        let file = try #require(CGImageDestinationCreateWithData(bytes, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(file, try #require(context.makeImage()), nil)
+        try #require(CGImageDestinationFinalize(file))
+        return bytes as Data
+    }
+
+    private func pictured(_ name: String) -> Pictured {
+        Pictured(picture: name, worst: "#808080", scene: Array(repeating: 0, count: 80))
+    }
+
+    /// Metal ends the app over a texture longer than the GPU takes.
+    @Test func aStripOfAPictureIsDrawnFromLessOfIt() async throws {
+        let (strip, shader) = try (keep(picture(17000, 100)), keep(shader))
+        defer { forget(strip, shader) }
+        let painting = try #require(await Gallery().painting(pictured(strip), shader: shader))
+        #expect(painting.scene.picture.width == 8192 && painting.scene.picture.height == 48)
+    }
+
+    @Test func aPaintingThatIsNotMadeLeavesTheLast() async throws {
+        let (here, shader) = try (keep(picture(40, 80)), keep(shader))
+        defer { forget(here, shader) }
+        let gallery = Gallery()
+        let made = try #require(await gallery.painting(pictured(here), shader: shader))
+        #expect(await gallery.painting(pictured("abcd"), shader: shader) == nil)
+        #expect(await gallery.painting(pictured(here), shader: shader) === made)
+    }
+
+    #if os(macOS)
+        /// Says whether the skin around it has its painting.
+        private struct Probe: View {
+            let phone: Phone
+            var phase: ScenePhase
+            let told: (Bool) -> Void
+
+            private struct Told: View {
+                let told: (Bool) -> Void
+                @Environment(\.skin) private var skin
+                var body: some View {
+                    Color.clear.onChange(of: skin.painting != nil, initial: true) { told($1) }
+                }
+            }
+
+            var body: some View {
+                Told(told: told).modifier(Skinned(phone: phone)).environment(\.scenePhase, phase)
+            }
+        }
+
+        /// The GPU takes nothing from an app behind others. Here the picture is what lacks.
+        @Test func aPaintingNotMadeBehindOthersIsMadeInFront() async throws {
+            let (bytes, shader) = try (picture(41, 80), keep(shader))
+            let name = Gallery.name(of: bytes)
+            defer { forget(name, shader) }
+            let look = Look(
+                accent: "#000000", needsYou: "#000000", finished: "#000000", working: "#000000",
+                idle: "#000000", dress: Dress(colors: [:], picture: pictured(name)))
+            let phone = Phone()
+            phone.looks = Looks(light: look, dark: look, shader: shader)
+            var painted = false
+            _ = NSApplication.shared
+            let view = NSHostingView(rootView: Probe(phone: phone, phase: .background) { painted = $0 })
+            let window = NSWindow(
+                contentRect: CGRect(x: 0, y: 0, width: 100, height: 100), styleMask: .borderless,
+                backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = view
+            window.orderFrontRegardless()
+            defer { window.close() }
+            try await Task.sleep(for: .milliseconds(500))
+            _ = try keep(bytes)
+            #expect(!painted)
+            view.rootView.phase = .active
+            for _ in 0..<100 where !painted { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(painted)
+        }
+    #endif
 
     private func skin(pictured: Bool) -> Skin {
         let picture = Pictured(picture: "a", worst: "#808080", scene: [])

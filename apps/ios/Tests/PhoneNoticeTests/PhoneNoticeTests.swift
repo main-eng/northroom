@@ -98,6 +98,27 @@ final class PhoneNoticeTests: XCTestCase {
         XCTAssertNotEqual(try alarm("1"), try alarm("2"))
     }
 
+    /// The first copy of an alarm may have come unopened, less loud or before alarms were allowed.
+    func testAnAlarmIsSilentOnlyOnceItRang() throws {
+        let json = #"{"id":"1","level":"alarm","title":"t","body":""}"#
+        let sealed = try program(json, key: ProgramNotice.key(from: key))
+        let content = UNMutableNotificationContent()
+        content.userInfo = ["sealed": sealed]
+        func hasRung(_ name: String = "a") -> Bool {
+            let shown = UNNotificationRequest(identifier: "a", content: content, trigger: nil)
+            return ProgramNotice.hasRung(name, among: [shown])
+        }
+        XCTAssertFalse(ProgramNotice.hasRung("a", among: []))
+        XCTAssertFalse(hasRung(), "it is shown as Apple was given it")
+        try XCTUnwrap(ProgramNotice(sealed: sealed, key: key)).write(to: content)
+        XCTAssertFalse(hasRung(), "it made its own sound alone")
+        XCTAssertNotNil(content.sound)
+        ProgramNotice.markRung(content)
+        XCTAssertTrue(hasRung())
+        XCTAssertFalse(hasRung("b"))
+        XCTAssertNil(content.sound)
+    }
+
     /// What a running Northroom sealed for a phone opens with that phone's key: pass what it
     /// posted to the relay as `NR_SEALED_NOTICE` and the key it keeps for the phone, as hex, as
     /// `NR_NOTICE_KEY`.

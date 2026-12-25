@@ -111,7 +111,10 @@ extension EnvironmentValues {
 struct Skinned: ViewModifier {
     let phone: Phone
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var phase
     @State private var worn: Skin?
+    /// How many times a painting that was not made was to be made again.
+    @State private var tries = 0
 
     /// What the theme is made ready from.
     private struct Wanted: Equatable {
@@ -120,6 +123,7 @@ struct Skinned: ViewModifier {
         var moves: Bool
         /// Its files came.
         var here: Bool
+        var tries: Int
     }
 
     func body(content: Content) -> some View {
@@ -136,13 +140,18 @@ struct Skinned: ViewModifier {
                 let next = Skin(look, painting: painting, moves: wanted.moves)
                 if worn == nil { worn = next } else { withAnimation(.easeInOut(duration: 0.4)) { worn = next } }
             }
+            // The system draws the app in both modes as it leaves the front, where no painting is
+            // made.
+            .onChange(of: phase == .active && lacksPainting) { _, again in if again { tries += 1 } }
     }
+
+    private var lacksPainting: Bool { worn.map { $0.painting == nil && $0.dress?.picture != nil } ?? false }
 
     private var wanted: Wanted {
         let look = phone.looks.map { scheme == .dark ? $0.dark : $0.light }
         return Wanted(
             look: look, shader: phone.looks?.shader, moves: phone.looks?.moves ?? false,
-            here: phone.gallery.isWhole)
+            here: phone.gallery.isWhole, tries: tries)
     }
 }
 

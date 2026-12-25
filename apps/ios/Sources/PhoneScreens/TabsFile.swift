@@ -111,14 +111,14 @@ struct TabsFile: Codable {
 struct TabsFollowed {
     /// The path of the drive's top on the computer, once it has listed it.
     var top: String?
-    /// The parts so far of a list on its way.
-    var parts = ""
     /// The file as the computer listed it last; `nil` when it is not there.
     var listed: Stamp?
     /// The file as the bar is.
     var taken: Stamp?
     /// It is there and can't be read.
     var broken = false
+    /// What the person changed while it was read, to be made again on what it says.
+    var held: [(inout Bar) -> Void] = []
 
     var file: String? { top.map { "\($0)/\(TabsFile.name)" } }
 }
@@ -130,27 +130,32 @@ extension Phone {
         state == .connected && canWrite && tabsFollowed.top != nil && !tabsFollowed.broken
     }
 
-    /// The person changes the bar: it shows at once, and is written into the file.
-    func changeTabs(_ change: (inout Bar) -> Void) {
-        guard changesTabs, let top = tabsFollowed.top, let file = tabsFollowed.file else { return }
+    /// The person changes the bar: it shows at once, and is written into the file as it was last
+    /// read. While that is still on its way, the change waits for it (`takeTabs`).
+    func changeTabs(_ change: @escaping (inout Bar) -> Void) {
+        guard changesTabs, let file = tabsFollowed.file else { return }
         var now = bar
         change(&now)
         guard now != bar else { return }
         bar = now
+        if saves[file] != .saving, tabsFollowed.taken != tabsFollowed.listed {
+            tabsFollowed.held.append(change)
+        } else {
+            writeTabs()
+        }
+    }
+
+    private func writeTabs() {
+        guard let top = tabsFollowed.top, let file = tabsFollowed.file else { return }
         // What a lost link has it say again (`resumeChanges`).
         if saves[file] != .saving { stamps[file] = tabsFollowed.taken }
         save(
-            TabsFile.data(of: now.entries, top: top), as: file, was: tabsFollowed.taken,
+            TabsFile.data(of: bar.entries, top: top), as: file, was: tabsFollowed.taken,
             isNew: tabsFollowed.listed == nil)
     }
 
-    /// A part of what the top of the drive holds came.
-    func tookListing(at top: String, _ part: String, more: Bool) {
-        tabsFollowed.parts += part
-        if more { return }
-        let all = Listed.all(in: tabsFollowed.parts)
-        tabsFollowed.parts = ""
-        guard let all else { return }
+    /// The computer listed the top of the drive.
+    func tookTop(at top: String, holding all: [Listed]) {
         // The computer shows another drive, which has a file of its own.
         if tabsFollowed.top != top { tabsFollowed = TabsFollowed(top: top) }
         tabsFollowed.listed = all.first { $0.name == TabsFile.name }?.stamp
@@ -181,7 +186,11 @@ extension Phone {
     private func takeTabs(_ tabs: [BarTab]?) {
         var now = bar
         now.take(file: tabs)
+        let said = now
+        for change in tabsFollowed.held { change(&now) }
+        tabsFollowed.held = []
         if now != bar { bar = now }
+        if now != said { writeTabs() }
     }
 
     /// The computer answered a write of the file: it is as the bar is, or someone else had

@@ -30,12 +30,11 @@ final class NotificationService: UNNotificationServiceExtension {
         // The system may be asking the person whether alarms may ring: the words don't wait.
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.show() }
         Task { @MainActor in
-            // One sent twice is shown under one name, and has rung.
+            // One sent twice is shown under one name, and rings once.
             let shown = await UNUserNotificationCenter.current().deliveredNotifications()
-            let rung = shown.contains { $0.request.identifier == request.identifier }
-            var rings = false
-            if !rung { rings = await notice.ring() }
-            if rung || rings { content.sound = nil }
+            var rang = ProgramNotice.hasRung(request.identifier, among: shown.map(\.request))
+            if !rang { rang = await notice.ring() }
+            if rang { ProgramNotice.markRung(content) }
             self.show()
         }
     }

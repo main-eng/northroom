@@ -304,6 +304,13 @@ struct PhoneLinkTests {
         let home = #"{"type":"drive-look","widgets":{"hidden":true,"space":8,"pages":[{"path":"/d/To do.html","cells":{"x":32,"y":0,"width":16,"height":32,"page":1},"background":"glass"}]},"icons":{"items":{}}}"#
         let pinned = PinnedPage(path: "/d/To do.html", cells: .init(page: 1, x: 32, y: 0, width: 16, height: 32), background: "glass")
         #expect(Tell(Data(home.utf8)) == .home([pinned]))
+        // Northroom 1.16.0 on Windows, and a name on a Mac that has a `\\` of its own.
+        for (said, path) in [(#"C:\\d\\To do.html"#, "C:/d/To do.html"), (#"/d/To \\ do.html"#, #"/d/To \ do.html"#)] {
+            let told = home.replacingOccurrences(of: "/d/To do.html", with: said)
+            var there = pinned
+            there.path = path
+            #expect(Tell(Data(told.utf8)) == .home([there]))
+        }
         #expect(
             Tell(
                 Data(

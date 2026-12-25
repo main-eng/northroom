@@ -120,9 +120,18 @@ public final class Phone {
     }
     /// The file that says what the bar holds.
     var tabsFollowed = TabsFollowed()
+    /// The folders the computer watches for this phone beside the top of the drive, by their paths:
+    /// those of files that were not there when they were looked for.
+    @ObservationIgnored var foldersWatched: Set<String> = []
+    /// The parts so far of what one of them holds, or the top.
+    @ObservationIgnored var listing = ""
+    /// How many times the computer said what one of them holds.
+    var timesListed = 0
     /// How tall what each of them holds is, by its path, once it was drawn here.
     var holds: [String: CGFloat] = [:]
-    /// Those of them that run here, the one that came into sight longest ago first.
+    /// How near each of them is to sight.
+    @ObservationIgnored var widgetsNear: [String: Nearness] = [:]
+    /// Those of them that run here, the one that came near longest ago first.
     @ObservationIgnored var widgetsRun: [String] = []
     /// The web view of each live page, by the page's name on the computer: it takes the page's
     /// answers and changes.
@@ -275,6 +284,8 @@ public final class Phone {
         home = nil
         bar = Bar()
         tabsFollowed = TabsFollowed()
+        foldersWatched = []
+        widgetsNear = [:]
         widgetsRun = []
         holds = [:]
         lived = [:]
@@ -344,10 +355,8 @@ public final class Phone {
             resumeLive()
             resumeChanges()
             resumeTypedPages()
-            // The top of the drive, where the file of the tabs is (`TabsFile`). This also has the
-            // computer say how Home is.
-            tabsFollowed.parts = ""
-            if showsHome { send(.folders([""])) }
+            listing = ""
+            watchFolders()
             Notices.shared.phone = self
             await tellNotices()
             Task { await Notices.shared.ask() }
@@ -469,9 +478,12 @@ public final class Phone {
             conversations[session] = nil
             unread.insert(session)
         case .home(let widgets): tookHome(widgets)
-        case .listing("", let top, let part, let more): tookListing(at: top, part, more: more)
+        case .listing(let folder, let at, let part, let more):
+            tookListing(of: folder, at: at, part, more: more)
         case .live(let file, let page): tookLive(page, of: file)
-        case .noLive(let file) where lived[file] == .opening: lived[file] = .refused
+        case .noLive(let file) where lived[file] == .opening:
+            lived[file] = .refused
+            if widgetsNear[file] != nil { watchFolder(of: file) }
         case .fetched(let live, let piece): liveViews[live]?.view?.take(piece)
         case .liveChanged(let live, let reload): liveViews[live]?.view?.changed(reload: reload)
         case .blocks(let file, let page): tookBlocks(page, of: file)
@@ -1003,9 +1015,16 @@ public final class Phone {
         send(.live(file: file))
     }
 
-    /// Closes the live page of `file`, which left the screen. One still on its way is closed
-    /// when it comes (`tookLive`).
+    /// Closes the live page of `file`, which left the screen. A widget that found no room may run
+    /// in its place.
     public func closeLive(_ file: String) {
+        endLive(file)
+        runWidgets()
+    }
+
+    /// Ends the live page of `file`. One still on its way is closed when it comes (`tookLive`).
+    func endLive(_ file: String) {
+        widgetsRun.removeAll { $0 == file }
         guard case .running(let page)? = lived.removeValue(forKey: file) else { return }
         close(page)
     }

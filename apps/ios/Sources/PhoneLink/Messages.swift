@@ -661,6 +661,18 @@ public struct PinnedPage: Decodable, Equatable, Identifiable, Sendable {
         self.background = background
     }
 
+    private enum Key: CodingKey { case path, cells, background }
+
+    public init(from decoder: Decoder) throws {
+        let page = try decoder.container(keyedBy: Key.self)
+        let path = try page.decode(String.self, forKey: .path)
+        // Northroom 1.16.0 on Windows writes `\` between names here, and `/` in all else it says.
+        let isWindows = path.prefixMatch(of: #/[A-Za-z]:\\/#) != nil
+        self.path = isWindows ? path.replacingOccurrences(of: "\\", with: "/") : path
+        cells = try page.decode(Cells.self, forKey: .cells)
+        background = try page.decodeIfPresent(String.self, forKey: .background)
+    }
+
     /// A file is pinned once.
     public var id: String { path }
 }

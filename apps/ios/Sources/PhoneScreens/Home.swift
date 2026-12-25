@@ -12,8 +12,6 @@ struct HomeScreen: View {
     @Environment(\.openURL) private var openURL
     /// The file a widget opened.
     @State private var linked: LinkedFile?
-    /// The widgets in sight, or near enough to be drawn.
-    @State private var drawn: Set<String> = []
     @State private var settings = false
     /// Whether the cards were scrolled up over the painting, as far as the clock.
     @State private var covered = false
@@ -39,14 +37,6 @@ struct HomeScreen: View {
                             WidgetCard(widget: widget, least: least(in: room.size.height)) {
                                 open($0, from: widget)
                             }
-                            .onGeometryChange(for: Bool.self, of: HomeScreen.isNear) { near in
-                                if near {
-                                    drawn.insert(widget.id)
-                                    phone.showWidget(widget.path)
-                                } else {
-                                    drawn.remove(widget.id)
-                                }
-                            }
                         }
                         // What was last shown must not pass for what is there now.
                         .opacity(phone.state == .connected ? 1 : 0.35)
@@ -55,11 +45,6 @@ struct HomeScreen: View {
                     }
                     .padding(HomeScreen.space)
                 }
-            }
-            // A page opened over Home, or another tab's, may have taken a widget's place
-            // (`Phone.makeRoom`).
-            .onAppear {
-                for widget in widgets where drawn.contains(widget.id) { phone.showWidget(widget.path) }
             }
             .background { HomeGround().ignoresSafeArea() }
             .overlay { note }
@@ -77,12 +62,6 @@ struct HomeScreen: View {
     /// are as wide as the phone, so it would show nowhere else. A widget that has a tab to itself
     /// has all of it.
     private var opening: CGFloat { skin.painting == nil || (!isHome && widgets.count == 1) ? 0 : 0.2 }
-
-    /// Whether `card` is in sight or half a screen from it, and so runs.
-    nonisolated private static func isNear(_ card: GeometryProxy) -> Bool {
-        guard let sight = card.bounds(of: .scrollView(axis: .vertical)) else { return false }
-        return sight.insetBy(dx: 0, dy: -sight.height / 2).intersects(CGRect(origin: .zero, size: card.size))
-    }
 
     private var widgets: [PinnedPage] {
         HomeScreen.inOrder(phone.bar.widgets(of: tab, among: phone.home ?? []))
@@ -189,6 +168,21 @@ private struct FootButton: ButtonStyle {
     }
 }
 
+/// How near a widget's card is to sight. From `near`, half a screen, its page runs.
+enum Nearness: Int, Comparable {
+    case away, near, inSight
+
+    init(of card: GeometryProxy) {
+        let own = CGRect(origin: .zero, size: card.size)
+        guard let sight = card.bounds(of: .scrollView(axis: .vertical)) else { self = .away; return }
+        self =
+            sight.intersects(own)
+            ? .inSight : sight.insetBy(dx: 0, dy: -sight.height / 2).intersects(own) ? .near : .away
+    }
+
+    static func < (one: Nearness, other: Nearness) -> Bool { one.rawValue < other.rawValue }
+}
+
 /// One pinned page, as wide as the phone and about as tall as it is on the computer, or as tall as
 /// what it holds.
 private struct WidgetCard: View {
@@ -198,6 +192,9 @@ private struct WidgetCard: View {
     let open: (String) -> Void
     @Environment(Phone.self) private var phone
     @Environment(\.skin) private var skin
+    /// How near it is on its screen, which another may be over.
+    @State private var near = Nearness.away
+    @State private var shown = false
 
     var body: some View {
         ZStack {
@@ -218,6 +215,18 @@ private struct WidgetCard: View {
         .frame(height: max(least, widget.height(holding: phone.holds[widget.path])))
         .clipShape(shape)
         .modifier(Rim(shape: shape, on: widget.background != "none"))
+        .onGeometryChange(for: Nearness.self, of: Nearness.init) {
+            near = $0
+            if shown { phone.widget(widget.path, is: near) }
+        }
+        .onAppear {
+            shown = true
+            phone.widget(widget.path, is: near)
+        }
+        .onDisappear {
+            shown = false
+            phone.widget(widget.path, is: .away)
+        }
     }
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 22, style: .continuous) }
@@ -286,14 +295,18 @@ struct LinkedScreen: View {
                 #endif
             }
         }
-        .task(id: phone.state) {
-            // The computer's ids last only while its Northroom runs, and a tab stays longer.
-            guard phone.state == .connected, inTab || item == nil else { return }
-            let found = await phone.file(at: file.path)
-            guard phone.state == .connected, !Task.isCancelled else { return }
-            item = found
-            gone = found == nil
-        }
+        .task(id: phone.state) { await look() }
+        .onChange(of: phone.timesListed) { if gone { Task { await look() } } }
+    }
+
+    private func look() async {
+        // The computer's ids last only while its Northroom runs, and a tab stays longer.
+        guard phone.state == .connected, inTab || item == nil else { return }
+        let found = await phone.file(at: file.path)
+        guard phone.state == .connected, !Task.isCancelled else { return }
+        item = found
+        gone = found == nil
+        if gone { phone.watchFolder(of: file.path) }
     }
 }
 
@@ -320,41 +333,93 @@ extension Phone {
     /// The computer said what is pinned. One taken off there stops running here.
     func tookHome(_ widgets: [PinnedPage]) {
         let pinned = Set(widgets.map(\.path))
-        for path in widgetsRun where !pinned.contains(path) { closeLive(path) }
+        widgetsNear = widgetsNear.filter { pinned.contains($0.key) }
         holds = holds.filter { pinned.contains($0.key) }
-        widgetsRun.removeAll { !pinned.contains($0) }
+        for path in widgetsRun where !pinned.contains(path) { closeLive(path) }
         home = widgets
         var now = bar
         now.take(widgets)
         if now != bar { bar = now }
     }
 
-    /// The widget `path` came into sight: it runs, if it does not yet.
-    func showWidget(_ path: String) {
-        widgetsRun.removeAll { $0 == path }
-        if lived[path] == nil { openLive(path) }
-        widgetsRun.append(path)
+    /// The card of the widget `path` is now so `near` to sight.
+    func widget(_ path: String, is near: Nearness) {
+        let before = widgetsNear.updateValue(near, forKey: path) ?? .away
+        if near > before, let at = widgetsRun.firstIndex(of: path) { widgetsRun.append(widgetsRun.remove(at: at)) }
+        // One that was not there may be there by now.
+        if before == .away, lived[path] == .refused { endLive(path) }
+        runWidgets()
     }
 
-    /// Ends the widget that came into sight longest ago when `file` would be one live page more
-    /// than the computer runs.
-    func makeRoom(for file: String) {
-        let running = lived.filter { $0.value != .refused && $0.key != file }.count
-        guard running >= Phone.livesMost, let oldest = widgetsRun.first(where: { $0 != file }) else { return }
-        widgetsRun.removeAll { $0 == oldest }
-        closeLive(oldest)
+    /// Runs the widgets near sight that do not run yet, those in sight first, as far as there is
+    /// room for them.
+    func runWidgets() {
+        let waiting = widgetsNear.filter { $0.value > .away && lived[$0.key] == nil }
+        for (path, _) in waiting.sorted(by: { ($1.value, $0.key) < ($0.value, $1.key) }) {
+            guard makeRoom(for: path) else { return }
+            openLive(path)
+            widgetsRun.append(path)
+        }
     }
+
+    /// Ends the widget furthest from sight when `file` would be one live page more than the computer
+    /// runs, and of those as far the one that came near longest ago. None is ended for a widget no
+    /// nearer than itself, whereas a file that was opened is over them all. Whether there is room.
+    @discardableResult
+    func makeRoom(for file: String) -> Bool {
+        let running = lived.filter { $0.value != .refused && $0.key != file }.count
+        guard running >= Phone.livesMost else { return true }
+        let near = { (path: String) in self.widgetsNear[path] ?? .away }
+        guard let furthest = widgetsRun.filter({ $0 != file }).min(by: { near($0) < near($1) }),
+            widgetsNear[file].map({ near(furthest) < $0 }) ?? true
+        else { return false }
+        endLive(furthest)
+        return true
+    }
+
+    /// There is no file at `path`: from now on the computer says when what its folder holds changes.
+    func watchFolder(of path: String) {
+        guard let top = tabsFollowed.top else { return }
+        let isWhole = path.hasPrefix("/") || path.hasPrefix(top + "/")
+        let folder = Phone.folder(of: isWhole ? path : "\(top)/\(path)")
+        if folder != top, foldersWatched.insert(folder).inserted { watchFolders() }
+    }
+
+    /// Has the computer say what those folders hold, and the top of the drive, where the file of the
+    /// tabs is (`TabsFile`): now, and each time that changes. It then says how Home is, too.
+    func watchFolders() {
+        if showsHome { send(.folders([""] + foldersWatched.sorted())) }
+    }
+
+    /// A part of what the watched `folder`, which is at `path`, holds came.
+    func tookListing(of folder: String, at path: String, _ part: String, more: Bool) {
+        listing += part
+        if more { return }
+        let all = Listed.all(in: listing)
+        listing = ""
+        guard let all else { return }
+        if folder.isEmpty { tookTop(at: path, holding: all) }
+        timesListed += 1
+        // A widget that was not there runs once it is.
+        let names = Set(all.map(\.name))
+        for widget in widgetsNear.keys where lived[widget] == .refused && Phone.folder(of: widget) == path {
+            if names.contains((widget as NSString).lastPathComponent) { endLive(widget) }
+        }
+        runWidgets()
+    }
+
+    private static func folder(of path: String) -> String { (path as NSString).deletingLastPathComponent }
 
     /// The path of the file `asked` names in a page of Home: from the page's folder, or from the
     /// top of the drive when it starts with a slash. `nil` when it leads out of the drive's top.
     static func path(of asked: String, from widget: PinnedPage) -> String? {
-        joined(asked, to: (widget.path as NSString).deletingLastPathComponent)
+        joined(asked, to: folder(of: widget.path))
     }
 
     /// The path of the file `asked` names in the page `item`.
     func path(of asked: String, from item: Item) -> String? {
         guard let page = drivePath(of: item.id) else { return nil }
-        return Phone.joined(asked, to: (page as NSString).deletingLastPathComponent)
+        return Phone.joined(asked, to: Phone.folder(of: page))
     }
 
     private static func joined(_ asked: String, to folder: String) -> String? {

@@ -97,6 +97,16 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
     static let bridgeScript =
         "window.__nrPost = function (message) { window.webkit.messageHandlers.nr.postMessage(JSON.stringify(message)); };"
 
+    /// The name `pressScript` posts to. Both are in a world of the app's own, where the page's
+    /// scripts reach neither.
+    static let presses = "pressed"
+    /// Says that the person clicked: a click that a script made is not trusted.
+    static let pressScript = """
+        addEventListener("click", (event) => {
+          if (event.isTrusted) webkit.messageHandlers.pressed.postMessage(null);
+        }, true);
+        """
+
     /// Marks the page's root as the computer marks one that is pinned (docs/widgets.md), and says
     /// how tall all the page holds is, whenever that changes. The page's own height would not do:
     /// one at least as tall as its view would never say that it holds less.
@@ -124,6 +134,8 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
     nonisolated static let widgetMost: CGFloat = 900
     /// How long after a press a page may open a file for it, as on the computer.
     static let actsWithin: Duration = .seconds(5)
+    /// How long after a finger's press its click may come.
+    static let clicksWithin: Duration = .seconds(1)
 
     let page: LivePage
     let webView: WKWebView
@@ -135,9 +147,9 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
     var skin: WidgetSkin? {
         didSet { if skin != oldValue { dress() } }
     }
-    /// When the person last pressed in the page, until it opens a file for that. The page can't
-    /// say so itself: its scripts can post what they like.
-    private var pressed: ContinuousClock.Instant?
+    /// When the person last pressed in the page, and whether it opened something for that. The
+    /// page can't say so itself: its scripts can post what they like.
+    private var pressed: (at: ContinuousClock.Instant, opened: Bool)?
     private weak var phone: Phone?
     /// Takes WebKit's calls for this, which WebKit holds on to, without keeping this alive.
     private let forwarder: Forwarder
@@ -179,7 +191,8 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = page.web.windows
         configuration.preferences.isElementFullscreenEnabled = page.web.fullscreen
         let controller = configuration.userContentController
-        for script in page.scripts + [LiveWeb.bridgeScript] {
+        // The page's scripts may post as they begin.
+        for script in [LiveWeb.bridgeScript] + page.scripts {
             controller.addUserScript(
                 WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         }
@@ -192,7 +205,12 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
             controller.addUserScript(
                 WKUserScript(source: skin.script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
+        controller.addUserScript(
+            WKUserScript(
+                source: LiveWeb.pressScript, injectionTime: .atDocumentStart, forMainFrameOnly: false,
+                in: .defaultClient))
         controller.add(forwarder, name: LiveWeb.bridge)
+        controller.add(forwarder, contentWorld: .defaultClient, name: LiveWeb.presses)
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
         forwarder.web = self
@@ -252,7 +270,7 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
         forwarder.web = nil
         requests.forgetAll()
         webView.stopLoading()
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: LiveWeb.bridge)
+        webView.configuration.userContentController.removeAllScriptMessageHandlers()
     }
 
     // MARK: Requests
@@ -338,18 +356,22 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
 
     /// The person pressed in the page.
     @objc func press() {
-        pressed = .now
+        pressed = (at: .now, opened: false)
+    }
+
+    /// The person clicked in the page (`pressScript`), as VoiceOver, Switch Control and a keyboard
+    /// do with no finger on it. A finger's click is of the press noted already.
+    fileprivate func clicked() {
+        if let pressed, pressed.at.duration(to: .now) < LiveWeb.clicksWithin { return }
+        press()
     }
 
     /// Whether the person pressed in the page just now, for which it may open one thing.
     private func acted() -> Bool {
-        #if os(iOS)
-            // These press a page's buttons with no finger on them, and the page's own script
-            // (`page-open.js`) asks for a press too.
-            if UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning { return true }
-        #endif
-        guard let at = pressed.take() else { return false }
-        return at.duration(to: .now) < LiveWeb.actsWithin
+        guard let press = pressed, !press.opened, press.at.duration(to: .now) < LiveWeb.actsWithin
+        else { return false }
+        pressed?.opened = true
+        return true
     }
 
     /// What a page posts that this does something with.
@@ -565,7 +587,9 @@ private final class Forwarder: NSObject, WKURLSchemeHandler, WKScriptMessageHand
     func userContentController(
         _ controller: WKUserContentController, didReceive message: WKScriptMessage
     ) {
-        MainActor.assumeIsolated { web?.said(message.body) }
+        MainActor.assumeIsolated {
+            if message.name == LiveWeb.presses { web?.clicked() } else { web?.said(message.body) }
+        }
     }
 }
 

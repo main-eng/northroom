@@ -105,7 +105,8 @@ public final class Gallery {
 
     // MARK: What is made of them
 
-    /// `pictured` ready to draw, once its files are here; `nil` when it cannot be drawn.
+    /// `pictured` ready to draw, once its files are here; `nil` when it cannot be drawn, as nothing
+    /// can while the app is behind others.
     func painting(_ pictured: Pictured?, shader: String?) async -> Painting? {
         guard let pictured, let shader else {
             made = nil
@@ -117,13 +118,13 @@ public final class Gallery {
             // The app takes the whole screen, held upright.
             let window = UIScreen.main.bounds.size
         #else
-            let window = CGSize.zero
+            // A Mac runs the tests alone.
+            let window = CGSize(width: 390, height: 844)
         #endif
         let painting = await Task.detached(priority: .userInitiated) {
             Painting(pictured, shader: shader, window: window, after: before)
         }.value
-        guard !Task.isCancelled else { return painting }
-        made = painting
+        if let painting, !Task.isCancelled { made = painting }
         return painting
     }
 

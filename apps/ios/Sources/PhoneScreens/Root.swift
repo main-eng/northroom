@@ -44,7 +44,8 @@ public struct Root: View {
         .preferredColorScheme(phone.looks?.mode.flatMap { ["light": .light, "dark": .dark][$0] })
         .onChange(of: Notices.shared.tapped, initial: true) { _, session in
             guard session != nil else { return }
-            if inbox == BarTab.inbox.id { tab = inbox } else { over = .inbox }
+            // Files may be open over the tabs.
+            if inbox == BarTab.inbox.id { (tab, over) = (inbox, nil) } else { over = .inbox }
         }
         // The system camera opens a scanned pairing link here too.
         .onOpenURL { url in Task { await phone.pair(link: url.absoluteString) } }

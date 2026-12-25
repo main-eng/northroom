@@ -32,8 +32,11 @@ struct DraftFile: Identifiable {
     var files: [DraftFile] = []
     var error: String?
     var busy = false
+    /// It was sent a moment ago. A second press meant for Send would meet what stands there now.
+    private(set) var justSent = false
     var ready: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty }
     static let most = 20 * 1024 * 1024
+    static let settlesIn: Duration = .milliseconds(600)
 
     func add(_ item: Item) {
         guard !files.contains(where: { $0.file == item.id }) else { return }
@@ -63,7 +66,16 @@ struct DraftFile: Identifiable {
             try await send(text.trimmingCharacters(in: .whitespacesAndNewlines), files.compactMap(\.file))
             text = ""
             files = []
+            settle()
         } catch { self.error = error.localizedDescription }
+    }
+
+    private func settle() {
+        justSent = true
+        Task {
+            try? await Task.sleep(for: Self.settlesIn)
+            justSent = false
+        }
     }
 }
 
@@ -131,7 +143,7 @@ struct MessageComposer: View {
                             .frame(width: 44, height: 48)
                     }
                     .accessibilityLabel("Stop")
-                    .disabled(phone.state != .connected)
+                    .disabled(phone.state != .connected || draft.justSent)
                 }
             }
             .padding(.leading, attach ? 4 : 20).padding(.trailing, 5)

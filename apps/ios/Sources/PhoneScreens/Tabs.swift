@@ -237,11 +237,10 @@ public struct Bar: Codable, Equatable, Sendable {
 
     // Each is said in the file next (`Phone.changeTabs`), which is where it is kept.
 
-    mutating func move(from: IndexSet, to: Int) {
-        let moved = from.map { tabs[$0] }
-        let before = from.count { $0 < to }
-        for index in from.sorted(by: >) { tabs.remove(at: index) }
-        tabs.insert(contentsOf: moved, at: to - before)
+    /// Puts the tabs in the order of `ids`. One that is not among them stands after those.
+    mutating func order(_ ids: [String]) {
+        let place = { (tab: BarTab) in ids.firstIndex(of: tab.id) ?? ids.count }
+        tabs.sort { place($0) < place($1) }
         said = entries
     }
 

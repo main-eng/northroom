@@ -34,7 +34,11 @@ struct SettingsScreen: View {
                                 }
                             }
                         }
-                        .onMove { from, to in phone.changeTabs { $0.move(from: from, to: to) } }
+                        .onMove { from, to in
+                            var ids = phone.bar.tabs.map(\.id)
+                            ids.move(fromOffsets: from, toOffset: to)
+                            phone.changeTabs { [ids] in $0.order(ids) }
+                        }
                     } header: {
                         Heading("Tabs")
                     }
@@ -136,6 +140,10 @@ private struct TabLook: View {
                 .skinnedRows(raised: true)
                 .accessibilityIdentifier("Name")
                 .onChange(of: name) { _, name in phone.changeTabs { $0.name(tab.id, name) } }
+                // An agent named it meanwhile, and that stays.
+                .onChange(of: now.name ?? "") { _, given in
+                    if given != name.trimmingCharacters(in: .whitespacesAndNewlines) { name = given }
+                }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 52), spacing: 8)], spacing: 8) {
                 ForEach(BarTab.symbols, id: \.self) { symbol in
                     let chosen = symbol == now.icon
