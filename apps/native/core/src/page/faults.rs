@@ -8,8 +8,8 @@
 //!
 //! A widget is something the person chose to keep, so any error of its counts. Any other page may
 //! come from anywhere and throw errors that never mattered to anyone, so in a tab only one that
-//! follows a press or a key counts, and not one the page also throws by itself. The app counts the
-//! presses: a page could claim any, and have its own button lie where the notice's will be.
+//! follows a press or a key in that page counts, not one before it began, and not one the page also
+//! throws by itself. The app counts the presses: a page could claim any, and have its own button lie where the notice's will be.
 //!
 //! What a page says of itself is a stranger's words. They are cut to a length, held to lines of
 //! their own and named as the page's, so an agent does not take them for the person's.
@@ -20,7 +20,7 @@ use crate::sessions::begin;
 use crate::strings::{self, key};
 use serde_json::Value;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long after a press or a key an error is taken to follow it: as long as a page waits for an
 /// answer before it calls none a failure. `page-errors.js` names what was pressed as long.
@@ -44,9 +44,9 @@ const HARMLESS: [&str; 2] = ["ResizeObserver loop", "unhandled rejection: AbortE
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shown {
     Widget,
-    /// In a tab, where the person pressed in it or typed within `FOLLOWS`, or not.
+    /// In a tab, and how long ago the person last pressed or typed there, if they did.
     Tab {
-        acted: bool,
+        acted: Option<Duration>,
     },
 }
 
@@ -122,14 +122,27 @@ fn quoted(text: &str) -> String {
 }
 
 /// What went wrong in one page since it loaded.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Faults {
+    /// When the page began. What was pressed before was pressed in another.
+    began: Instant,
     told: Vec<Fault>,
     /// What is not said again while the page is open here: what the person put away, and in a tab
     /// what the page throws with nobody pressing it.
     quiet: Vec<String>,
     /// An agent was asked to put it right, so nothing is said until the page loads again.
     asked: bool,
+}
+
+impl Default for Faults {
+    fn default() -> Self {
+        Self {
+            began: Instant::now(),
+            told: Vec::new(),
+            quiet: Vec::new(),
+            asked: false,
+        }
+    }
 }
 
 impl Faults {
@@ -144,6 +157,7 @@ impl Faults {
     }
 
     fn begins(&mut self) -> bool {
+        self.began = Instant::now();
         self.asked = false;
         let said = !self.told.is_empty();
         self.told.clear();
@@ -155,7 +169,7 @@ impl Faults {
         if self.asked || known || self.quiet.contains(&fault.says) {
             return false;
         }
-        if shown == (Shown::Tab { acted: false }) {
+        if !self.counts(shown) {
             self.hush(fault.says);
             return false;
         }
@@ -164,6 +178,15 @@ impl Faults {
         }
         self.told.push(fault);
         self.told.len() == 1
+    }
+
+    /// Whether an error now, `shown` there, is one to tell the person of.
+    fn counts(&self, shown: Shown) -> bool {
+        let follows = |ago| ago < FOLLOWS && ago <= self.began.elapsed();
+        match shown {
+            Shown::Widget => true,
+            Shown::Tab { acted } => acted.is_some_and(follows),
+        }
     }
 
     /// What the person is told of: the first thing that went wrong.
@@ -322,8 +345,10 @@ mod tests {
     }
 
     const BEGINS: &str = r#"{"type":"begins"}"#;
-    const PRESSED: Shown = Shown::Tab { acted: true };
-    const ALONE: Shown = Shown::Tab { acted: false };
+    const PRESSED: Shown = Shown::Tab {
+        acted: Some(Duration::ZERO),
+    };
+    const ALONE: Shown = Shown::Tab { acted: None };
 
     #[test]
     fn any_error_of_a_widget_is_said_and_in_a_tab_one_that_follows_a_press() {
@@ -337,6 +362,26 @@ mod tests {
         assert_eq!(says(&tab), None);
         assert!(tab.hear(&error("bang", Some("Save")), PRESSED));
         assert_eq!(says(&tab), Some("bang"));
+    }
+
+    /// The press that opened a page, or a link to it, and what was typed before were not meant for
+    /// it: a page that throws as it loads says nothing.
+    #[test]
+    fn a_press_from_before_the_page_began_counts_for_nothing() {
+        let before = Shown::Tab {
+            acted: Some(Duration::from_secs(2)),
+        };
+        let mut tab = Faults::default();
+        assert!(!tab.hear(&error("boom", None), before));
+        tab.began -= Duration::from_secs(60);
+        assert!(tab.hear(&error("bang", None), before));
+        assert!(tab.hear(BEGINS, before));
+        assert!(!tab.hear(&error("crash", None), before));
+        tab.began -= Duration::from_secs(60);
+        let long_ago = Shown::Tab {
+            acted: Some(FOLLOWS),
+        };
+        assert!(!tab.hear(&error("late", None), long_ago));
     }
 
     #[test]

@@ -149,14 +149,14 @@ impl Pages {
     /// watched while any page is open. Whether no page had queried it before, so what is watched
     /// is to be synced.
     pub fn asked(&mut self, file: &Path) -> bool {
-        let joins = !self.2.iter().any(|known| known == file);
-        if joins {
-            if self.2.len() == MOST_ASKED {
-                self.2.remove(0);
-            }
-            self.2.push(file.to_owned());
+        let known = self.2.iter().position(|known| known == file);
+        // The one asked longest ago is first, and makes room.
+        let gone = known.or((self.2.len() == MOST_ASKED).then_some(0));
+        if let Some(gone) = gone {
+            self.2.remove(gone);
         }
-        joins
+        self.2.push(file.to_owned());
+        known.is_none()
     }
 
     /// The write-ahead log of each database the open pages queried, there or not. A program that
@@ -237,11 +237,14 @@ mod tests {
     #[test]
     fn however_many_databases_a_page_names_the_latest_few_are_watched() {
         let mut pages = Pages::default();
+        assert!(pages.asked(Path::new("/drive/mine.db")));
         for at in 0..1_000 {
             assert!(pages.asked(Path::new(&format!("/drive/{at}.db"))));
+            assert!(!pages.asked(Path::new("/drive/mine.db")), "still in use");
         }
         let logs = pages.logs();
         assert_eq!(logs.len(), MOST_ASKED);
+        assert!(logs.contains(&PathBuf::from("/drive/mine.db-wal")));
         assert!(logs.contains(&PathBuf::from("/drive/999.db-wal")));
     }
 

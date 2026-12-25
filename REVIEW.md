@@ -98,6 +98,8 @@ The Mac a review runs on never runs this code.
   the start box's menu closed as it opened).
 - Something shown that lies behind another: what a notice opens must also put away what is over it
   (1.17.0: on the phone, a tapped notice opened the inbox behind Files).
+- What the person did, counted for a page that came after it. A page's own count starts anew with
+  it; one the app keeps must too (1.17.0: a page that threw as it loaded, soon after any key).
 - An exception made for assistive technology that takes away a safeguard. Ask for what such a
   person does do: WebKit marks their press as trusted (1.17.0: with VoiceOver on, a page on the
   phone could open websites unasked).
@@ -152,7 +154,8 @@ The Mac a review runs on never runs this code.
   a document that is a folder).
 - A child's last message can come from either standard output or standard error. When their
   order matters, use one pipe. Separate readers can report an earlier progress line after the
-  error that ended sign-in.
+  error that ended sign-in, and an end before its reason (1.17.0: a link through `ssh` that closed
+  without saying why).
 - Keep pending edits through closing a view, a disconnect and a failed write. Confirm each batch
   only after saving it. Test two writers changing the same paragraph and a retry after a restart.
 

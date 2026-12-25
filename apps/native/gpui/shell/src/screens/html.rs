@@ -176,15 +176,15 @@ impl Html {
         let acted = Rc::<Acts>::default();
         let (did, holds, shown_in) = (acted.clone(), focus.clone(), window.window_handle());
         page.on_said(move |message| {
-            let typed = |within| typed_in(&holds, shown_in, &async_cx, within);
-            let acted = did.within(faults::FOLLOWS) || typed(faults::FOLLOWS);
+            let typed = typed_in(&holds, shown_in, &async_cx);
+            let acted = [did.since(), typed].into_iter().flatten().min();
             let _ = woken.update(&mut async_cx.clone(), |html, cx| {
                 html.hear(message, acted, cx);
             });
             if northroom_core::page::host::asks_to_open(message).is_none() {
                 return;
             }
-            if !did.spent() && !typed(ACTS_WITHIN) {
+            if !did.spent() && typed.is_none_or(|ago| ago >= ACTS_WITHIN) {
                 return;
             }
             let message = c(message);
@@ -267,9 +267,9 @@ impl Html {
         cx.notify();
     }
 
-    /// Takes in what the page posted of what went wrong in it, the person having `acted` in it
-    /// just before, or not.
-    fn hear(&mut self, message: &str, acted: bool, cx: &mut Context<Self>) {
+    /// Takes in what the page posted of what went wrong in it, the person having last `acted` in
+    /// it so long ago, if they did.
+    fn hear(&mut self, message: &str, acted: Option<Duration>, cx: &mut Context<Self>) {
         let shown = match self.showing {
             Showing::Tab { .. } => Shown::Tab { acted },
             Showing::Widget { .. } => Shown::Widget,
@@ -677,23 +677,23 @@ impl Acts {
         self.spent.set(false);
     }
 
-    /// Whether there was one no longer ago than `most`.
-    fn within(&self, most: Duration) -> bool {
-        self.last.get().is_some_and(|at| at.elapsed() < most)
+    /// How long ago the last one was.
+    fn since(&self) -> Option<Duration> {
+        self.last.get().map(|at| at.elapsed())
     }
 
     /// Whether there was one within `ACTS_WITHIN` that nothing was opened for. It is spent then.
     fn spent(&self) -> bool {
-        !self.spent.replace(true) && self.within(ACTS_WITHIN)
+        !self.spent.replace(true) && self.since().is_some_and(|ago| ago < ACTS_WITHIN)
     }
 }
 
-/// Whether a key went down no longer ago than `within`, for the page that has the focus.
-fn typed_in(focus: &FocusHandle, at: AnyWindowHandle, cx: &AsyncApp, within: Duration) -> bool {
-    let typed = at.update(&mut cx.clone(), |_, window, _| {
-        window.is_window_active() && focus.is_focused(window) && since_key() < within
+/// How long ago the last key went down, if the page has the keys.
+fn typed_in(focus: &FocusHandle, at: AnyWindowHandle, cx: &AsyncApp) -> Option<Duration> {
+    let has_keys = at.update(&mut cx.clone(), |_, window, _| {
+        window.is_window_active() && focus.is_focused(window)
     });
-    typed.unwrap_or_default()
+    has_keys.unwrap_or_default().then(since_key)
 }
 
 /// How long ago the last key went down. AppKit gives a page its keys itself, so on a Mac the

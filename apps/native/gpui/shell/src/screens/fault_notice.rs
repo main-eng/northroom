@@ -3,6 +3,7 @@
 //! page and takes the presses on itself alone. The pointer resting on its words is told what the
 //! page said.
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     AppContext, Bounds, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Render, Role, StatefulInteractiveElement, Styled,
@@ -43,9 +44,10 @@ pub struct FaultNotice {
     /// What the pointer rests on. A part can hear that the pointer left it after the next one
     /// hears that it came.
     over: Option<Part>,
+    /// It has been in sight long enough that a press on it is meant for it.
+    settled: bool,
     _heard: Vec<Subscription>,
-    /// Has the button take presses once the notice has been in sight a while.
-    _settles: Option<Task<()>>,
+    _settles: Task<()>,
 }
 
 impl EventEmitter<Answer> for FaultNotice {}
@@ -64,15 +66,9 @@ impl FaultNotice {
                 ..Button::new(Look::Primary, label)
             })
         });
-        let settles = fix.as_ref().map(|fix| {
-            let fix = fix.downgrade();
-            cx.spawn(async move |_, cx| {
-                cx.background_executor().timer(faults::SETTLES).await;
-                let _ = fix.update(cx, |fix, cx| {
-                    fix.enabled = true;
-                    cx.notify();
-                });
-            })
+        let settles = cx.spawn(async move |notice, cx| {
+            cx.background_executor().timer(faults::SETTLES).await;
+            let _ = notice.update(cx, Self::settle);
         });
         let mut heard = Vec::new();
         if let Some(fix) = &fix {
@@ -87,9 +83,22 @@ impl FaultNotice {
             fix,
             away: State::Resting,
             over: None,
+            settled: false,
             _heard: heard,
             _settles: settles,
         }
+    }
+
+    /// Its button and its mark take presses from now on.
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        self.settled = true;
+        if let Some(fix) = &self.fix {
+            fix.update(cx, |fix, cx| {
+                fix.enabled = true;
+                cx.notify();
+            });
+        }
+        cx.notify();
     }
 
     /// Places it at the foot of the page at `page` in the window.
@@ -195,11 +204,13 @@ impl FaultNotice {
                 notice.away_is(State::of(*over), cx);
                 notice.rests(Part::Away, *over, cx);
             }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|notice, _, _, cx| notice.away_is(State::Pressed, cx)),
-            )
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(Answer::PutAway)))
+            .when(self.settled, |away| {
+                away.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|notice, _, _, cx| notice.away_is(State::Pressed, cx)),
+                )
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(Answer::PutAway)))
+            })
     }
 }
 
@@ -313,19 +324,22 @@ mod tests {
     #[gpui::test]
     fn a_press_as_the_notice_comes_starts_nothing(cx: &mut TestAppContext) {
         let (notice, answers, cx) = shown(cx, Some("Claude"));
-        let fix = cx.update(|_, cx| notice.read(cx).laid.fix.expect("an agent"));
-        let at = fix.bounds().center();
-        let asked = || answers.borrow().iter().any(|did| did == "fix");
-        cx.simulate_click(at, Modifiers::default());
-        assert!(!asked());
+        let laid = cx.update(|_, cx| notice.read(cx).laid);
+        let fix = laid.fix.expect("an agent").bounds().center();
+        let away = laid.away.bounds().center();
+        let did = |what| answers.borrow().iter().any(|did| did == what);
+        cx.simulate_click(away, Modifiers::default());
+        cx.simulate_click(fix, Modifiers::default());
+        assert!(!did("away") && !did("fix"));
         // Held until the button takes presses, it is still a press that was made before.
-        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_down(fix, MouseButton::Left, Modifiers::default());
         cx.executor().advance_clock(SETTLES);
         cx.run_until_parked();
-        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
-        assert!(!asked());
-        cx.simulate_click(at, Modifiers::default());
-        assert!(asked());
+        cx.simulate_mouse_up(fix, MouseButton::Left, Modifiers::default());
+        assert!(!did("fix"));
+        cx.simulate_click(fix, Modifiers::default());
+        cx.simulate_click(away, Modifiers::default());
+        assert!(did("fix") && did("away"));
     }
 
     #[gpui::test]

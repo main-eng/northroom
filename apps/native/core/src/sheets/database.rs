@@ -171,7 +171,8 @@ impl Version {
         Self {
             revision: revision(path),
             database: stamp(path),
-            wal: stamp(&beside(path, "-wal")),
+            // Reading makes an empty log where the last writer took its own away.
+            wal: stamp(&beside(path, "-wal")).filter(|(length, _)| *length > 0),
         }
     }
 
@@ -878,6 +879,20 @@ mod tests {
             connection.run(statement).expect(statement);
         }
         file
+    }
+
+    /// Reading a database whose last writer took its log away makes an empty one. A page that asked
+    /// would else be told of a change that its own question made.
+    #[test]
+    fn an_empty_log_beside_a_database_is_no_change_of_it() {
+        let folder = tempfile::tempdir().expect("folder");
+        let file = made(folder.path(), "a.db", &["CREATE TABLE t (a)"]);
+        let before = Version::of(&file);
+        let log = beside(&file, "-wal");
+        std::fs::write(&log, "").expect("an empty log");
+        assert_eq!(Version::of(&file), before);
+        std::fs::write(&log, "written").expect("a log");
+        assert_ne!(Version::of(&file), before);
     }
 
     fn texts(rows: &[Vec<Option<Cell>>]) -> Vec<Vec<String>> {
