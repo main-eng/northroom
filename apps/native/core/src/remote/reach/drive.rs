@@ -491,7 +491,7 @@ mod tests {
     fn is_over(places: &Arc<Mutex<Places>>) -> bool {
         let started = Instant::now();
         while Arc::strong_count(places) > 1 {
-            if started.elapsed() > Duration::from_secs(5) {
+            if started.elapsed() > Duration::from_secs(60) {
                 return false;
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -582,9 +582,10 @@ mod tests {
         answered.recv_timeout(Duration::from_secs(5)).unwrap();
         std::fs::write(drive.folder().join("Mine.md"), "mine").unwrap();
         drive.forget();
+        // The system can be longer over a folder's watch than that waits.
+        assert!(is_over(&drive.places));
         let gone = let_go.relock().clone();
         assert_eq!(gone.len(), 1);
         assert!(gone[0].ends_with("unsent/Work") && gone[0].join("Mine.md").is_file());
-        assert!(is_over(&drive.places));
     }
 }
