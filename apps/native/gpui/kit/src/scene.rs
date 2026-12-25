@@ -22,11 +22,13 @@ use std::sync::{Arc, Mutex};
 /// pane and the window's edge.
 const GAP: f32 = SPACE as f32;
 const EDGE: f32 = 6.0;
+/// How far a pane is drawn in from a neighbour it would touch without a scene, in points.
+pub(crate) const APART: f32 = GAP / 2.0;
 /// A pane's corners, and the message box's (`controls::input`).
 pub const RADIUS: f32 = 12.0;
 /// The light on a pane's rim, over a dark ground and over a light one.
-const RIM_DARK: f32 = 0.20;
-const RIM_LIGHT: f32 = 0.70;
+pub(crate) const RIM_DARK: f32 = 0.20;
+pub(crate) const RIM_LIGHT: f32 = 0.70;
 /// The picture is read at the most detail a window shows of it.
 const DETAIL: u32 = 3840;
 /// The depth needs no more pixels than this.
@@ -49,6 +51,8 @@ struct Shown {
 thread_local! {
     static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
     static PANES: RefCell<Vec<Pane>> = const { RefCell::new(Vec::new()) };
+    /// Those of the last whole frame, glass or not (`last_panes`).
+    static LAST: RefCell<Vec<Pane>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Whether the skin in use asks for a scene and this computer draws them.
@@ -254,7 +258,7 @@ pub fn turned_pane(window: &Window, frame: Bounds<Pixels>, radius: f32, tilt: f3
 }
 
 fn push(window: &Window, frame: Bounds<Pixels>, radius: f32, (tilt, works): (f32, f32)) -> bool {
-    if !live() || crate::core::is_empty(&frame) {
+    if crate::core::is_empty(&frame) {
         return live();
     }
     let scale = window.scale_factor();
@@ -271,7 +275,13 @@ fn push(window: &Window, frame: Bounds<Pixels>, radius: f32, (tilt, works): (f32
             works,
         });
     });
-    true
+    live()
+}
+
+/// Where the window's panes were in the frame last drawn, in its pixels and back to front,
+/// whether or not they were glass: a theme without a scene has them in the same places.
+pub(crate) fn last_panes() -> Vec<Pane> {
+    LAST.with_borrow(Vec::clone)
 }
 
 /// Hands the scene this frame's panes and look. Call once a frame, after every view drew.
@@ -294,6 +304,7 @@ pub fn lay(window: &mut Window) {
     let scale = window.scale_factor();
     let pixels = |points: Pixels| (f32::from(points) * scale).round().max(0.0) as u32;
     let mut panes = PANES.with_borrow_mut(std::mem::take);
+    LAST.with_borrow_mut(|last| last.clone_from(&panes));
     if !moves {
         // Rain that hangs still in the glass says nothing.
         panes.iter_mut().for_each(|pane| pane.works = 0.0);

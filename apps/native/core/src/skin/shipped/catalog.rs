@@ -66,6 +66,19 @@ macro_rules! local {
     };
 }
 
+/// A painting made small: `cwebp -q 80 -resize 640 360 <Name>.nrskin/day.webp -o <Name>-day.webp`.
+macro_rules! small {
+    ($name:literal, $mode:literal) => {
+        include_bytes!(concat!(
+            "../../../assets/skins/shared/small/",
+            $name,
+            "-",
+            $mode,
+            ".webp"
+        ))
+    };
+}
+
 macro_rules! skin {
     ($collection:ident, $id:literal, $name:literal, $face:ident) => {
         Bundle {
@@ -83,6 +96,7 @@ macro_rules! skin {
                 $face.font,
                 $face.licence,
             ],
+            small: [small!($name, "day"), small!($name, "night")],
         }
     };
 }

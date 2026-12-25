@@ -15,6 +15,7 @@ pub mod hosted_input;
 pub mod icons;
 pub mod materials;
 pub mod microphone;
+pub mod miniature;
 pub mod nr;
 pub mod platform;
 pub mod scene;

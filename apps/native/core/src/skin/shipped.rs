@@ -19,6 +19,8 @@ struct Bundle {
     collection: Key,
     heading_source: &'static str,
     files: &'static [File],
+    /// Its paintings small, by day and by night, for its tile. A skin written out has none.
+    small: [&'static [u8]; 2],
 }
 
 impl Bundle {
@@ -97,6 +99,16 @@ pub fn scene(id: &str, mode: Mode) -> Option<File> {
         &described.drawn.picture
     } else {
         named
+    })
+}
+
+/// The painting of `mode` at 640 pixels wide, for a tile. The one the window shows is 3840 wide,
+/// and all of it has to be decoded before any of it can be made smaller.
+pub fn small(id: &str, mode: Mode) -> Option<&'static [u8]> {
+    let [day, night] = find(id)?.small;
+    Some(match mode {
+        Mode::Light => day,
+        Mode::Dark => night,
     })
 }
 

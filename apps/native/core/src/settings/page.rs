@@ -12,6 +12,8 @@
 pub mod find;
 pub mod layout;
 
+use crate::theme::{derive, hex_to_oklch, Appearance, Backdrop, Mode, Theme};
+
 /// Settings' one page: the appearance choices (`appearance::page`).
 pub const TAB_APPEARANCE: u32 = 0;
 
@@ -195,12 +197,39 @@ pub struct SkinTile {
     pub background: String,
     pub foreground: String,
     pub accent: String,
+    /// The filled buttons.
+    pub cta: String,
     pub needs_you: String,
     /// Green, yellow, blue and magenta as terminal text against the preview's background.
     pub terminal: [String; 4],
     pub picture: Option<SkinPicture>,
+    /// How much of the picture shows, 0 to 100.
+    pub strength: f64,
     /// Whether it is on its way from the library (`skin::library`).
     pub coming: bool,
+}
+
+impl SkinTile {
+    /// The whole theme the tile stands for, as the window would have it over a picture whose
+    /// worst spot for text is `worst`, through `glass` or behind the veil. `None` when a colour
+    /// is not `#RRGGBB`.
+    pub fn theme(&self, worst: Option<[u8; 3]>, glass: bool) -> Option<Theme> {
+        let light = |hex: &str| Some(hex_to_oklch(hex)?.l);
+        let dark = light(&self.foreground)? > light(&self.background)?;
+        let mode = if dark { Mode::Dark } else { Mode::Light };
+        let mut appearance = Appearance::shipped(mode);
+        appearance.background.clone_from(&self.background);
+        appearance.foreground.clone_from(&self.foreground);
+        appearance.accent_color.clone_from(&self.accent);
+        appearance.cta_color.clone_from(&self.cta);
+        appearance.status.needs_you.clone_from(&self.needs_you);
+        appearance.picture = worst.map(|worst| Backdrop {
+            worst,
+            strength: self.strength,
+            glass,
+        });
+        derive(&appearance, mode)
+    }
 }
 
 /// The gallery can read a shipped scene before its folder exists.

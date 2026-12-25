@@ -19,8 +19,9 @@ pub(super) const PAD: f32 = 10.0;
 pub(super) const HEAD: f32 = PAD + SEARCH + PAD + CHIPS + 14.0;
 /// The room for the words that say no theme was found, where the tiles would be.
 pub(super) const NOTHING: f32 = 120.0;
-/// A tile's picture is at least this wide: as many columns as fit at that.
-const LEAST: f32 = 150.0;
+/// A tile's picture is at least this wide: as many columns as fit at that. A window in it is
+/// still told from another at this size.
+const LEAST: f32 = 200.0;
 
 /// A move among the tiles with an arrow key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +43,8 @@ pub(super) struct Grid {
 }
 
 impl Grid {
-    pub fn new(room: f32, count: usize) -> Self {
+    /// `shape` is how tall a tile's picture is for its width.
+    pub fn new(room: f32, count: usize, shape: f32) -> Self {
         let width = room.max(LEAST);
         let cols = (((width + GAP) / (LEAST + GAP)).floor() as usize).max(1);
         let wide = ((width - (cols - 1) as f32 * GAP) / cols as f32).floor();
@@ -50,7 +52,7 @@ impl Grid {
             width,
             cols,
             count,
-            preview: (wide, (wide * 0.625).round()),
+            preview: (wide, (wide * shape).round()),
         }
     }
 
@@ -128,23 +130,27 @@ impl Grid {
 mod tests {
     use super::*;
 
+    fn laid(room: f32, count: usize) -> Grid {
+        Grid::new(room, count, 0.625)
+    }
+
     #[test]
     fn as_many_columns_as_fit_and_a_picture_keeps_its_shape() {
-        let wide = Grid::new(960.0, 200);
-        assert_eq!((wide.cols, wide.preview), (5, (180.0, 113.0)));
-        assert_eq!(wide.row(), 153.0);
-        assert_eq!(wide.height(), 106.0 + 40.0 * 153.0);
-        assert_eq!(Grid::new(544.0, 200).cols, 3);
-        let narrow = Grid::new(120.0, 3);
-        assert_eq!((narrow.cols, narrow.width), (1, 150.0));
+        let wide = laid(960.0, 200);
+        assert_eq!((wide.cols, wide.preview), (4, (229.0, 143.0)));
+        assert_eq!(wide.row(), 183.0);
+        assert_eq!(wide.height(), 106.0 + 50.0 * 183.0);
+        assert_eq!(laid(544.0, 200).cols, 2);
+        let narrow = laid(120.0, 3);
+        assert_eq!((narrow.cols, narrow.width), (1, 200.0));
         // Nothing found leaves room to say so.
-        assert_eq!(Grid::new(960.0, 0).height(), 106.0 + 120.0);
+        assert_eq!(laid(960.0, 0).height(), 106.0 + 120.0);
     }
 
     #[test]
     fn a_press_lands_on_the_tile_drawn_under_it_and_nowhere_between_tiles() {
         for room in [960.0, 700.0, 544.0, 300.0, 150.0] {
-            let grid = Grid::new(room, 23);
+            let grid = laid(room, 23);
             for slot in 0..23 {
                 let (left, top) = (grid.left_of(slot), grid.top_of(slot));
                 assert_eq!(grid.at(left + 1.0, top + 1.0), Some(slot), "{room}");
@@ -167,16 +173,16 @@ mod tests {
 
     #[test]
     fn only_the_rows_in_view_are_drawn_of_a_million_tiles() {
-        let grid = Grid::new(960.0, 1_000_000);
-        assert_eq!(grid.height(), 106.0 + 200_000.0 * 153.0);
-        // An 800 pt window from the top: the head, then rows 0 to 4.
-        assert_eq!(grid.between(0.0, 800.0), 0..25);
+        let grid = laid(960.0, 1_000_000);
+        assert_eq!(grid.height(), 106.0 + 250_000.0 * 183.0);
+        // An 800 pt window from the top: the head, then rows 0 to 3.
+        assert_eq!(grid.between(0.0, 800.0), 0..16);
         // The same window thirty million points down, to the point.
         let deep = grid.top_of(999_000) + 0.25;
-        assert_eq!(grid.top_of(999_000), 106.0 + 199_800.0 * 153.0);
+        assert_eq!(grid.top_of(999_000), 106.0 + 249_750.0 * 183.0);
         let shown = grid.between(deep, deep + 800.0);
-        assert_eq!(shown, 999_000..999_030);
-        assert_eq!(grid.at(200.0, deep + 10.0), Some(999_001));
+        assert_eq!(shown, 999_000..999_020);
+        assert_eq!(grid.at(250.0, deep + 10.0), Some(999_001));
         assert_eq!(grid.top_of(999_001), grid.top_of(999_000));
         // Past the end nothing is drawn.
         assert_eq!(
@@ -193,7 +199,7 @@ mod tests {
 
     #[test]
     fn the_arrows_move_a_tile_at_a_time_and_stop_at_the_edges() {
-        let grid = Grid::new(960.0, 13);
+        let grid = laid(960.0, 14);
         assert_eq!(
             grid.moved(None, Step::Down),
             Some(0),
@@ -202,23 +208,23 @@ mod tests {
         assert_eq!(grid.moved(Some(0), Step::Left), Some(0));
         assert_eq!(grid.moved(Some(0), Step::Up), Some(0));
         assert_eq!(
-            grid.moved(Some(4), Step::Right),
-            Some(5),
+            grid.moved(Some(3), Step::Right),
+            Some(4),
             "on to the next row"
         );
-        assert_eq!(grid.moved(Some(7), Step::Up), Some(2));
-        assert_eq!(grid.moved(Some(7), Step::Down), Some(12));
+        assert_eq!(grid.moved(Some(6), Step::Up), Some(2));
+        assert_eq!(grid.moved(Some(6), Step::Down), Some(10));
         assert_eq!(
-            grid.moved(Some(9), Step::Down),
-            Some(12),
+            grid.moved(Some(10), Step::Down),
+            Some(13),
             "the last, from above it"
         );
         assert_eq!(
-            grid.moved(Some(11), Step::Down),
-            Some(11),
+            grid.moved(Some(12), Step::Down),
+            Some(12),
             "the last row stays"
         );
-        assert_eq!(grid.moved(Some(12), Step::Right), Some(12));
-        assert_eq!(Grid::new(960.0, 0).moved(None, Step::Down), None);
+        assert_eq!(grid.moved(Some(13), Step::Right), Some(13));
+        assert_eq!(laid(960.0, 0).moved(None, Step::Down), None);
     }
 }

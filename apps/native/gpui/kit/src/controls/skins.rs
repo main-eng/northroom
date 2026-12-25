@@ -9,25 +9,26 @@
 
 mod chips;
 mod grid;
+mod tile;
 
 use super::input::{self, Changed, Command, Committed, Field, Ground, Keys, Placeholder};
 use super::{at_window_frames, origin_of, placed};
 use crate::core::{contains, frame};
-use crate::draw::{cover, fill, oval, rounded, stroke};
+use crate::draw::{fill, oval, rounded, stroke};
 use crate::icons::{self, Glyph};
-use crate::lists::thumbs::{picture_file, skin_scene};
+use crate::miniature;
 use crate::text::{draw_line, width};
-use crate::theme::{Face, Token, color, faded, mixed, named};
+use crate::theme::{Face, Token, color, faded, mixed};
 use chips::Chips;
 use gpui::{
-    App, AppContext, Bounds, Context, Corners, Entity, EventEmitter, FocusHandle, Focusable,
+    App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
     Pixels, Point, Render, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled,
     Subscription, Window, canvas, px,
 };
 use grid::{CHIPS, Grid, HEAD, PAD, SEARCH};
 use northroom_core::settings::page::find::Index;
-use northroom_core::settings::page::{SkinPicture, SkinTile, SkinWords};
+use northroom_core::settings::page::{SkinTile, SkinWords};
 use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
@@ -219,7 +220,7 @@ impl Skins {
             chip: 0,
             query: String::new(),
             shown: Vec::new(),
-            grid: Grid::new(0.0, 0),
+            grid: Grid::new(0.0, 0, miniature::shape()),
             field,
             hovered: None,
             trying: false,
@@ -340,7 +341,7 @@ impl Skins {
         };
         self.shown = self.index.found(among.into_iter(), &self.query);
         let before = self.grid.height();
-        self.grid = Grid::new(self.grid.width, self.shown.len());
+        self.grid = Grid::new(self.grid.width, self.shown.len(), miniature::shape());
         self.hovered = None;
         self.chips.reveal(self.chip, self.grid.width);
         self.place_field(cx);
@@ -352,7 +353,7 @@ impl Skins {
 
     /// The control's size in `room`: as wide as the room, as tall as its head and its rows.
     pub fn fit(&mut self, room: f32) -> (f64, f64) {
-        self.grid = Grid::new(room, self.shown.len());
+        self.grid = Grid::new(room, self.shown.len(), miniature::shape());
         self.chips.reveal(self.chip, self.grid.width);
         (f64::from(self.grid.width), self.grid.height())
     }
@@ -462,11 +463,23 @@ impl Skins {
 
     /// The tiles of the rows in view.
     fn in_view(&self) -> Range<usize> {
+        self.within(0.0)
+    }
+
+    /// The tiles a screen or less from being in view, those below first.
+    fn nearby(&self) -> impl Iterator<Item = usize> {
+        let (seen, near) = (self.in_view(), self.within(1.0));
+        (seen.end..near.end).chain((near.start..seen.start).rev())
+    }
+
+    /// The tiles of the rows in view, and of those up to so many `screens` above and below.
+    fn within(&self, screens: f64) -> Range<usize> {
         let top = self.top();
         let column = self.place.column;
+        let more = f64::from(f32::from(column.size.height)) * screens;
         self.grid.between(
-            f64::from(f32::from(column.top())) - top,
-            f64::from(f32::from(column.bottom())) - top,
+            f64::from(f32::from(column.top())) - top - more,
+            f64::from(f32::from(column.bottom())) - top + more,
         )
     }
 
@@ -685,12 +698,13 @@ impl Skins {
         for slot in self.in_view() {
             let tile = &self.tiles[self.shown[slot]];
             let preview = self.preview(slot);
-            paint_preview(window, tile, preview, RADIUS);
+            let over = self.hovered == Some(Target::Tile(slot));
+            tile::paint(window, tile, preview, over);
             if tile.coming {
                 paint_marked(window, cx, preview, Glyph::ArrowDown);
             } else if in_use == Some(slot) {
                 paint_marked(window, cx, preview, Glyph::Check);
-            } else if self.hovered == Some(Target::Tile(slot)) {
+            } else if over {
                 let around = inset(preview, -2.);
                 stroke(
                     window,
@@ -701,6 +715,10 @@ impl Skins {
                 );
             }
             paint_name(window, cx, &tile.name, preview);
+        }
+        // Those a screen above and below are made meanwhile, so none is blank as it comes.
+        for slot in self.nearby() {
+            tile::prepare(window, &self.tiles[self.shown[slot]], self.preview(slot));
         }
     }
 
@@ -887,78 +905,6 @@ fn inset(bounds: Bounds<Pixels>, by: f32) -> Bounds<Pixels> {
     crate::core::inset(bounds, by, by)
 }
 
-/// A picture needs all the room it can get at this scale. While it loads its ground shows.
-fn paint_preview(window: &mut Window, tile: &SkinTile, preview: Bounds<Pixels>, radius: f32) {
-    rounded(window, preview, named(&tile.background), radius);
-    if let Some(source) = &tile.picture {
-        let pixels = (f32::from(preview.size.width) * 2.0) as u32;
-        let image = match source {
-            SkinPicture::File(path) => picture_file(path, pixels),
-            SkinPicture::Bundled(mode) => skin_scene(&tile.id, *mode, pixels),
-            // Asked for as its tile comes into sight, and not before.
-            SkinPicture::Library(digest) => northroom_core::skin::library::preview(digest)
-                .and_then(|path| picture_file(&path.to_string_lossy(), pixels)),
-        };
-        if let Some(picture) = image {
-            cover(window, &picture, preview, Corners::all(px(radius)));
-        }
-    } else {
-        paint_palette(window, tile, preview);
-    }
-    stroke(
-        window,
-        inset(preview, 0.5),
-        faded(named(&tile.foreground), 0.14),
-        radius - 0.5,
-        1.0,
-    );
-}
-
-/// A title bar, a file list with a selection, then four lines in the terminal's actual inks.
-fn paint_palette(window: &mut Window, tile: &SkinTile, preview: Bounds<Pixels>) {
-    let (x, y) = super::origin_of(preview);
-    let text = named(&tile.foreground);
-    let accent = named(&tile.accent);
-    let quiet = faded(text, 0.35);
-    let [green, yellow, blue, purple] = tile.terminal.each_ref().map(|ink| named(ink));
-    let sx = f32::from(preview.size.width) / 128.;
-    let sy = f32::from(preview.size.height) / 80.;
-    let rect =
-        |left: f32, top: f32, w: f32, h: f32| frame(x + left * sx, y + top * sy, w * sx, h * sy);
-    for (left, ink) in [(9.0, named(&tile.needs_you)), (16.0, quiet), (23.0, quiet)] {
-        oval(window, rect(left, 8.0, 4.0, 4.0), ink);
-    }
-    rounded(window, rect(0.0, 19.0, 128.0, 1.0), faded(text, 0.12), 0.0);
-    rounded(window, rect(36.0, 20.0, 1.0, 60.0), faded(text, 0.12), 0.0);
-    rounded(
-        window,
-        rect(4.0, 36.0, 28.0, 10.0),
-        faded(accent, 0.16),
-        3.0,
-    );
-    for (top, width, ink) in [
-        (28.0, 16.0, quiet),
-        (40.0, 20.0, accent),
-        (52.0, 12.0, quiet),
-        (64.0, 17.0, quiet),
-    ] {
-        rounded(window, rect(8.0, top, width, 2.5), ink, 1.25);
-    }
-    for (left, top, width, ink) in [
-        (46.0, 28.0, 14.0, purple),
-        (64.0, 28.0, 26.0, blue),
-        (94.0, 28.0, 10.0, text),
-        (54.0, 40.0, 19.0, text),
-        (77.0, 40.0, 8.0, quiet),
-        (89.0, 40.0, 25.0, green),
-        (54.0, 52.0, 24.0, purple),
-        (82.0, 52.0, 16.0, yellow),
-        (46.0, 64.0, 8.0, text),
-    ] {
-        rounded(window, rect(left, top, width, 3.5), ink, 1.75);
-    }
-}
-
 /// The tile's name under its preview, cut short with an ellipsis when it is too long.
 fn paint_name(window: &mut Window, cx: &mut App, name: &str, preview: Bounds<Pixels>) {
     let (x, y) = super::origin_of(preview);
@@ -1075,7 +1021,7 @@ impl InUse {
 
     fn paint(&self, window: &mut Window, cx: &mut App) {
         let (x, y) = origin_of(self.frame);
-        paint_preview(window, &self.tile, frame(x, y, IN_USE.0, IN_USE.1), 8.0);
+        tile::paint_alone(window, &self.tile, frame(x, y, IN_USE.0, IN_USE.1), 8.0);
         let left = x + IN_USE.0 + IN_USE_GAP;
         let room = f32::from(self.frame.size.width) - IN_USE.0 - IN_USE_GAP;
         if room <= 0.0 {

@@ -329,21 +329,7 @@ async fn web_picture(page: Hosted, cx: &AsyncApp) -> Option<(Hosted, kit::hosted
         eprintln!("gpui\tno picture of the web view");
         return None;
     };
-    let mut rgb = Vec::with_capacity(pixels.rgba.len() / 4 * 3);
-    let mut alpha = Vec::with_capacity(pixels.rgba.len() / 4);
-    for &[r, g, b, a] in pixels.rgba.as_chunks::<4>().0 {
-        rgb.extend([r, g, b]);
-        alpha.push(a);
-    }
-    Some((
-        page,
-        kit::hosted::Picture {
-            width: pixels.width,
-            height: pixels.height,
-            rgb,
-            alpha: Some(alpha),
-        },
-    ))
+    Some((page, crate::workspace::hosted(&pixels)))
 }
 
 /// Saves a snapshot of the window. Draws the frame here because GPUI only draws on display

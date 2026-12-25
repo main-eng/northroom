@@ -84,9 +84,11 @@ mod tests {
             background: String::new(),
             foreground: String::new(),
             accent: String::new(),
+            cta: String::new(),
             needs_you: String::new(),
             terminal: Default::default(),
             picture: None,
+            strength: 0.0,
             coming: false,
         }
     }

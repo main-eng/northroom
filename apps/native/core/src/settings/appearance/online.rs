@@ -5,7 +5,7 @@ use super::Settings;
 use crate::settings::page::{SkinPicture, SkinTile};
 use crate::skin::library::{self, Entry};
 use crate::skin::share::{self, Arrived};
-use crate::skin::Skin;
+use crate::skin::{Skin, STRENGTH};
 use crate::strings::{self, key};
 use crate::theme::Mode;
 use std::borrow::Cow;
@@ -103,9 +103,11 @@ impl Settings {
             background: side.background.clone(),
             foreground: side.foreground.clone(),
             accent: side.accent.clone(),
+            cta: side.accent.clone(),
             needs_you: side.accent.clone(),
             terminal: Default::default(),
             picture: Some(SkinPicture::Library(side.preview.clone())),
+            strength: STRENGTH,
             coming: self
                 .coming
                 .as_ref()

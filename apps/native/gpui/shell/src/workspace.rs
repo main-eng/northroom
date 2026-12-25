@@ -4,6 +4,10 @@
 //! `nr_window_layout`, and handles what screens ask (`asked`). Focus is GPUI's; keys no view
 //! takes go to the window (`keys`).
 
+mod miniature;
+#[cfg(all(target_os = "macos", feature = "pictures"))]
+pub(crate) use miniature::hosted;
+
 use crate::overlay::Overlay;
 use crate::screens::begin::Begin;
 use crate::screens::onboarding::Onboarding;
@@ -335,7 +339,10 @@ impl Workspace {
     /// Creates or drops settings to match `shown`, and reloads it when it stays.
     fn sync_settings(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         match (shown, self.settings.is_some()) {
-            (true, false) => self.settings = Some(self.made(Settings::new, window, cx)),
+            (true, false) => {
+                self.take_miniature(window, cx);
+                self.settings = Some(self.made(Settings::new, window, cx));
+            }
             (false, true) => {
                 if let Some(settings) = self.settings.take() {
                     settings.update(cx, |settings, cx| settings.leave(cx));

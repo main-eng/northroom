@@ -822,7 +822,12 @@ fn open(window: &Window, cx: &App) -> Option<Entity<Web>> {
 /// The page the open web tab shows and where, for a check's picture of the window.
 #[cfg(feature = "pictures")]
 pub fn viewport(window: &Window, cx: &App) -> Option<(WebTab, Bounds<Pixels>)> {
-    let web = open(window, cx)?;
+    viewport_of(&open(window, cx)?, cx)
+}
+
+/// The page `web` shows and where.
+#[cfg(feature = "pictures")]
+pub(crate) fn viewport_of(web: &Entity<Web>, cx: &App) -> Option<(WebTab, Bounds<Pixels>)> {
     let web = web.read(cx);
     web.page_shows()
         .then(|| (web.page.clone(), bounds(web.layout().page)))

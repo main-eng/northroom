@@ -550,7 +550,8 @@ impl Html {
             within,
             lifted,
         } = self.carried;
-        if glass && on.is_some_and(Background::on_glass) {
+        // Said without a scene too: the themes' tiles draw the panes of any (`kit::miniature`).
+        if on.is_some_and(Background::on_glass) {
             lay_glass(self.shows(frame), stance, window);
         }
         let clear = glass && pinned && !lifted;
@@ -793,7 +794,7 @@ pub fn viewports(window: &Window, cx: &App) -> Vec<(Rc<HtmlPage>, Bounds<Pixels>
 }
 
 #[cfg(all(target_os = "macos", feature = "pictures"))]
-fn viewport(
+pub(crate) fn viewport(
     html: &Entity<Html>,
     window: &Window,
     cx: &App,

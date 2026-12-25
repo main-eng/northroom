@@ -1458,9 +1458,11 @@ fn tile(each: &Skin, mode: Mode, language: &str) -> SkinTile {
             background: colors.background.clone(),
             foreground: colors.foreground.clone(),
             accent: colors.accent.clone(),
+            cta: named_or(&colors.cta, &colors.accent),
             needs_you: colors.needs_you.clone(),
             terminal: Default::default(),
             picture: Some(SkinPicture::Bundled(mode)),
+            strength: each.strength(),
             coming: false,
         };
     }
@@ -1498,6 +1500,7 @@ fn tile(each: &Skin, mode: Mode, language: &str) -> SkinTile {
         background: hex(|t| t.background, &theme.background),
         foreground: hex(|t| t.foreground, &theme.foreground),
         accent: hex(|t| t.primary, &theme.accent_color),
+        cta: hex(|t| t.cta, &theme.accent_color),
         needs_you: hex(|t| t.statuses.needs_you, &theme.foreground),
         terminal: [2, 3, 4, 5].map(|index| {
             let ink = crate::terminal::cells::Colour::Indexed(index);
@@ -1507,8 +1510,14 @@ fn tile(each: &Skin, mode: Mode, language: &str) -> SkinTile {
                 .unwrap_or_else(|| theme.foreground.clone())
         }),
         picture: picture.map(|path| SkinPicture::File(path.to_string_lossy().into_owned())),
+        strength: each.strength(),
         coming: false,
     }
+}
+
+/// The colour a skin names, or `otherwise` where it leaves it out.
+fn named_or(named: &str, otherwise: &str) -> String {
+    if named.is_empty() { otherwise } else { named }.to_owned()
 }
 
 fn mode_named(name: &str) -> Option<Mode> {

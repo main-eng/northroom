@@ -14,6 +14,10 @@ theme by its name, its collection or what is in its picture: "castle", "rain", "
 row under the search field narrows the grid to one collection. **Yours** holds the theme you
 have on, the ones you have used, newest first, and the skins you made.
 
+Each tile is your own window as it would look in that theme: your files, your widgets, whatever
+was open when you opened Settings. It stands on the theme's painting. Point at it and it fills
+the tile. The picture of your window stays in memory and is never saved or sent.
+
 Click a tile to keep its light and dark versions together. The arrow keys try the next tile
 on, the whole window with it. Return keeps it. Escape puts back what was on, then clears
 what you typed. The theme in use is named at the top of the page, and a tick marks its tile.
@@ -43,8 +47,7 @@ by night, and each one moves.
 
 A theme from an earlier version that is no longer here keeps its colours and shows no picture.
 
-**Colors** holds 32 presets without pictures. Each tile previews a terminal in the
-preset's own colours.
+**Colors** holds 32 presets without pictures. Your window fills their tiles.
 
 | Presets                                                                                   |
 | ----------------------------------------------------------------------------------------- |

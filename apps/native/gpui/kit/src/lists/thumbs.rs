@@ -1,7 +1,8 @@
 //! Thumbnails for the tree's rows and a file's details: image and video pictures, system
 //! thumbnails for files Northroom does not draw itself (`FileRead::shows_system_thumbnail`),
-//! and terminal program marks. Pictures load off the UI thread (images one at a time, video
-//! frames four, system thumbnails two) and the window redraws when one is ready (`wake`).
+//! terminal program marks, and the themes' tiles. Pictures load off the UI thread (images one at
+//! a time, video frames and tiles four, system thumbnails two) and the window redraws when one is
+//! ready (`wake`).
 //!
 //! A picture is kept only while on screen. One a frame did not draw is released with its atlas
 //! slot once that frame paints (`release_undrawn`), and one scrolled past before loading is
@@ -47,6 +48,8 @@ enum Source {
     Image,
     /// A bundled scene. The job's path holds its stable skin id.
     Skin(Mode),
+    /// What the job makes itself (`Job::make`).
+    Made,
     /// A video frame at this many milliseconds; 0 is the first frame.
     VideoFrame { at_millis: u64 },
     /// The system thumbnail (Quick Look, the Windows shell), when the core says the file has
@@ -63,6 +66,7 @@ impl Source {
         match self {
             Source::Image => "image".to_owned(),
             Source::Skin(mode) => format!("skin-{mode:?}"),
+            Source::Made => "made".to_owned(),
             Source::VideoFrame { at_millis } => format!("video@{at_millis}"),
             Source::System => "system".to_owned(),
             Source::Diagram => "diagram".to_owned(),
@@ -72,7 +76,8 @@ impl Source {
     /// The reader queue for this source.
     fn queue(self) -> &'static Queue {
         match self {
-            Source::Image | Source::Skin(_) => &PICTURES,
+            Source::Image => &PICTURES,
+            Source::Skin(_) | Source::Made => &TILES,
             Source::VideoFrame { .. } => &VIDEOS,
             Source::System => &SYSTEM,
             Source::Diagram => &DIAGRAMS,
@@ -85,7 +90,11 @@ struct Job {
     path: String,
     pixels: u32,
     source: Source,
+    make: Option<Make>,
 }
+
+/// Makes a picture in the window's colour space, off the UI thread.
+type Make = Box<dyn Fn() -> Option<crate::platform::Pixels> + Send>;
 
 /// Jobs waiting for a reader, and the number of running readers.
 struct Queue {
@@ -95,6 +104,8 @@ struct Queue {
 }
 
 static PICTURES: Queue = Queue::new(1);
+/// A screenful of themes is some twenty tiles, asked for at once.
+static TILES: Queue = Queue::new(4);
 static VIDEOS: Queue = Queue::new(4);
 /// Two readers, so one slow document does not block the next. The system renders thumbnails
 /// out of process.
@@ -174,7 +185,7 @@ impl Job {
             Source::Image | Source::VideoFrame { .. } | Source::System => {
                 northroom_core::remote::app::row_picture_awaited(Path::new(&self.path))
             }
-            Source::Skin(_) | Source::Diagram => false,
+            Source::Skin(_) | Source::Made | Source::Diagram => false,
         }
     }
 }
@@ -192,6 +203,7 @@ fn read(job: &Job) -> Option<(u32, u32, Vec<u8>)> {
         }
         Source::Image => crate::platform::image_thumbnail(&job.path, job.pixels),
         Source::Skin(mode) => read_skin(&job.path, mode, job.pixels),
+        Source::Made => job.make.as_ref()?(),
         Source::VideoFrame { at_millis } => {
             crate::platform::video_still(&job.path, at_millis as f64 / 1000.0, job.pixels)
         }
@@ -214,27 +226,25 @@ fn read(job: &Job) -> Option<(u32, u32, Vec<u8>)> {
     read.map(|pixels| (pixels.width, pixels.height, pixels.bgra))
 }
 
-/// Only built-in artwork takes this path. Each raster is upright sRGB, and each SVG is
-/// self-contained. Match the display conversion used for full-sized scenes.
-fn read_skin(id: &str, mode: Mode, pixels: u32) -> Option<crate::platform::Pixels> {
-    let (file, bytes) = northroom_core::skin::shipped::scene(id, mode)?;
-    let mut picture = if crate::svg_picture::is_svg(file) {
-        crate::svg_picture::drawn(std::str::from_utf8(bytes).ok()?, Drawn::Long(pixels))?
-    } else {
-        let rgba = image::load_from_memory(bytes)
-            .ok()?
-            .thumbnail(pixels, pixels)
-            .into_rgba8();
-        let (width, height) = rgba.dimensions();
-        let mut bgra = rgba.into_raw();
-        for pixel in bgra.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-        }
-        crate::platform::Pixels {
-            width,
-            height,
-            bgra,
-        }
+/// Only built-in artwork takes this path, from the small copy of it the app carries
+/// (`shipped::small`): each raster is upright sRGB. Match the display conversion used for
+/// full-sized scenes.
+pub(crate) fn read_skin(id: &str, mode: Mode, pixels: u32) -> Option<crate::platform::Pixels> {
+    let mut picture =
+        image::load_from_memory(northroom_core::skin::shipped::small(id, mode)?).ok()?;
+    if picture.width() > pixels {
+        picture = picture.thumbnail(pixels, pixels);
+    }
+    let rgba = picture.into_rgba8();
+    let (width, height) = rgba.dimensions();
+    let mut bgra = rgba.into_raw();
+    for pixel in bgra.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    let mut picture = crate::platform::Pixels {
+        width,
+        height,
+        bgra,
     };
     crate::display::convert(
         &mut picture.bgra,
@@ -255,6 +265,57 @@ pub fn skin_scene(id: &str, mode: Mode, pixels: u32) -> Option<Arc<RenderImage>>
         pixels,
         source,
     )
+}
+
+/// The picture `make` makes, off the UI thread, for what is called `name`: made again when
+/// `version` is another. Until it is ready, the one before it, so one that changes never blinks;
+/// `None` while there is neither. Counts as drawn in the current frame.
+pub fn made(name: &str, version: u64, make: impl FnOnce() -> Make) -> Option<Arc<RenderImage>> {
+    let key = format!("{name}{MADE}{version:x}");
+    let wanted = kept(|kept| {
+        kept.shown.insert(key.clone());
+        kept.drawn.insert(key.clone());
+        match kept.slots.get(&key) {
+            Some(Slot::Ready(image)) => return Err(image.clone()),
+            Some(Slot::Loading) => {}
+            None => {
+                kept.slots.insert(key.clone(), Slot::Loading);
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    });
+    match wanted {
+        Err(image) => return image,
+        Ok(true) => Source::Made.queue().push(Job {
+            key,
+            path: String::new(),
+            pixels: 0,
+            source: Source::Made,
+            make: Some(make()),
+        }),
+        Ok(false) => {}
+    }
+    made_before(name)
+}
+
+/// Between a made picture's name and its version in its key.
+const MADE: &str = ":made:";
+
+/// A picture made for `name` (`made`) and still kept, whichever version it is.
+pub fn made_before(name: &str) -> Option<Arc<RenderImage>> {
+    let of_name = format!("{name}{MADE}");
+    kept(|kept| {
+        let (key, image) = kept.slots.iter().find_map(|(key, slot)| match slot {
+            Slot::Ready(Some(image)) if key.starts_with(&of_name) => {
+                Some((key.clone(), image.clone()))
+            }
+            _ => None,
+        })?;
+        kept.shown.insert(key.clone());
+        kept.drawn.insert(key);
+        Some(image)
+    })
 }
 
 /// File `id`'s picture at most `pixels` (a video's first frame when `video`). `None` while
@@ -412,6 +473,7 @@ fn read_into_slot(
         path,
         pixels,
         source,
+        make: None,
     });
     None
 }
@@ -594,5 +656,80 @@ mod tests {
             assert!(read(Mode::Light) != read(Mode::Dark), "{id}");
         }
         assert!(read_skin("unknown", Mode::Light, 164).is_none());
+    }
+
+    /// Mean red, green and blue of `picture` in 16 × 9 cells.
+    fn cells(picture: image::DynamicImage) -> Vec<u8> {
+        picture.thumbnail_exact(16, 9).into_rgb8().into_raw()
+    }
+
+    #[test]
+    fn every_small_painting_is_of_the_painting_the_window_shows() {
+        let ids: Vec<&str> = northroom_core::skin::shipped::ids().collect();
+        std::thread::scope(|scope| {
+            for ids in ids.chunks(ids.len().div_ceil(6)) {
+                scope.spawn(move || {
+                    for (id, mode) in ids
+                        .iter()
+                        .flat_map(|id| [(id, Mode::Light), (id, Mode::Dark)])
+                    {
+                        let (_, whole) =
+                            northroom_core::skin::shipped::scene(id, mode).expect("whole");
+                        let small = northroom_core::skin::shipped::small(id, mode).expect("small");
+                        let read = |bytes| image::load_from_memory(bytes).expect("a picture");
+                        let (whole, small) = (cells(read(whole)), cells(read(small)));
+                        let apart: u32 = (whole.iter().zip(&small))
+                            .map(|(one, other)| u32::from(one.abs_diff(*other)))
+                            .sum();
+                        let mean = f64::from(apart) / whole.len() as f64;
+                        assert!(
+                            mean < 3.0,
+                            "{id} {mode:?} is of another painting: {mean:.1}"
+                        );
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_made_picture_shows_the_one_before_it_until_it_is_ready() {
+        let asked = Arc::new(std::sync::Barrier::new(2));
+        let of = |shade: u8| -> Make {
+            let asked = asked.clone();
+            Box::new(move || {
+                // The first is made only once it has been asked for and was not there.
+                if shade == 10 {
+                    asked.wait();
+                }
+                Some(crate::platform::Pixels {
+                    width: 1,
+                    height: 1,
+                    bgra: vec![shade; 4],
+                })
+            })
+        };
+        let ask = |version, shade| made("test/made", version, || of(shade));
+        let ready = |version, shade| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                let shown =
+                    ask(version, shade).and_then(|image| image.as_bytes(0).map(<[u8]>::to_vec));
+                if shown.as_deref() == Some(&[shade; 4]) {
+                    return;
+                }
+                // Never blank once there is one to show.
+                assert!(
+                    version == 1 || shown.as_deref() == Some(&[10; 4]),
+                    "{shown:?}"
+                );
+                assert!(std::time::Instant::now() < until, "it was never made");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        assert!(ask(1, 10).is_none(), "nothing yet, and nothing before it");
+        asked.wait();
+        ready(1, 10);
+        ready(2, 20);
     }
 }

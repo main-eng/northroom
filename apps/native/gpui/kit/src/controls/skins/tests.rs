@@ -18,9 +18,11 @@ fn tile(id: &str, name: &str, collection: &'static str, keywords: &str) -> SkinT
         background: "#101010".to_owned(),
         foreground: "#f0f0f0".to_owned(),
         accent: "#f0f0f0".to_owned(),
+        cta: "#f0f0f0".to_owned(),
         needs_you: "#f0f0f0".to_owned(),
         terminal: ["#f0f0f0"; 4].map(str::to_owned),
         picture: None,
+        strength: 45.0,
         coming: false,
     }
 }
@@ -70,13 +72,13 @@ struct Shown<'a> {
     _listening: Subscription,
 }
 
-/// The view in a window 800 wide, its top 200 below the top of a column 600 tall, with
+/// The view 900 wide, its top 200 below the top of a column 600 tall, with
 /// the first of Fantasy in use and the keys in its field.
 fn shown(cx: &mut TestAppContext) -> Shown<'_> {
     start(cx);
     let (view, cx) = cx.add_window_view(|window, cx| {
         let mut skins = Skins::new(themes(0, vec![0, 9]), window, cx);
-        skins.fit(800.0);
+        skins.fit(900.0);
         skins
     });
     let heard = Heard::default();
@@ -222,9 +224,9 @@ fn every_theme_shows_first_a_collection_at_a_time_in_turn(cx: &mut TestAppContex
             "Fantasy 3"
         ]
     );
-    // Four columns of 189 in 800, so ten tiles are three rows under the head.
+    // Four columns of 214 in 900, so ten tiles are three rows under the head.
     let (cols, height) = shown.read(|skins| (skins.grid.cols, skins.grid.height()));
-    assert_eq!((cols, height), (4, 106.0 + 3.0 * 158.0));
+    assert_eq!((cols, height), (4, 106.0 + 3.0 * 174.0));
 }
 
 #[gpui::test]
@@ -291,13 +293,13 @@ fn arrows_try_themes_on_return_keeps_one_and_escape_goes_back(cx: &mut TestAppCo
     let mut shown = shown(cx);
     // From Fantasy 0, the first: right is Cozy 0, down from there Cozy 1, a row below.
     shown.keys("right");
-    assert_eq!(shown.heard(), ["reveal 0 264", "try cozy-0"]);
+    assert_eq!(shown.heard(), ["reveal 0 280", "try cozy-0"]);
     shown.put_on(4, vec![4, 0, 9]);
     shown.keys("down");
-    assert_eq!(shown.heard(), ["reveal 158 422", "try cozy-1"]);
+    assert_eq!(shown.heard(), ["reveal 174 454", "try cozy-1"]);
     shown.put_on(5, vec![5, 0, 9]);
     shown.keys("up");
-    assert_eq!(shown.heard(), ["reveal 0 264", "try cozy-0"]);
+    assert_eq!(shown.heard(), ["reveal 0 280", "try cozy-0"]);
     shown.put_on(4, vec![4, 0, 9]);
     shown.keys("up");
     assert!(shown.heard().is_empty(), "the top row stays");
@@ -307,7 +309,7 @@ fn arrows_try_themes_on_return_keeps_one_and_escape_goes_back(cx: &mut TestAppCo
     assert!(shown.heard().is_empty(), "kept: nothing to go back to");
     // Tried and not kept, Escape goes back; a second Escape has nothing left to do.
     shown.keys("left");
-    assert_eq!(shown.heard(), ["reveal 0 264", "try fantasy-0"]);
+    assert_eq!(shown.heard(), ["reveal 0 280", "try fantasy-0"]);
     shown.put_on(0, vec![0, 4, 9]);
     shown.keys("escape");
     assert_eq!(shown.heard(), ["back"]);
@@ -326,7 +328,7 @@ fn arrows_try_themes_on_return_keeps_one_and_escape_goes_back(cx: &mut TestAppCo
     shown.keys("down");
     assert_eq!(
         shown.heard(),
-        ["reveal 0 264", "try cozy-0"],
+        ["reveal 0 280", "try cozy-0"],
         "the first found"
     );
     // Escape takes back the last thing done: the theme tried on, and only then the words.
@@ -351,7 +353,7 @@ fn a_theme_tried_on_is_kept_though_typing_hides_it_or_its_screen_goes(cx: &mut T
     assert_eq!(tried(&mut shown), None, "nothing tried on");
     // Cozy 0 is tried on, then what is typed finds only Fantasy: Return keeps Cozy 0 still.
     shown.keys("right");
-    assert_eq!(shown.heard(), ["reveal 0 264", "try cozy-0"]);
+    assert_eq!(shown.heard(), ["reveal 0 280", "try cozy-0"]);
     shown.put_on(4, vec![4, 0, 9]);
     shown.typing("fan");
     shown.heard();
@@ -382,12 +384,12 @@ fn yours_keeps_its_order_while_themes_are_tried_on_in_it(cx: &mut TestAppContext
     shown.press(yours);
     assert_eq!(shown.names(), ["Fantasy 0", "Lake"]);
     shown.keys("right");
-    assert_eq!(shown.heard(), ["resized", "reveal 0 264", "try mine"]);
+    assert_eq!(shown.heard(), ["resized", "reveal 0 280", "try mine"]);
     // The core lists the one in use first; the tiles stay where the arrows left them.
     shown.put_on(9, vec![9, 0]);
     assert_eq!(shown.names(), ["Fantasy 0", "Lake"]);
     shown.keys("left");
-    assert_eq!(shown.heard(), ["reveal 0 264", "try fantasy-0"]);
+    assert_eq!(shown.heard(), ["reveal 0 280", "try fantasy-0"]);
     // One the person never used leaves Yours only once another collection has shown.
     shown.put_on(0, vec![0]);
     assert_eq!(shown.names(), ["Fantasy 0", "Lake"]);
@@ -412,7 +414,7 @@ fn the_head_stays_at_the_column_s_top_and_takes_the_presses_there(cx: &mut TestA
     assert!(shown.read(Skins::pinned));
     let frame = shown.read(Skins::frame);
     assert_eq!(frame.top(), px(40.0));
-    assert_eq!(frame.bottom(), px(240.0 - 300.0 + 106.0 + 3.0 * 158.0));
+    assert_eq!(frame.bottom(), px(240.0 - 300.0 + 106.0 + 3.0 * 174.0));
     let cozy = shown.centre(Target::Chip(3));
     assert_eq!(cozy.y, px(40.0 + 60.0 + 16.0));
     // The tile scrolled under the head is not pressed through it.
@@ -435,6 +437,18 @@ fn the_head_stays_at_the_column_s_top_and_takes_the_presses_there(cx: &mut TestA
     // Typing with the tiles scrolled away brings the first found under the head too.
     shown.typing("cozy");
     assert_eq!(shown.heard(), ["reveal 0 600"]);
+}
+
+#[gpui::test]
+fn tiles_a_screen_away_are_made_before_they_come_into_view(cx: &mut TestAppContext) {
+    let mut shown = shown(cx);
+    let read = |shown: &mut Shown| {
+        shown.read(|skins| (skins.in_view(), skins.nearby().collect::<Vec<_>>()))
+    };
+    assert_eq!(read(&mut shown), (0..8, vec![8, 9]));
+    // Scrolled past the first row, that one is ready to come back, the nearest tile first.
+    shown.place(500.0);
+    assert_eq!(read(&mut shown), (4..10, vec![3, 2, 1, 0]));
 }
 
 #[test]
