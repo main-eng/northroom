@@ -95,15 +95,47 @@ struct PhoneLinkTests {
 
     @Test func theComputersSkinIsReadForBothLooks() throws {
         let message = ##"{"type":"look","light":{"accent":"#c2457a","needsYou":"#c2457a","finished":"#9a6d80","working":"#2a1624","idle":"#76626e"},"dark":{"accent":"#ff8fb1","needsYou":"#ff8fb1","finished":"#c9a0b0","working":"#f6e9f0","idle":"#a8909c"}}"##
-        guard case .look(let light, let dark) = Tell(Data(message.utf8)) else {
+        guard case .look(let looks) = Tell(Data(message.utf8)) else {
             Issue.record("the look is read")
             return
         }
-        #expect(light.accent == "#c2457a")
-        #expect(dark.needsYou == "#ff8fb1")
-        #expect(dark.idle == "#a8909c")
+        #expect(looks.light.accent == "#c2457a")
+        #expect(looks.dark.needsYou == "#ff8fb1")
+        #expect(looks.dark.idle == "#a8909c")
+        // An older computer sends no more than these.
+        #expect(looks.light.dress == nil)
+        #expect(looks.art.isEmpty)
         // Half a look is no look.
         #expect(Tell(Data(##"{"type":"look","dark":{"accent":"#000000","needsYou":"#000000","finished":"#000000","working":"#000000","idle":"#000000"}}"##.utf8)) == nil)
+    }
+
+    @Test func aThemeIsReadWholeAndItsFilesAreAskedForOnce() throws {
+        let message = ##"""
+            {"type":"look","light":{"accent":"#a52f1f","needsYou":"#a52f1f","finished":"#5c6b45","working":"#201c17","idle":"#5f584c",
+            "dress":{"colors":{"ground":"#f5eedeae","foreground":"#201c17ff"},"picture":{"picture":"da1","depth":"de9","worst":"#c9c2b3","scene":[0,0.5]},"heading":"face"}},
+            "dark":{"accent":"#e8705b","needsYou":"#e8705b","finished":"#b7c49a","working":"#fffcf5","idle":"#d2cdc2",
+            "dress":{"colors":{},"picture":{"picture":"419","depth":"de9","night":"da1","worst":"#595650","scene":[]},"heading":"face"}},
+            "mode":"dark","moves":false,"shader":"5ade"}
+            """##
+        guard case .look(let looks) = Tell(Data(message.utf8)) else {
+            Issue.record("the look is read")
+            return
+        }
+        #expect(looks.light.dress?.colors["ground"] == "#f5eedeae")
+        #expect(looks.light.dress?.picture?.scene == [0, 0.5])
+        #expect(looks.mode == "dark" && !looks.moves)
+        // What is small comes first, and what both name comes once.
+        #expect(looks.art == ["5ade", "face", "de9", "da1", "419"])
+        // It is kept as it came, for the next time the app opens.
+        #expect(try JSONDecoder().decode(Looks.self, from: JSONEncoder().encode(looks)) == looks)
+
+        #expect(
+            text(.art(name: "da1", from: 3, length: 9))
+                == #"{"from":3,"length":9,"name":"da1","type":"art"}"#)
+        #expect(
+            Tell(Data(#"{"type":"art","name":"da1","from":3,"size":5,"data":"aGk="}"#.utf8))
+                == .art(name: "da1", from: 3, size: 5, Data("hi".utf8)))
+        #expect(Tell(Data(#"{"type":"no-art","name":"da1"}"#.utf8)) == .noArt(name: "da1"))
     }
 
     @Test func theSessionsTheComputerListsAreRead() throws {
@@ -270,7 +302,7 @@ struct PhoneLinkTests {
 
         // How the computer's Home is, with what only another computer shows of it passed over.
         let home = #"{"type":"drive-look","widgets":{"hidden":true,"space":8,"pages":[{"path":"/d/To do.html","cells":{"x":32,"y":0,"width":16,"height":32,"page":1},"background":"glass"}]},"icons":{"items":{}}}"#
-        let pinned = PinnedPage(path: "/d/To do.html", cells: .init(page: 1, x: 32, y: 0, width: 16, height: 32))
+        let pinned = PinnedPage(path: "/d/To do.html", cells: .init(page: 1, x: 32, y: 0, width: 16, height: 32), background: "glass")
         #expect(Tell(Data(home.utf8)) == .home([pinned]))
         #expect(
             Tell(

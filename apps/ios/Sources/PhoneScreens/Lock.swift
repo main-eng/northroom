@@ -44,7 +44,7 @@ struct LockedScreen: View {
         ContentUnavailableView {
             Label("Northroom Is Locked", systemImage: "lock.fill")
         } actions: {
-            Button("Unlock") { Task { await lock.ask() } }
+            Button("Unlock") { Task { await lock.ask() } }.foregroundStyle(.tint)
         }
     }
 }

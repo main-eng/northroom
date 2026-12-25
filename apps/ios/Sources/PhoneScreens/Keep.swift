@@ -46,6 +46,12 @@ struct Keep {
         nonmutating set { keep(newValue, as: "bar") }
     }
 
+    /// The computer's theme, so the app opens in it.
+    var looks: Looks? {
+        get { kept("looks") }
+        nonmutating set { keep(newValue, as: "looks") }
+    }
+
     /// The inbox, in the order its rows came.
     var notes: [Note] {
         get { kept("notes") ?? [] }
@@ -91,6 +97,7 @@ struct Keep {
         computer = nil
         bar = Bar()
         notes = []
+        looks = nil
         // What earlier versions kept: quick chats, and folders followed for their new files.
         for old in ["chats", "followed", "told"] { UserDefaults.standard.removeObject(forKey: old) }
         SecItemDelete(Keep.secretQuery as CFDictionary)

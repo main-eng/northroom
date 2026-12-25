@@ -14,15 +14,15 @@ extension Phone {
     public var coloursCode: Bool { can.contains("colours") }
 
     /// What a page's code blocks are drawn on, asked with its blocks.
-    var pageGrounds: Grounds? { coloursCode ? Ground.pageCode.grounds : nil }
+    var pageGrounds: Grounds? { coloursCode ? Ground.pageCode.grounds(in: looks) : nil }
 
     /// What the code blocks of what an agent said are drawn on, asked with its parts.
-    var saidGrounds: Grounds? { coloursCode ? Ground.saidCode.grounds : nil }
+    var saidGrounds: Grounds? { coloursCode ? Ground.saidCode.grounds(in: looks) : nil }
 
     /// Asks for the source file `file` in its colours, as the computer has it now.
     public func askColours(of file: String) {
         guard coloursCode else { return }
-        send(.colours(file: file, grounds: Ground.screen.grounds))
+        send(.colours(file: file, grounds: Ground.screen.grounds(in: looks)))
     }
 
     /// A file typed in here was saved: its colours are asked for again, of what it holds now.
@@ -40,30 +40,64 @@ public enum ColouredFile: Equatable, Sendable {
 }
 
 /// The grounds this device draws code and charts on, each its own, which the computer moves
-/// their colours to read on.
-enum Ground {
-    /// The screen's own: a source file's, and a sheet's under its charts.
+/// their colours to read on: the theme's, or the system's.
+enum Ground: ShapeStyle {
+    /// The screen's own: a source file's.
     case screen
+    /// A sheet's under its charts, which hides the cells there.
+    case chart
     /// A code block of a page, a step off the page's ground.
     case pageCode
     /// A code block of what an agent said, a step off its bubble.
     case saidCode
 
-    #if canImport(UIKit)
-        var uiColor: UIColor {
+    func resolve(in environment: EnvironmentValues) -> Color { color(in: environment.skin) }
+
+    func color(in skin: Skin) -> Color {
+        guard skin.dress != nil else { return system }
+        switch self {
+        case .screen: return Color(hex: skin.dress?.worst) ?? system
+        case .chart: return skin.ground ?? system
+        case .pageCode: return skin.raised ?? system
+        case .saidCode: return skin.sunk ?? system
+        }
+    }
+
+    /// The ground in each of the device's looks: over glass, as it is where the painting makes it
+    /// worst for text.
+    func grounds(in looks: Looks?) -> Grounds {
+        let system = systems
+        guard let looks else { return system }
+        return Grounds(
+            light: looks.light.dress.flatMap(stood) ?? system.light,
+            dark: looks.dark.dress.flatMap(stood) ?? system.dark)
+    }
+
+    /// The colour it comes to in `dress`: its share of the text's colour over the glass.
+    private func stood(in dress: Dress) -> String? {
+        if self == .chart { return dress.colors["ground"].flatMap(RGBA.init)?.hex }
+        guard let under = dress.worst.flatMap(RGBA.init) else { return nil }
+        let over: [RGBA?] =
             switch self {
-            case .screen: .systemBackground
+            case .screen, .chart: []
+            case .pageCode: [dress.colors["card"].flatMap(RGBA.init)]
+            case .saidCode: ["card", "muted"].map { dress.colors[$0].flatMap(RGBA.init) }
+            }
+        return over.compactMap { $0 }.reduce(under) { $1.over($0) }.hex
+    }
+
+    #if canImport(UIKit)
+        private var uiColor: UIColor {
+            switch self {
+            case .screen, .chart: .systemBackground
             case .pageCode: .secondarySystemBackground
             case .saidCode: .tertiarySystemBackground
             }
         }
 
-        var color: Color { Color(uiColor: uiColor) }
+        private var system: Color { Color(uiColor: uiColor) }
 
-        /// The ground in each of the device's looks.
-        var grounds: Grounds {
-            Grounds(light: hex(of: .light), dark: hex(of: .dark))
-        }
+        private var systems: Grounds { Grounds(light: hex(of: .light), dark: hex(of: .dark)) }
 
         private func hex(of style: UIUserInterfaceStyle) -> String {
             let resolved = uiColor.resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
@@ -74,18 +108,48 @@ enum Ground {
         }
     #else
         /// Off a phone, the system's grounds as a phone has them.
-        var grounds: Grounds {
+        private var systems: Grounds {
             switch self {
-            case .screen: Grounds(light: "#ffffff", dark: "#000000")
+            case .screen, .chart: Grounds(light: "#ffffff", dark: "#000000")
             case .pageCode: Grounds(light: "#f2f2f7", dark: "#1c1c1e")
             case .saidCode: Grounds(light: "#ffffff", dark: "#2c2c2e")
             }
         }
 
-        var color: Color {
-            Color(hex: grounds.light) ?? .clear
-        }
+        private var system: Color { Color(hex: systems.light) ?? .clear }
     #endif
+}
+
+extension Dress {
+    /// The colour text reads worst on: the glass where the painting makes it so, or the ground.
+    var worst: String? { picture?.worst ?? colors["ground"] }
+}
+
+/// A colour of a theme, from `#rrggbb` or `#rrggbbaa`, each part 0 to 255 and how opaque it is.
+struct RGBA: Equatable {
+    var parts: [Double]
+    var alpha: Double
+
+    init?(_ hex: String) {
+        let digits = hex.dropFirst()
+        guard hex.hasPrefix("#"), [6, 8].contains(digits.count), let value = UInt32(digits, radix: 16)
+        else { return nil }
+        let whole = digits.count == 6 ? UInt64(value) << 8 | 0xff : UInt64(value)
+        parts = [24, 16, 8].map { Double(whole >> $0 & 0xff) }
+        alpha = Double(whole & 0xff) / 255
+    }
+
+    /// This laid over an opaque `under`.
+    func over(_ under: RGBA) -> RGBA {
+        var laid = under
+        laid.parts = zip(parts, under.parts).map { $0 * alpha + $1 * (1 - alpha) }
+        return laid
+    }
+
+    var hex: String {
+        let bytes = parts.map { Int($0.rounded()) }
+        return String(format: "#%02x%02x%02x", bytes[0], bytes[1], bytes[2])
+    }
 }
 
 /// Code's text in its colours, set as the computer sets it: bold, underlined or struck through
@@ -209,7 +273,7 @@ struct CodeBlockText: View {
         ScrollView(.horizontal) {
             Text(shown).padding(10)
         }
-        .background(ground.color, in: RoundedRectangle(cornerRadius: 6))
+        .background(ground, in: RoundedRectangle(cornerRadius: 6))
     }
 
     private var shown: AttributedString {

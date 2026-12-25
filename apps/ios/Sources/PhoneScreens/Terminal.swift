@@ -108,7 +108,7 @@ struct TerminalScreen: View {
             Button { Task { await phone.press(.enter) } } label: {
                 Text("Enter").frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .modifier(Filled())
             Button { Task { await phone.press(.escape) } } label: {
                 Text("Escape").frame(maxWidth: .infinity)
             }
@@ -141,7 +141,7 @@ struct TerminalScreen: View {
             .background(.regularMaterial, in: Capsule())
             .accessibilityIdentifier("Message")
             Button(action: sendMessage) {
-                Image(systemName: "arrow.up.circle.fill").font(.title)
+                Image(systemName: "arrow.up.circle.fill").font(.title).foregroundStyle(.tint)
             }
             .accessibilityLabel("Send")
         }

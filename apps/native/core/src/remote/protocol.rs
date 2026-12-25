@@ -474,6 +474,15 @@ pub enum Ask {
         from: u64,
         length: usize,
     },
+    /// Up to `length` bytes from byte `from` of what the last `look` calls `name`: a picture, a
+    /// depth, the scene's shader or a face (`remote::dress`). Answered with `art`, or `no-art`
+    /// when the theme in use no longer has it.
+    Art {
+        name: String,
+        #[serde(default)]
+        from: u64,
+        length: usize,
+    },
 }
 
 /// A change to the drive that says nothing of what a file holds, by paths from the root.
@@ -637,8 +646,8 @@ pub enum Refusal {
 }
 
 /// The colours a device draws a session's states and its accent in, each `#rrggbb`: the skin's
-/// (ADR-0027), so the phone's sessions look as the computer's do.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+/// (ADR-0027), so the phone's sessions look as the computer's do; and the rest of the theme.
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Look {
     pub accent: String,
@@ -646,6 +655,41 @@ pub struct Look {
     pub finished: String,
     pub working: String,
     pub idle: String,
+    /// What a device that shows the theme whole dresses in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dress: Option<Dress>,
+}
+
+/// A theme in one mode, as a phone dresses in it (`remote::dress`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Dress {
+    /// Every colour by its token's name, `#rrggbbaa`: what a widget's page has as `--nr-<name>`,
+    /// over glass when there is a picture. `ground` is then the glass's tint and how opaque it
+    /// is, and `scene` what lies over the picture where there is no glass.
+    pub colors: std::collections::BTreeMap<&'static str, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Pictured>,
+    /// The art that is the face of headings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heading: Option<String>,
+}
+
+/// A theme's painting and the scene in it. The files are named as `Ask::Art` asks for them.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Pictured {
+    pub picture: String,
+    /// How near each spot is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depth: Option<String>,
+    /// The same place by night, while the day passes into it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub night: Option<String>,
+    /// The glass where the picture makes it worst for text, `#rrggbb`: what code is coloured to
+    /// be read on.
+    pub worst: String,
+    /// The shader's numbers (`scene::sent::at_rest`).
+    pub scene: Vec<f32>,
 }
 
 impl Look {
@@ -661,15 +705,22 @@ impl Look {
             finished: hex(statuses.finished),
             working: hex(statuses.working),
             idle: hex(statuses.idle),
+            dress: None,
         }
     }
 }
 
 /// The skin's look for each of a device's own two.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Looks {
     pub light: Look,
     pub dark: Look,
+    /// The mode the device keeps to, `light` or `dark`; `None` leaves it to the device's own.
+    pub mode: Option<&'static str>,
+    /// Whether the person lets themes move.
+    pub moves: bool,
+    /// The art that is the scene's shader (`scene::sent::Shader`), when either has a picture.
+    pub shader: Option<String>,
 }
 
 /// One running session, as `sessions::Running` lists it.
@@ -930,6 +981,12 @@ pub enum Tell {
     Look {
         light: Box<Look>,
         dark: Box<Look>,
+        /// The one the device keeps to, when that is not its own to say (`Looks::mode`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mode: Option<&'static str>,
+        moves: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        shader: Option<String>,
     },
     /// The watched session's screen. Sent after `watch` and again whenever it changes.
     Screen {
@@ -1265,6 +1322,18 @@ pub enum Tell {
     NoScene {
         file: String,
     },
+    /// Bytes of the theme's `name` from `from`, as base64, at most 1 MiB a message, and the
+    /// whole's `size`.
+    Art {
+        name: String,
+        from: u64,
+        size: u64,
+        data: String,
+    },
+    /// The theme in use has no `name`: a newer `look` is here or on its way.
+    NoArt {
+        name: String,
+    },
 }
 
 /// A part of what was said as a device is sent it, with its code blocks in their colours when
@@ -1301,6 +1370,7 @@ impl Tell {
             | Self::Listed { .. } => Lane::Logs,
             Self::Bytes { .. }
             | Self::Scene { .. }
+            | Self::Art { .. }
             | Self::Fetched { .. }
             | Self::Alike(Alike::Part { .. }) => Lane::Files,
             _ => Lane::Live,

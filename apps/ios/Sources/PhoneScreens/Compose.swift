@@ -72,6 +72,7 @@ struct Compose: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .presentationDetents([.height(height)])
         .presentationDragIndicator(.hidden)
+        .modifier(SheetGround())
         .interactiveDismissDisabled(draft.busy)
         .task {
             guard program.isEmpty else { return }

@@ -129,7 +129,11 @@ pub trait Desk {
 
     fn describe(&self, _session: &mut Session) {}
     /// The skin's look for a device's light and dark looks (`Tell::Look`); `None` sends none.
-    fn look(&self) -> Option<super::protocol::Looks> {
+    fn look(&self) -> Option<Arc<super::protocol::Looks>> {
+        None
+    }
+    /// Up to `length` bytes from byte `from` of what the look calls `name` (`remote::dress`).
+    fn art(&self, _name: &str, _from: u64, _length: usize) -> Option<Piece> {
         None
     }
     fn decide(&self, _session: &str, _token: &str, _allow: bool) -> bool {
@@ -528,7 +532,7 @@ struct Linked {
     /// What it was last told, so only changes are sent.
     sessions_told: Option<Vec<Session>>,
     /// The skin's look the device was last told (`Tell::Look`).
-    look_told: Option<super::protocol::Looks>,
+    look_told: Option<Arc<super::protocol::Looks>>,
     /// It shows the drive, which it was last told looks so: this folder, of which it has these in
     /// view.
     sees_drive: bool,
@@ -828,6 +832,19 @@ fn coloured(file: String, grounds: &Grounds, desk: &dyn Desk) -> Tell {
             colours: Box::new(colours),
         },
         None => Tell::NoColours { file },
+    }
+}
+
+/// A piece of what the theme calls `name`, or that the theme in use has none so called.
+fn art_piece(name: String, from: u64, length: usize, desk: &dyn Desk) -> Tell {
+    match desk.art(&name, from, length.min(READ_MOST_BYTES)) {
+        Some(Piece { size, bytes, .. }) => Tell::Art {
+            name,
+            from,
+            size,
+            data: crate::remote::bytes::written(&bytes),
+        },
+        None => Tell::NoArt { name },
     }
 }
 
@@ -1441,6 +1458,9 @@ impl Service {
             Ask::Scene { file, from, length } => {
                 vec![Out::Tell(link, scene_piece(file, from, length, desk))]
             }
+            Ask::Art { name, from, length } => {
+                vec![Out::Tell(link, art_piece(name, from, length, desk))]
+            }
             Ask::End { session } => {
                 desk.end(&session);
                 // The list without it is sent now, not at the next look for changes.
@@ -1884,15 +1904,22 @@ impl Service {
         let (Some(looks), Some(linked)) = (desk.look(), self.links.get_mut(&link)) else {
             return Vec::new();
         };
-        if linked.look_told.as_ref() == Some(&looks) {
+        if (linked.look_told.as_ref()).is_some_and(|told| Arc::ptr_eq(told, &looks)) {
             return Vec::new();
         }
-        linked.look_told = Some(looks.clone());
+        let same = linked.look_told.as_deref() == Some(&*looks);
+        linked.look_told = Some(Arc::clone(&looks));
+        if same {
+            return Vec::new();
+        }
         vec![Out::Tell(
             link,
             Tell::Look {
-                light: Box::new(looks.light),
-                dark: Box::new(looks.dark),
+                light: Box::new(looks.light.clone()),
+                dark: Box::new(looks.dark.clone()),
+                mode: looks.mode,
+                moves: looks.moves,
+                shader: looks.shader.clone(),
             },
         )]
     }

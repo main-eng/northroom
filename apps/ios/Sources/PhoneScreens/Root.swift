@@ -39,8 +39,9 @@ public struct Root: View {
                 #endif
             }
         }
-        .modifier(Skinned(looks: phone.looks))
+        .modifier(Skinned(phone: phone))
         .environment(phone)
+        .preferredColorScheme(phone.looks?.mode.flatMap { ["light": .light, "dark": .dark][$0] })
         .onChange(of: Notices.shared.tapped, initial: true) { _, session in
             guard session != nil else { return }
             if inbox == BarTab.inbox.id { tab = inbox } else { over = .inbox }
@@ -100,7 +101,7 @@ struct Reaching: View {
             } description: {
                 Text("Northroom has to be open on it.")
             } actions: {
-                Button("Try Again") { Task { await phone.wake() } }
+                Button("Try Again") { Task { await phone.wake() } }.foregroundStyle(.tint)
             }
         }
     }

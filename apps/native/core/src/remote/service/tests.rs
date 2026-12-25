@@ -8,7 +8,7 @@ use crate::terminal::activity::Activity;
 use crate::terminal::input::Key as Pressable;
 use crate::Relock;
 use std::cell::RefCell;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const PHONE: Key = [1; 32];
@@ -95,8 +95,13 @@ fn said_parts() -> Vec<Part> {
 }
 
 impl Desk for FakeDesk {
-    fn look(&self) -> Option<crate::remote::protocol::Looks> {
-        self.look.borrow().clone()
+    fn look(&self) -> Option<Arc<crate::remote::protocol::Looks>> {
+        self.look.borrow().clone().map(Arc::new)
+    }
+
+    /// The theme has one piece of art.
+    fn art(&self, name: &str, from: u64, length: usize) -> Option<Piece> {
+        (name == "day").then(|| crate::remote::run::piece_of(b"a painting", from, length))
     }
 
     fn live(&self, file: &str) -> Option<PathBuf> {
@@ -687,10 +692,14 @@ fn looks(accent: &str) -> crate::remote::protocol::Looks {
         finished: "#c9a0b0".to_owned(),
         working: "#eeeef0".to_owned(),
         idle: "#9e9ea0".to_owned(),
+        dress: None,
     };
     crate::remote::protocol::Looks {
         light: look.clone(),
         dark: look,
+        mode: None,
+        moves: true,
+        shader: None,
     }
 }
 
@@ -730,10 +739,48 @@ fn a_paired_phone_is_told_the_skin_s_look_with_its_sessions_and_again_when_it_ch
     let json = serde_json::to_value(Tell::Look {
         light: Box::new(looks("#000000").light),
         dark: Box::new(looks("#ffffff").dark),
+        mode: None,
+        moves: true,
+        shader: None,
     })
     .expect("json");
     assert_eq!(json["type"], "look");
     assert_eq!(json["dark"]["needsYou"], "#ffffff");
+    // A phone from before the whole theme finds what it knew, and the rest is not said.
+    assert_eq!(json["dark"].as_object().expect("a look").len(), 5);
+    assert_eq!(json["moves"], true);
+    assert!(json.get("mode").is_none() && json.get("shader").is_none());
+}
+
+#[test]
+fn a_paired_phone_is_sent_the_art_its_look_names_a_piece_at_a_time() {
+    let mut fixture = fixture(&[]);
+    let asked = r#"{"type":"art","name":"day","from":2,"length":5}"#;
+    fixture.service.opened(2, [9; 32]);
+    assert_eq!(fixture.ask(2, asked), refused(2, Refusal::NotPaired));
+    fixture.paired(1);
+    assert_eq!(
+        fixture.ask(1, asked),
+        [Out::Tell(
+            1,
+            Tell::Art {
+                name: "day".to_owned(),
+                from: 2,
+                size: 10,
+                data: crate::remote::bytes::written(b"paint"),
+            }
+        )]
+    );
+    let gone = r#"{"type":"art","name":"night","length":5}"#;
+    assert_eq!(
+        fixture.ask(1, gone),
+        [Out::Tell(
+            1,
+            Tell::NoArt {
+                name: "night".to_owned()
+            }
+        )]
+    );
 }
 
 #[test]

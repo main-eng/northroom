@@ -48,7 +48,7 @@ private struct LeaveView: View {
             if showsAll {
                 choices
             } else {
-                Button("Review request") { inspecting = true }.font(.subheadline)
+                Button("Review request") { inspecting = true }.font(.subheadline).foregroundStyle(.tint)
             }
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
         }
@@ -73,7 +73,8 @@ private struct LeaveView: View {
                     .navigationBarTitleDisplayMode(.inline)
                 #endif
                 .toolbar { Button("Close") { inspecting = false } }
-                .safeAreaInset(edge: .bottom) { choices.padding().background(.bar) }
+                .safeAreaInset(edge: .bottom) { choices.padding().onBar() }
+                .onGround()
             }
         }
     }
@@ -107,7 +108,7 @@ private struct LeaveView: View {
                 Text(choice.name).lineLimit(lines).frame(maxWidth: .infinity)
             }
             if at == 0 {
-                button.buttonStyle(.borderedProminent)
+                button.modifier(Filled())
             } else {
                 button.buttonStyle(.bordered)
             }
@@ -142,7 +143,7 @@ private struct QuestionsCard: View {
                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             Text(questions.first?.text ?? asked.title).font(.headline).lineLimit(3)
             Button(questions.count > 1 ? "Answer \(questions.count) questions" : "Answer", action: open)
-                .buttonStyle(.borderedProminent).controlSize(.large)
+                .modifier(Filled()).controlSize(.large)
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
         .background(.bubble, in: .bubble)
@@ -188,7 +189,7 @@ private struct QuestionsView: View {
                 ending(question)
             } else {
                 // Nothing the computer can ask here: the form is sent as it is.
-                Button("Done") { answered(Asked.Answer()) }.buttonStyle(.borderedProminent)
+                Button("Done") { answered(Asked.Answer()) }.modifier(Filled())
             }
             if busy { ProgressView().frame(maxWidth: .infinity) }
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
@@ -213,7 +214,7 @@ private struct QuestionsView: View {
                 .accessibilityIdentifier("Own answer")
             if !question.takesMany {
                 Button("Send answer", systemImage: "arrow.up.circle.fill") { give(question) }
-                    .labelStyle(.iconOnly).font(.title)
+                    .labelStyle(.iconOnly).font(.title).foregroundStyle(.tint)
                     .disabled(question.inWords(typed) == nil)
             }
         }
@@ -228,10 +229,10 @@ private struct QuestionsView: View {
             } label: {
                 Text("Done").frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent).controlSize(.large)
+            .modifier(Filled()).controlSize(.large)
             .disabled(!typed.isEmpty && question.inWords(typed) == nil)
         } else if question.picks.isEmpty && question.inWords(typed) == nil {
-            Button("Skip") { answered(Asked.Answer()) }.font(.subheadline)
+            Button("Skip") { answered(Asked.Answer()) }.font(.subheadline).foregroundStyle(.tint)
         }
     }
 
@@ -296,7 +297,7 @@ private struct PickRow: View {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 if many {
                     Image(systemName: ticked ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(ticked ? Color.accentColor : .secondary)
+                        .foregroundStyle(ticked ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(pick.name)

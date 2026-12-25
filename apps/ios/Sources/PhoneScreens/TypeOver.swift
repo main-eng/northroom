@@ -42,7 +42,7 @@ struct TypeOverBar: View {
                 }
             }
             .padding(10)
-            .background(.bar)
+            .onBar()
             .id(typing.target)
             .onChange(of: typing.before, initial: true) { _, before in
                 guard let before else { return }
@@ -115,7 +115,7 @@ struct TextFile: View {
             HStack {
                 Text("This file changed on the computer.").font(.footnote)
                 Spacer()
-                Button("Reload") { phone.reload(item) }.font(.footnote.bold())
+                Button("Reload") { phone.reload(item) }.font(.footnote.bold()).foregroundStyle(.tint)
             }
             .padding(10)
             .background(.yellow.opacity(0.25))

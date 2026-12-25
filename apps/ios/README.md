@@ -8,7 +8,7 @@ Sources/PhoneLink/         reading a pairing link, the messages, the connection 
 Sources/PhoneScreens/      the screens: scan, Home, inbox, one session, files, settings
 Sources/phone-link-check/  a device with no screen, for checking a running Northroom
 Tests/PhoneLinkTests/      the link and the messages, read and written
-Tests/PhoneScreensTests/   Markdown blocks, live pages, tables and the tabs
+Tests/PhoneScreensTests/   Markdown blocks, live pages, tables, the tabs and the theme
 App/                       the app itself: its entry and the `northroom://` link it opens
 UITests/                   the whole app against a running Northroom
 scripts/                   the phone's drawing beside the computer's (compare-drawings.sh)
@@ -39,6 +39,14 @@ What the tabs are is in `Phone tabs.json` at the top of the drive, which the pho
 
 The phone is for talking to agents and looking at what they made. What a computer does better is left
 to it (ADR-0016): before adding a button here, see whether the screen can do without it.
+
+## The theme
+
+The phone wears the computer's theme ([DECISIONS.md](../../DECISIONS.md), ADR-0027). `Skin.swift` holds
+its colours for every screen, `Gallery.swift` brings and keeps its files, `Painting.swift` draws the
+scene with the computer's shader, and `Glass.swift` is what cards, screens, sheets and bars stand on.
+A new screen takes `onGround()`, its rows `skinnedRows()`, a filled button `Filled()`, and words that
+are pressed `.foregroundStyle(.tint)`, since the theme's text colour is what words have otherwise.
 
 ## Start a conversation
 
@@ -128,6 +136,9 @@ notices of each level through Apple's test service and rings an alarm with the a
 `TEST_RUNNER_NR_TAB_FILE=<folder>|<file>` is a page to give a tab, and `TEST_RUNNER_NR_DRIVE` the path
 of its drive. It renames, moves, removes and adds tabs, then writes `Phone tabs.json` there as an
 agent does and sees the open app follow. Use a scratch drive: it deletes that file at the end.
+`ThemeTests` needs `TEST_RUNNER_NR_SETTINGS`, the path of that Northroom's settings file (with
+`NR_WORKSPACE` and `NR_METADATA`, `settings.json` in the latter). It writes over it: three themes and
+both modes, each of which the open app takes on.
 
 ```bash
 TEST_RUNNER_NR_PAIR_LINK='<northroom://pair?… link>' xcodebuild test \

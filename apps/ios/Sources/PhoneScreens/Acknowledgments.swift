@@ -18,6 +18,7 @@ struct Acknowledgments: View {
             .textSelection(.enabled)
             .padding()
         }
+        .onGround()
         .navigationTitle("Acknowledgments")
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

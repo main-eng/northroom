@@ -1,5 +1,5 @@
 use super::*;
-use northroom_core::theme::{Appearance, Backdrop, derive};
+use northroom_core::theme::{Appearance, Backdrop, Mode, derive};
 
 const INKS: Inks = Inks {
     ground: [0.0, 0.0, 0.0],

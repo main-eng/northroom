@@ -16,6 +16,7 @@ import SwiftUI
         let colouredAs: String?
         @Environment(\.colorScheme) private var scheme
         @Environment(\.dynamicTypeSize) private var typeSize
+        @Environment(\.skin) private var skin
 
         /// The size code is set at before the person's text size, as a page's code is.
         private static let size = WordsLook.code.size
@@ -43,17 +44,18 @@ import SwiftUI
             let coordinator = context.coordinator
             coordinator.editor = self
             let fonts = fonts(for: view.traitCollection)
+            let ink = Inks(skin).text
             if view.text != text {
                 let selection = view.selectedRange
                 view.attributedText = NSAttributedString(
-                    string: text, attributes: [.font: fonts.plain, .foregroundColor: UIColor.label])
+                    string: text, attributes: [.font: fonts.plain, .foregroundColor: ink])
                 coordinator.applied = nil
                 let at = min(selection.location, view.text.utf16.count)
                 view.selectedRange = NSRange(location: at, length: 0)
             }
             let wanted = Applied(
                 colours: colours, colouredAs: colouredAs, dark: scheme == .dark,
-                typeSize: typeSize)
+                typeSize: typeSize, ink: ink)
             guard coordinator.applied != wanted else { return }
             coordinator.applied = wanted
             let spans =
@@ -61,8 +63,8 @@ import SwiftUI
                     over: view.text, colouredAs: colouredAs ?? "")
                 ?? []
             let selection = view.selectedRange
-            CodeInk.apply(spans, to: view.textStorage, fonts: fonts, ink: .label)
-            view.typingAttributes = [.font: fonts.plain, .foregroundColor: UIColor.label]
+            CodeInk.apply(spans, to: view.textStorage, fonts: fonts, ink: ink)
+            view.typingAttributes = [.font: fonts.plain, .foregroundColor: ink]
             view.selectedRange = selection
         }
 
@@ -81,6 +83,7 @@ import SwiftUI
             var colouredAs: String?
             var dark: Bool
             var typeSize: DynamicTypeSize
+            var ink: UIColor
         }
 
         final class Coordinator: NSObject, UITextViewDelegate {

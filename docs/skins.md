@@ -213,7 +213,8 @@ behind it. Between and beside them the picture is as sharp as it was painted.
 Numbers out of range are held to what still draws well. A scene is numbers and colours, never
 code. The picture stops moving when the window is not the active one, when the system asks for
 reduced motion and when **Motion** is off in **Customize**. On Linux and Windows the
-same picture shows still, behind a plain veil. A paired iPhone takes the skin's colours alone.
+same picture shows still, behind a plain veil. A paired iPhone shows the scene on its Home, and the
+skin's glass, colours and heading face everywhere.
 
 The glass thickens until body text keeps 7:1 against the brightest and the darkest thing the
 picture holds. A picture without blown-out whites in the light theme, or deep blacks in it, keeps

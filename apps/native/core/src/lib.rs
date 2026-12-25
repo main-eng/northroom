@@ -32,6 +32,7 @@ pub mod long;
 mod media;
 pub mod menus;
 pub mod mesh;
+mod metal;
 pub mod model;
 pub mod model_still;
 pub mod motion;

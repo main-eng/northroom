@@ -90,7 +90,11 @@ public final class Phone {
     public internal(set) var state = State.connecting
     public private(set) var sessions: [Session] = []
     /// The computer's skin for the phone's light and dark looks, once it has said (`Skin`).
-    public private(set) var looks: (light: Look, dark: Look)?
+    public internal(set) var looks: Looks?
+    /// The skin it said last, whose files may still be on their way.
+    @ObservationIgnored var looksComing: Looks?
+    /// Those files.
+    let gallery = Gallery()
     /// The watched terminal's screen, once the computer has sent it.
     public private(set) var screen: Screen?
     /// Set when the watched session ended.
@@ -179,7 +183,7 @@ public final class Phone {
     /// The wait for typing to pause in each page, after which what was typed goes.
     @ObservationIgnored var pagePauses: [String: Task<Void, Never>] = [:]
 
-    private let keep = Keep()
+    let keep = Keep()
     private var link: Link?
     /// Counts the connections begun. One that ends after a newer was begun changes nothing: an
     /// old one failing must not say the computer can't be reached while the new one holds.
@@ -219,6 +223,7 @@ public final class Phone {
         bar = keep.bar
         notes = keep.notes
         agent = keep.agent
+        looks = keep.looks
     }
 
     // MARK: Pairing and connecting
@@ -288,6 +293,8 @@ public final class Phone {
         unread = []
         // The next computer says its own skin, or the phone keeps the system's colours.
         looks = nil
+        looksComing = nil
+        gallery.empty()
     }
 
     private func drop() async {
@@ -390,7 +397,9 @@ public final class Phone {
         case .sessions(let running):
             sessions = running
             noteChanges(in: running)
-        case .look(let light, let dark): looks = (light, dark)
+        case .look(let said): tookLooks(said)
+        case .art(let name, let from, let size, let piece): tookArt(name, from: from, size: size, piece)
+        case .noArt(let name): noArt(name)
         case .screen(let session, let shown) where session == watching?.session: screen = shown
         case .gone(let session) where session == watching?.session: gone = true
         case .started(let session):

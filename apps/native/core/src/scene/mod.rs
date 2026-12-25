@@ -4,6 +4,7 @@
 //! own frame for it, says where its panes are, and draws only words and controls over the glass
 //! (`view::View`).
 
+pub mod sent;
 mod view;
 
 pub use view::{Frame, View};
@@ -37,6 +38,11 @@ impl Pixels {
             && self.height > 0
             && self.bgra.len() == self.width as usize * self.height as usize * 4
     }
+
+    /// Half the size each way, each pixel the mean of the four it stands for.
+    pub(crate) fn halved(&self) -> Self {
+        halved(self)
+    }
 }
 
 /// What a skin gives the scene.
@@ -55,6 +61,22 @@ pub struct Art {
 pub struct Air {
     pub moves: Moves,
     pub light: Light,
+}
+
+/// The light on a pane's rim, over a dark ground and over a light one.
+const RIM_DARK: f32 = 0.20;
+const RIM_LIGHT: f32 = 0.70;
+
+/// The light a pane's rim catches and how bright it is, over glass tinted `ground`: the theme's
+/// lightest colour, which is its `ink` on a dark ground and what it `raised` on a light one.
+pub fn rim(ground: [f32; 3], ink: [f32; 3], raised: [f32; 3]) -> [f32; 4] {
+    let bright = |colour: [f32; 3]| colour.iter().sum::<f32>();
+    let ([r, g, b], strength) = if bright(ink) > bright(ground) {
+        (ink, RIM_DARK)
+    } else {
+        (raised, RIM_LIGHT)
+    };
+    [r, g, b, strength]
 }
 
 /// A pane of glass, in pixels of the window.
@@ -444,9 +466,20 @@ fn halved(pixels: &Pixels) -> Pixels {
     }
 }
 
-/// The shader's `Scene`, number by number.
+/// The shader's `Scene` of `laid`, number by number.
 fn numbers(laid: &Laid, stage: &Stage, moment: Moment) -> [f32; FLOATS] {
-    let Air { moves, light: day } = &laid.air;
+    numbered(laid.size, &laid.air, laid.night.is_some(), stage, moment)
+}
+
+/// `numbers` of a picture `size` pixels large, with a `both`: the night's beside the day's.
+fn numbered(
+    size: (u32, u32),
+    air: &Air,
+    both: bool,
+    stage: &Stage,
+    moment: Moment,
+) -> [f32; FLOATS] {
+    let Air { moves, light: day } = air;
     let mut numbers = [0.0; FLOATS];
     let mut at = 0;
     let mut put = |values: &[f32]| {
@@ -456,8 +489,8 @@ fn numbers(laid: &Laid, stage: &Stage, moment: Moment) -> [f32; FLOATS] {
     put(&[
         stage.width as f32,
         stage.height as f32,
-        laid.size.0 as f32,
-        laid.size.1 as f32,
+        size.0 as f32,
+        size.1 as f32,
     ]);
     put(&moment.pointer);
     put(&[moment.seconds, stage.scale]);
@@ -468,7 +501,7 @@ fn numbers(laid: &Laid, stage: &Stage, moment: Moment) -> [f32; FLOATS] {
     put(&moves.drift);
     put(&moves.drift_colour);
     put(&[1.0]);
-    let night = if laid.night.is_some() { day.night } else { 0.0 };
+    let night = if both { day.night } else { 0.0 };
     put(&[moves.sway[0], moves.sway[1], moves.parallax, night]);
     put(&[stage.tint[0], stage.tint[1], stage.tint[2], stage.veil]);
     put(&stage.edge);

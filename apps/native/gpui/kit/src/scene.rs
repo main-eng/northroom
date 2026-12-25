@@ -26,9 +26,6 @@ const EDGE: f32 = 6.0;
 pub(crate) const APART: f32 = GAP / 2.0;
 /// A pane's corners, and the message box's (`controls::input`).
 pub const RADIUS: f32 = 12.0;
-/// The light on a pane's rim, over a dark ground and over a light one.
-pub(crate) const RIM_DARK: f32 = 0.20;
-pub(crate) const RIM_LIGHT: f32 = 0.70;
 /// The picture is read at the most detail a window shows of it.
 const DETAIL: u32 = 3840;
 /// The depth needs no more pixels than this.
@@ -291,15 +288,12 @@ pub fn lay(window: &mut Window) {
         size: window.viewport_size(),
     };
     let tint: gpui::Rgba = color(Token::Ground).into();
-    let ink: gpui::Rgba = color(Token::Foreground).into();
-    let dark = ink.r + ink.g + ink.b > tint.r + tint.g + tint.b;
-    // The theme's lightest colour is its text on a dark ground, and its raised one on a light.
-    let (light, strength) = if dark {
-        (ink, RIM_DARK)
-    } else {
-        (color(Token::Popover).into(), RIM_LIGHT)
-    };
-    let edge = [light.r, light.g, light.b, strength];
+    let parts = |colour: gpui::Rgba| [colour.r, colour.g, colour.b];
+    let edge = northroom_core::scene::rim(
+        parts(tint),
+        parts(color(Token::Foreground).into()),
+        parts(color(Token::Popover).into()),
+    );
     let moves = crate::nr::nr_skin_effects().motion && crate::motion::theme_moves(window);
     let scale = window.scale_factor();
     let pixels = |points: Pixels| (f32::from(points) * scale).round().max(0.0) as u32;

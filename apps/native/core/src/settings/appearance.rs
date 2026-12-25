@@ -819,9 +819,20 @@ impl Settings {
     pub fn backdrop(&self, mode: Mode) -> Option<Backdrop> {
         let chosen = self.folder_skin()?;
         let scene = chosen.shown_scene(mode, self.sky());
-        let picture = scene.painted.picture?;
-        let reading = skin::reading(&picture)?;
-        let glass = skin::is_scene(&picture);
+        let glass = skin::is_scene(scene.painted.picture.as_deref()?);
+        self.behind(&chosen, &scene, mode, glass)
+    }
+
+    /// The picture of `scene`, which is `chosen`'s, as text in `mode` stands on it, through
+    /// `glass` or on the picture as it is; `None` until it has been read.
+    pub(crate) fn behind(
+        &self,
+        chosen: &Skin,
+        scene: &skin::ShownScene,
+        mode: Mode,
+        glass: bool,
+    ) -> Option<Backdrop> {
+        let reading = skin::reading(scene.painted.picture.as_deref()?)?;
         // Two pictures at once are measured as they show, one through the other.
         let night = scene.painted.night.as_deref().and_then(skin::reading);
         let worst = match night {

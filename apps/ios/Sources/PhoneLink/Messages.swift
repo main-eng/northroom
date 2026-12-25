@@ -98,6 +98,8 @@ public enum Ask: Equatable, Sendable {
     /// Reads up to `length` bytes from byte `from` of the 3D model `file` made ready to draw
     /// here (`ModelScene`). Only of a computer whose `can` lists `models`.
     case scene(file: String, from: Int, length: Int)
+    /// Up to `length` bytes from byte `from` of the file the last look calls `name` (`Looks.art`).
+    case art(name: String, from: Int, length: Int)
 
     /// The message as the JSON the computer reads.
     public func encoded() -> Data {
@@ -222,6 +224,8 @@ public enum Ask: Equatable, Sendable {
         case .model(let file): fields = ["type": "model", "file": file]
         case .scene(let file, let from, let length):
             fields = ["type": "scene", "file": file, "from": from, "length": length]
+        case .art(let name, let from, let length):
+            fields = ["type": "art", "name": name, "from": from, "length": length]
         }
         // Strings and whole numbers always encode.
         return (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data()
@@ -412,21 +416,100 @@ public struct Asked: Codable, Equatable, Sendable {
     }
 }
 
-/// The colours the computer's skin draws a session's states and its accent in, each `#rrggbb`
-/// (ADR-0027), for one of the phone's looks.
+/// The computer's skin for one of the phone's looks (ADR-0027): the colours it draws a session's
+/// states and its accent in, each `#rrggbb`, and the rest of the theme from a computer that sends
+/// it whole.
 public struct Look: Codable, Equatable, Sendable {
     public var accent: String
     public var needsYou: String
     public var finished: String
     public var working: String
     public var idle: String
+    public var dress: Dress?
 
-    public init(accent: String, needsYou: String, finished: String, working: String, idle: String) {
+    public init(
+        accent: String, needsYou: String, finished: String, working: String, idle: String,
+        dress: Dress? = nil
+    ) {
         self.accent = accent
         self.needsYou = needsYou
         self.finished = finished
         self.working = working
         self.idle = idle
+        self.dress = dress
+    }
+}
+
+/// A theme in one of the phone's looks. Its files are named by what they hold (`Ask.art`).
+public struct Dress: Codable, Equatable, Sendable {
+    /// Every colour by its name, `#rrggbbaa`, as a widget's page has it on the computer.
+    public var colors: [String: String]
+    public var picture: Pictured?
+    /// The face of headings.
+    public var heading: String?
+
+    public init(colors: [String: String], picture: Pictured? = nil, heading: String? = nil) {
+        self.colors = colors
+        self.picture = picture
+        self.heading = heading
+    }
+}
+
+/// A theme's painting and the scene in it.
+public struct Pictured: Codable, Equatable, Sendable {
+    public var picture: String
+    /// How near each spot of it is.
+    public var depth: String?
+    /// The same place by night, while the day passes into it.
+    public var night: String?
+    /// The glass where the picture makes it worst for text, `#rrggbb`.
+    public var worst: String
+    /// The numbers the scene's shader reads. The first eight are the phone's own to fill in.
+    public var scene: [Float]
+
+    public init(
+        picture: String, depth: String? = nil, night: String? = nil, worst: String, scene: [Float]
+    ) {
+        self.picture = picture
+        self.depth = depth
+        self.night = night
+        self.worst = worst
+        self.scene = scene
+    }
+}
+
+/// The computer's skin for both of the phone's looks.
+public struct Looks: Codable, Equatable, Sendable {
+    public var light: Look
+    public var dark: Look
+    /// The one to keep to, `light` or `dark`, when the person chose it on the computer or left it
+    /// to the sun there; `nil` leaves it to the phone.
+    public var mode: String?
+    /// Whether the person lets themes move.
+    public var moves: Bool
+    /// The scenes' shader.
+    public var shader: String?
+
+    public init(
+        light: Look, dark: Look, mode: String? = nil, moves: Bool = true, shader: String? = nil
+    ) {
+        self.light = light
+        self.dark = dark
+        self.mode = mode
+        self.moves = moves
+        self.shader = shader
+    }
+
+    /// The names of the files the two are drawn with, each once: what is small first, so the
+    /// paintings are all that is waited for.
+    public var art: [String] {
+        let dresses = [light, dark].compactMap(\.dress)
+        let pictures = dresses.compactMap(\.picture)
+        let named =
+            [shader] + dresses.map(\.heading) + pictures.map(\.depth) + pictures.map(\.picture)
+            + pictures.map(\.night)
+        var once = Set<String>()
+        return named.compactMap { $0 }.filter { once.insert($0).inserted }
     }
 }
 
@@ -551,6 +634,9 @@ public struct LivePage: Decodable, Equatable, Sendable {
 public struct PinnedPage: Decodable, Equatable, Identifiable, Sendable {
     public var path: String
     public var cells: Cells
+    /// What it stands on, when the person chose that: `glass`, `solid`, `none` or any CSS
+    /// background (docs/widgets.md).
+    public var background: String?
 
     /// The page of Home it is on, its top left cell there, and how many it has across and down.
     public struct Cells: Decodable, Equatable, Sendable {
@@ -569,9 +655,10 @@ public struct PinnedPage: Decodable, Equatable, Identifiable, Sendable {
         }
     }
 
-    public init(path: String, cells: Cells) {
+    public init(path: String, cells: Cells, background: String? = nil) {
         self.path = path
         self.cells = cells
+        self.background = background
     }
 
     /// A file is pinned once.
@@ -803,7 +890,7 @@ public enum Tell: Equatable, Sendable {
     case refused(why: String)
     case sessions([Session])
     /// The computer's skin, for the phone's light and dark looks.
-    case look(light: Look, dark: Look)
+    case look(Looks)
     case receipt(token: String, ok: Bool, value: String?)
     case screen(session: String, Screen)
     case gone(session: String)
@@ -884,6 +971,10 @@ public enum Tell: Equatable, Sendable {
     case noModel(file: String)
     /// Bytes of the 3D model `file` made ready to draw, from byte `from`, and the whole's `size`.
     case scene(file: String, from: Int, size: Int, Data)
+    /// Bytes of the theme's file `name` from byte `from`, and the whole's `size`.
+    case art(name: String, from: Int, size: Int, Data)
+    /// The theme in use has no file of this name.
+    case noArt(name: String)
     /// `file` is no 3D model, or cannot be drawn.
     case noScene(file: String)
 
@@ -948,6 +1039,9 @@ public enum Tell: Equatable, Sendable {
         var reload: Bool?
         var light: Look?
         var dark: Look?
+        var mode: String?
+        var moves: Bool?
+        var shader: String?
         var still: String?
         var drawing: Bool?
     }
@@ -997,7 +1091,18 @@ public enum Tell: Equatable, Sendable {
         case ("sessions", _, _): self = .sessions(wire.sessions ?? [])
         case ("look", _, _):
             guard let light = wire.light, let dark = wire.dark else { return nil }
-            self = .look(light: light, dark: dark)
+            self = .look(
+                Looks(
+                    light: light, dark: dark, mode: wire.mode, moves: wire.moves ?? false,
+                    shader: wire.shader))
+        case ("art", _, _):
+            guard let name = wire.name, let data = Data(base64Encoded: wire.data ?? "") else {
+                return nil
+            }
+            self = .art(name: name, from: wire.from ?? 0, size: wire.size ?? 0, data)
+        case ("no-art", _, _):
+            guard let name = wire.name else { return nil }
+            self = .noArt(name: name)
         case ("screen", let session?, let screen?): self = .screen(session: session, screen)
         case ("gone", let session?, _): self = .gone(session: session)
         case ("started", let session?, _): self = .started(session: session)

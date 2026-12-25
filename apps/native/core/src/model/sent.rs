@@ -128,68 +128,19 @@ pub fn shader() -> Result<&'static Shader, Undrawn> {
 /// table at textures and samplers 0 and 1, and the five maps at 2 to 6. The corners come in as
 /// the vertex stage's input, which a device reads from buffer 2.
 fn translate() -> Result<Shader, String> {
-    use naga::back::msl;
-    let module = naga::front::wgsl::parse_str(include_str!("shade.wgsl"))
-        .map_err(|error| format!("the shader did not read: {error}"))?;
-    let info = naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::empty(),
-    )
-    .validate(&module)
-    .map_err(|error| format!("the shader is not valid: {error:?}"))?;
-    let slot = |group: u32, binding: u32| naga::ResourceBinding { group, binding };
-    let mut resources = std::collections::BTreeMap::new();
-    let buffer = |at: u8| msl::BindTarget {
-        buffer: Some(at),
-        ..Default::default()
-    };
-    let texture = |at: u8| msl::BindTarget {
-        texture: Some(at),
-        ..Default::default()
-    };
-    let sampler = |at: u8| msl::BindTarget {
-        sampler: Some(msl::BindSamplerTarget::Resource(at)),
-        ..Default::default()
-    };
-    resources.insert(slot(0, 0), buffer(0));
-    resources.insert(slot(1, 0), buffer(1));
-    for (index, binding) in [1u32, 3].into_iter().enumerate() {
-        resources.insert(slot(0, binding), texture(index as u8));
-        resources.insert(slot(0, binding + 1), sampler(index as u8));
+    use crate::metal::Slot;
+    let mut slots = vec![((0, 0), Slot::Buffer(0)), ((1, 0), Slot::Buffer(1))];
+    for (index, binding) in [(0, 1), (1, 3)] {
+        slots.push(((0, binding), Slot::Texture(index)));
+        slots.push(((0, binding + 1), Slot::Sampler(index)));
     }
     for map in 0..5u8 {
         let binding = 1 + u32::from(map) * 2;
-        resources.insert(slot(1, binding), texture(2 + map));
-        resources.insert(slot(1, binding + 1), sampler(2 + map));
+        slots.push(((1, binding), Slot::Texture(2 + map)));
+        slots.push(((1, binding + 1), Slot::Sampler(2 + map)));
     }
-    let entry = msl::EntryPointResources {
-        resources,
-        ..Default::default()
-    };
-    let options = msl::Options {
-        lang_version: (2, 4),
-        per_entry_point_map: ["vertex", "fragment"]
-            .into_iter()
-            .map(|name| (name.to_owned(), entry.clone()))
-            .collect(),
-        ..Default::default()
-    };
-    // The corners come through the vertex stage's own input, which a device describes.
-    let pipeline = msl::PipelineOptions::default();
-    let (source, translated) = msl::write_string(&module, &info, &options, &pipeline)
-        .map_err(|error| format!("the shader did not translate: {error}"))?;
-    let named = |at: usize| {
-        translated
-            .entry_point_names
-            .get(at)
-            .and_then(|name| name.as_ref().ok())
-            .cloned()
-            .ok_or_else(|| "the shader names no function".to_owned())
-    };
-    let (vertex, fragment) = match module.entry_points.first().map(|entry| entry.stage) {
-        Some(naga::ShaderStage::Vertex) => (named(0)?, named(1)?),
-        _ => (named(1)?, named(0)?),
-    };
+    let (source, [vertex, fragment]) =
+        crate::metal::translated(include_str!("shade.wgsl"), &slots, ["vertex", "fragment"])?;
     Ok(Shader {
         source,
         vertex,

@@ -18,38 +18,42 @@ struct InboxScreen: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                ForEach(needing) { session in
-                    NeedsCard(session: session) { path.append(session.id) }
-                        .listRowInsets(EdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10))
-                        .listRowSeparator(.hidden)
-                }
-                ForEach(working) { session in
-                    Button { path.append(session.id) } label: { WorkingRow(session: session) }
-                        .buttonStyle(.plain)
-                        .edgeToEdge()
-                }
-                ForEach(notes) { note in
-                    Button { open(note) } label: { InboxRow(note: note, running: running(note)) }
-                        .buttonStyle(.plain)
-                        .edgeToEdge()
+                Group {
+                    ForEach(needing) { session in
+                        NeedsCard(session: session) { path.append(session.id) }
+                            .listRowInsets(EdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10))
+                            .listRowSeparator(.hidden)
+                    }
+                    ForEach(working) { session in
+                        Button { path.append(session.id) } label: { WorkingRow(session: session) }
+                            .buttonStyle(.plain)
+                            .edgeToEdge()
+                    }
+                    ForEach(notes) { note in
+                        Button { open(note) } label: { InboxRow(note: note, running: running(note)) }
+                            .buttonStyle(.plain)
+                            .edgeToEdge()
+                            .swipeActions {
+                                Button("Clear", systemImage: "trash", role: .destructive) { clear(note) }
+                            }
+                    }
+                    ForEach(remaining) { session in
+                        Button { path.append(session.id) } label: {
+                            SessionRow(session: session).padding(.horizontal, 16).padding(.vertical, 10)
+                                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).edgeToEdge()
                         .swipeActions {
-                            Button("Clear", systemImage: "trash", role: .destructive) { clear(note) }
-                        }
-                }
-                ForEach(remaining) { session in
-                    Button { path.append(session.id) } label: {
-                        SessionRow(session: session).padding(.horizontal, 16).padding(.vertical, 10)
-                            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain).edgeToEdge()
-                    .swipeActions {
-                        Button("Clear", systemImage: "trash", role: .destructive) {
-                            cleared.insert(session.id)
+                            Button("Clear", systemImage: "trash", role: .destructive) {
+                                cleared.insert(session.id)
+                            }
                         }
                     }
                 }
+                .skinnedRows()
             }
             .listStyle(.plain)
+            .onGround()
             .overlay {
                 if needing.isEmpty && working.isEmpty && remaining.isEmpty && notes.isEmpty { empty }
             }
@@ -225,7 +229,7 @@ private struct InboxRow: View {
 
     private var dot: Color {
         if running?.activity == .needsYou { return skin.needsYou }
-        return note.read ? .clear : .accentColor
+        return note.read ? .clear : skin.accent ?? .accentColor
     }
 
     /// What the session said last, or what it came to and what was asked of it.

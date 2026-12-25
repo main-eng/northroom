@@ -44,6 +44,8 @@ struct WordsLook: Equatable {
     var line: Double
     var muted = false
     var struck = false
+    /// The theme's own face, by its file's name (`Gallery`), in the app's place.
+    var face: String?
 
     /// The computer's page sets body text at 15 points; a phone's reads best at 17, the size
     /// the system's body text is.
@@ -93,10 +95,13 @@ private struct BlocksView: View {
 private struct TitleRow: View {
     let page: PageModel
     let file: String
+    @Environment(\.skin) private var skin
 
     var body: some View {
-        WordsField(
-            page: page, file: file, spot: .title, words: Words(text: page.title), look: .title,
+        var look = WordsLook.title
+        look.face = skin.dress?.heading
+        return WordsField(
+            page: page, file: file, spot: .title, words: Words(text: page.title), look: look,
             editable: page.titled
         )
         .accessibilityAddTraits(.isHeader)
@@ -137,7 +142,7 @@ private struct BlockRow: View {
             )
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            .background(Ground.pageCode.color, in: RoundedRectangle(cornerRadius: 6))
+            .background(Ground.pageCode, in: RoundedRectangle(cornerRadius: 6))
             .padding(.vertical, 6)
         case .divider:
             Divider().padding(.vertical, 10)
@@ -184,7 +189,7 @@ private struct BlockRow: View {
                 phone.stepped(in: file)
             } label: {
                 Image(systemName: done ? "checkmark.square.fill" : "square")
-                    .foregroundStyle(done ? Color.accentColor : .secondary)
+                    .foregroundStyle(done ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("To-do")
@@ -250,6 +255,7 @@ private struct TableBlock: View {
         @Environment(Phone.self) private var phone
         @Environment(\.dynamicTypeSize) private var typeSize
         @Environment(\.colorScheme) private var scheme
+        @Environment(\.skin) private var skin
 
         func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -275,18 +281,19 @@ private struct TableBlock: View {
             view.keys = keys
             let shown = Shown(
                 words: words, look: look, typeSize: typeSize, colours: colours,
-                dark: scheme == .dark)
+                dark: scheme == .dark, inks: Inks(skin))
             if coordinator.shown != shown {
                 let selection = view.selectedRange
                 view.attributedText = Attributed.words(
-                    words, look: look, traits: view.traitCollection,
+                    words, look: look, traits: view.traitCollection, inks: shown.inks,
                     colours: colours.map { ($0.inked(dark: shown.dark), colouredAs ?? words.text) })
                 coordinator.shown = shown
                 if view.isFirstResponder {
                     view.selectedRange = NSRange(
                         location: min(selection.location, words.length), length: 0)
                 }
-                view.typingAttributes = Attributed.plain(look: look, traits: view.traitCollection)
+                view.typingAttributes = Attributed.plain(
+                    look: look, traits: view.traitCollection, inks: shown.inks)
                 view.invalidateIntrinsicContentSize()
             }
             if let asked = page.asked, asked.spot == spot {
@@ -319,6 +326,7 @@ private struct TableBlock: View {
             var typeSize: DynamicTypeSize
             var colours: CodeColours?
             var dark: Bool
+            var inks: Inks
         }
 
         final class Coordinator: NSObject, UITextViewDelegate {
@@ -403,7 +411,7 @@ private struct TableBlock: View {
                 }
                 if view.text.isEmpty {
                     view.typingAttributes = Attributed.plain(
-                        look: field.look, traits: view.traitCollection)
+                        look: field.look, traits: view.traitCollection, inks: Inks(field.skin))
                 }
                 view.invalidateIntrinsicContentSize()
                 field.phone.stepped(in: field.file)
@@ -506,20 +514,22 @@ private struct TableBlock: View {
     }
 
     /// Words as attributed text, in the page's faces.
-    enum Attributed {
+    @MainActor enum Attributed {
         /// How words in `look` are set where nothing marks them.
-        static func plain(look: WordsLook, traits: UITraitCollection) -> [NSAttributedString.Key:
-            Any]
+        static func plain(look: WordsLook, traits: UITraitCollection, inks: Inks)
+            -> [NSAttributedString.Key: Any]
         {
             let size = UIFontMetrics(forTextStyle: .body).scaledValue(
                 for: look.size, compatibleWith: traits)
-            let font = Faces.uiFont(size: size, weight: look.weight, mono: look.mono)
+            let font =
+                look.face.flatMap { Gallery.face(named: $0, size: size) }.map { $0 as UIFont }
+                ?? Faces.uiFont(size: size, weight: look.weight, mono: look.mono)
             let paragraph = NSMutableParagraphStyle()
             paragraph.minimumLineHeight = (size * look.line).rounded()
             paragraph.maximumLineHeight = paragraph.minimumLineHeight
             var attributes: [NSAttributedString.Key: Any] = [
                 .font: font, .paragraphStyle: paragraph,
-                .foregroundColor: look.muted ? UIColor.secondaryLabel : UIColor.label,
+                .foregroundColor: look.muted ? inks.muted : inks.text,
                 .baselineOffset: (paragraph.minimumLineHeight - font.lineHeight) / 4,
             ]
             if look.struck { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
@@ -529,15 +539,15 @@ private struct TableBlock: View {
         /// `words` set in `look`, and a code block's source in its colours: runs, and the source
         /// they are of.
         static func words(
-            _ words: Words, look: WordsLook, traits: UITraitCollection,
+            _ words: Words, look: WordsLook, traits: UITraitCollection, inks: Inks,
             colours: (inked: Inked, of: String)? = nil
         ) -> NSAttributedString {
-            let plain = plain(look: look, traits: traits)
+            let plain = plain(look: look, traits: traits, inks: inks)
             let text = NSMutableAttributedString(string: words.text, attributes: plain)
             if let colours, let font = plain[.font] as? UIFont {
                 let spans = colours.inked.spans(over: words.text, colouredAs: colours.of)
                 let bold = Faces.uiFont(size: font.pointSize, weight: 700, mono: look.mono)
-                CodeInk.apply(spans, to: text, fonts: (font, bold), ink: .label)
+                CodeInk.apply(spans, to: text, fonts: (font, bold), ink: inks.text)
             }
             let size = UIFontMetrics(forTextStyle: .body).scaledValue(
                 for: look.size, compatibleWith: traits)
@@ -546,12 +556,12 @@ private struct TableBlock: View {
                 guard mark.from >= 0, NSMaxRange(range) <= text.length, range.length > 0 else {
                     continue
                 }
-                text.addAttributes(marked(mark, look: look, size: size), range: range)
+                text.addAttributes(marked(mark, look: look, size: size, inks: inks), range: range)
             }
             return text
         }
 
-        private static func marked(_ mark: WordMark, look: WordsLook, size: Double)
+        private static func marked(_ mark: WordMark, look: WordsLook, size: Double, inks: Inks)
             -> [NSAttributedString.Key: Any]
         {
             let weight = mark.bold ? max(look.weight + 200, 700) : look.weight
@@ -559,13 +569,13 @@ private struct TableBlock: View {
                 size: mark.code ? size * 0.92 : size, weight: weight, mono: mark.code || look.mono)
             if mark.italic || mark.image { font = Faces.slanted(font) }
             var attributes: [NSAttributedString.Key: Any] = [.font: font]
-            if mark.code { attributes[.backgroundColor] = UIColor.secondarySystemFill }
+            if mark.code { attributes[.backgroundColor] = inks.fill }
             if mark.strike { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             if mark.link != nil {
                 attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                attributes[.underlineColor] = UIColor.label.withAlphaComponent(0.4)
+                attributes[.underlineColor] = inks.text.withAlphaComponent(0.4)
             }
-            if mark.image { attributes[.foregroundColor] = UIColor.secondaryLabel }
+            if mark.image { attributes[.foregroundColor] = inks.muted }
             return attributes
         }
     }

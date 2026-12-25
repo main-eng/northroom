@@ -565,6 +565,61 @@ impl Token {
     pub fn named(name: &str) -> Option<Token> {
         Self::ALL.into_iter().find(|token| token.name() == name)
     }
+
+    /// What the colour is to a page that stands on the skin's glass, a widget's here and on a
+    /// paired phone: the page's ground is the glass itself, and what stands out from it is a
+    /// little of the text's colour, so any page that takes the skin's colours is of glass without
+    /// knowing of it.
+    pub fn on_glass(self) -> OnGlass {
+        match self {
+            Token::Background | Token::Panel => OnGlass::Clear,
+            Token::Card | Token::PanelHeader => OnGlass::OfText(0.05),
+            Token::Muted | Token::Frame | Token::Secondary | Token::Input | Token::Field => {
+                OnGlass::OfText(0.08)
+            }
+            Token::Accent => OnGlass::OfText(0.12),
+            Token::Paper
+            | Token::Ink
+            | Token::OnAccent
+            | Token::Foreground
+            | Token::CardForeground
+            | Token::PopoverForeground
+            | Token::FieldForeground
+            | Token::Popover
+            | Token::SecondaryForeground
+            | Token::AccentForeground
+            | Token::MutedForeground
+            | Token::Primary
+            | Token::Ring
+            | Token::StatusInfo
+            | Token::PrimaryForeground
+            | Token::Cta
+            | Token::CtaForeground
+            | Token::Destructive
+            | Token::StatusSuccess
+            | Token::StatusWarning
+            | Token::StatusWarningForeground
+            | Token::StatusIdle
+            | Token::Added
+            | Token::Ground
+            | Token::Scene
+            | Token::Sheet
+            | Token::PanelSheet
+            | Token::TitleBar
+            | Token::Sidebar
+            | Token::Border => OnGlass::Itself,
+        }
+    }
+}
+
+/// `Token::on_glass`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OnGlass {
+    /// Nothing: the glass shows.
+    Clear,
+    /// This much of the text's colour.
+    OfText(f32),
+    Itself,
 }
 
 /// A colour a view names: a theme token, or a fixed `#rrggbb`. At the boundary it is the token

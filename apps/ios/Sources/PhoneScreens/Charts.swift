@@ -34,7 +34,7 @@ extension Phone {
         send(
             .chart(
                 file: key.file, sheet: key.sheet, chart: key.chart, width: width, height: height,
-                grounds: Ground.screen.grounds))
+                grounds: Ground.chart.grounds(in: looks)))
     }
 
     func tookChart(_ key: ChartKey, _ drawing: ChartDrawing?) {
@@ -92,6 +92,7 @@ struct ChartView: View {
     let size: CGSize
     @Environment(Phone.self) private var phone
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.skin) private var skin
 
     /// How long a size must hold before the chart is laid out for it: columns widen in steps
     /// as rows come.
@@ -106,7 +107,7 @@ struct ChartView: View {
                 x: canvas.width / drawing.width, y: canvas.height / drawing.height)
             for mark in drawing.marks { draw(mark, in: &context) }
         }
-        .background(Ground.screen.color)
+        .background(Ground.chart)
         .overlay {
             if drawing == nil { ProgressView() }
         }
@@ -140,10 +141,10 @@ struct ChartView: View {
             return colour
         }
         switch mark.ink {
-        case "ground": return Ground.screen.color
-        case "rule": return Color.primary.opacity(0.1)
-        case "muted": return .secondary
-        default: return .primary
+        case "ground": return Ground.chart.color(in: skin)
+        case "rule": return skin.line ?? Color.primary.opacity(0.1)
+        case "muted": return skin.muted ?? .secondary
+        default: return skin.text ?? .primary
         }
     }
 

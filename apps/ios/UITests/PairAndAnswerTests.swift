@@ -846,6 +846,112 @@ final class HomeTests: XCTestCase {
     }
 }
 
+/// The computer's theme on the phone, against a running Northroom whose theme changes while the
+/// phone looks on: the painting comes, the mode chosen there holds, another theme takes its place,
+/// and the last one is there at once when the app opens again.
+///
+/// Needs a computer showing Connect Device…. Pass its pairing link as `TEST_RUNNER_NR_PAIR_LINK`;
+/// without it the test is skipped. `NR_SETTINGS` is the path of that computer's settings file, on
+/// this Mac: the test writes over it.
+final class ThemeTests: XCTestCase {
+    @MainActor
+    func testTheComputersThemeIsWornAndFollowed() throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let link = given["NR_PAIR_LINK"], let url = URL(string: link),
+            let settings = given["NR_SETTINGS"]
+        else { throw XCTSkip("no pairing link or settings file given") }
+        continueAfterFailure = false
+        func choose(_ skin: String, _ mode: String) throws {
+            try #"{"appearance":{"theme":"\#(mode)","skin":"\#(skin)"}}"#
+                .write(toFile: settings, atomically: true, encoding: .utf8)
+        }
+        XCUIDevice.shared.appearance = .light
+        try choose("", "light")
+        let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES"]
+        app.launch()
+        XCUIDevice.shared.system.open(url)
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        if system.buttons["Open"].waitForExistence(timeout: 5) { system.buttons["Open"].tap() }
+        if system.buttons["Allow"].waitForExistence(timeout: 6) { system.buttons["Allow"].tap() }
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 40), "it opens on Home")
+
+        XCTAssertTrue(sees { $0.light > 0.75 }, "a plain light theme")
+        sleep(3)
+        keep("1 plain")
+        let plain = Seen.now()
+        try choose("ronin", "light")
+        XCTAssertTrue(sees { $0.differs(from: plain) && $0.light > 0.5 }, "its painting comes")
+        keep("2 a painting")
+        try choose("ronin", "dark")
+        XCTAssertTrue(sees { $0.light < 0.45 }, "dark there is dark here")
+        sleep(1)
+        keep("3 dark")
+        let dark = Seen.now()
+        try choose("spirit-forest", "dark")
+        XCTAssertTrue(sees { $0.differs(from: dark) }, "another theme takes its place")
+        sleep(1)
+        keep("4 another")
+        let last = Seen.now()
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(sees(within: 5) { !$0.differs(from: last) }, "the last theme is there at once")
+        keep("5 opened again")
+        try choose("", "light")
+        XCTAssertTrue(sees { !$0.differs(from: plain) }, "and goes")
+        keep("6 plain again")
+    }
+
+    /// Whether the screen comes to be as `right` says.
+    @MainActor
+    private func sees(within seconds: TimeInterval = 20, _ right: (Seen) -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if right(Seen.now()) { return true }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        return false
+    }
+
+    /// The colours of the screen, too small to read what is on it.
+    private struct Seen {
+        var colors: [Double] = []
+
+        @MainActor static func now() -> Seen {
+            let (wide, tall) = (9, 18)
+            var bytes = [UInt8](repeating: 0, count: wide * tall * 4)
+            guard let screen = XCUIScreen.main.screenshot().image.cgImage,
+                let small = CGContext(
+                    data: &bytes, width: wide, height: tall, bitsPerComponent: 8,
+                    bytesPerRow: wide * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return Seen() }
+            small.interpolationQuality = .medium
+            small.draw(screen, in: CGRect(x: 0, y: 0, width: wide, height: tall))
+            return Seen(colors: bytes.enumerated().filter { $0.offset % 4 < 3 }.map { Double($0.element) / 255 })
+        }
+
+        /// How light it is, 0 to 1.
+        var light: Double { colors.reduce(0, +) / Double(max(1, colors.count)) }
+
+        /// Whether it is another picture, not the same one with something drifting over it.
+        func differs(from other: Seen) -> Bool {
+            let apart = zip(colors, other.colors).map { abs($0 - $1) }
+            return apart.reduce(0, +) / Double(max(1, apart.count)) > 0.05
+        }
+    }
+
+    @MainActor
+    private func keep(_ name: String) {
+        let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        picture.name = name
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
+}
+
 /// The phone's bar, against a running Northroom whose Home has two pages: the second has a tab,
 /// and the person names it, takes Files out, puts a file in and moves it, which the file of the
 /// tabs then says. That file is then written on the computer, as an agent does, and the open app

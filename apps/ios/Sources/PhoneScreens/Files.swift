@@ -51,6 +51,7 @@ private struct FolderScreen: View {
         let listed = phone.folders[folder?.id ?? Phone.top]
         List(items(of: listed).filter { $0.kind != "terminal" }) { item in
             NavigationLink(value: item) { ItemRow(item: item) }
+                .skinnedRows(raised: true)
                 .contextMenu {
                     if !item.isFolder {
                         Button("Ask about this", systemImage: "text.bubble") { asking = item }
@@ -58,6 +59,7 @@ private struct FolderScreen: View {
                     }
                 }
         }
+        .onGround()
         .overlay { note(for: listed) }
         .navigationTitle(title(of: listed))
         #if os(iOS)
@@ -158,14 +160,16 @@ private struct ShareSheet: View {
 #endif
 
 /// Takes the bar off the top of a screen whose tab says where it is. What scrolls by does not run
-/// into the clock.
+/// into the clock: it goes under the ground it scrolls over.
 struct Barless: ViewModifier {
     var on = true
+    /// Whether anything is under the clock, on a screen whose ground is the open painting.
+    var covers = true
 
     func body(content: Content) -> some View {
         content
             .overlay(alignment: .top) {
-                if on { Color.clear.frame(height: 0).background(.bar, ignoresSafeAreaEdges: .top) }
+                if on { ClockGround().opacity(covers ? 1 : 0).animation(.easeInOut(duration: 0.2), value: covers) }
             }
             #if os(iOS)
                 .toolbar(on ? .hidden : .automatic, for: .navigationBar)

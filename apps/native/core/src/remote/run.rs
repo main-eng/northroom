@@ -421,7 +421,7 @@ impl AppDesk {
 }
 
 /// Up to `length` of `bytes` from byte `from`.
-fn piece_of(bytes: &[u8], from: u64, length: usize) -> Piece {
+pub(crate) fn piece_of(bytes: &[u8], from: u64, length: usize) -> Piece {
     let start = usize::try_from(from).map_or(bytes.len(), |from| from.min(bytes.len()));
     let end = start.saturating_add(length).min(bytes.len());
     Piece {
@@ -441,8 +441,12 @@ fn found_at(path: &str) -> Option<(bool, super::protocol::Stamp)> {
 }
 
 impl Desk for AppDesk {
-    fn look(&self) -> Option<crate::remote::protocol::Looks> {
-        crate::ffi::looks_for_devices()
+    fn look(&self) -> Option<Arc<crate::remote::protocol::Looks>> {
+        crate::remote::dress::looks()
+    }
+
+    fn art(&self, name: &str, from: u64, length: usize) -> Option<Piece> {
+        crate::remote::dress::piece(name, from, length)
     }
 
     fn resolve(&self, session: Option<&str>, path: &str) -> Option<String> {

@@ -25,6 +25,7 @@ struct SessionScreen: View {
                 // Until the computer says whether there is a history to read.
                 Reaching()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .onGround()
                     #if os(iOS)
                         .toolbar(.hidden, for: .tabBar)
                     #endif
@@ -85,6 +86,7 @@ struct ConversationScreen: View {
                             Task { await phone.readEarlier(of: session) }
                         }
                         .font(.footnote)
+                        .foregroundStyle(.tint)
                         .frame(maxWidth: .infinity)
                     }
                     ForEach(Array(said.parts.enumerated()), id: \.offset) { offset, part in
@@ -120,6 +122,7 @@ struct ConversationScreen: View {
                 }
             }
         }
+        .onGround()
         .navigationTitle(running?.agent.isEmpty == false ? running?.agent ?? "" : running?.name ?? "")
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

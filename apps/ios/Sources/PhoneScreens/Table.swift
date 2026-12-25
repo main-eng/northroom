@@ -82,7 +82,7 @@ private struct SheetGrid: View {
                         }
                     } header: {
                         line(head.columns.map { TableCell(text: $0, bold: true) }, row: nil)
-                            .background(.bar)
+                            .onBar()
                     }
                 }
                 .scrollTargetLayout()
@@ -245,8 +245,10 @@ private struct RowCard: View {
                         }
                         .accessibilityIdentifier("field \(column)")
                     }
+                    .skinnedRows()
                 }
                 .listStyle(.plain)
+                .onGround()
                 .navigationTitle("Row \(shown + 1)")
                 #if os(iOS)
                     .navigationBarTitleDisplayMode(.inline)

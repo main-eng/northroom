@@ -14,7 +14,7 @@ pub mod ffi;
 pub mod gltf;
 pub mod look;
 pub mod pack;
-mod picture;
+pub(crate) mod picture;
 pub mod sent;
 pub mod still;
 mod studio;

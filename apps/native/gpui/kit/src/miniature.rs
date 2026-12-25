@@ -16,7 +16,7 @@ use crate::platform::Pixels as Read;
 use crate::theme::{Token, color};
 use gpui::{App, Bounds, Hsla, Pixels, Rgba, Window, px};
 use northroom_core::Relock;
-use northroom_core::theme::{Mode, Oklch, Theme, oklch_to_srgb8};
+use northroom_core::theme::{Oklch, Theme, oklch_to_srgb8};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -352,17 +352,11 @@ struct Paints {
     text: Colour,
     keys: [Colour; KEYS],
     /// The light on a pane's rim and how bright, as `scene::lay` has it.
-    rim: (Colour, f32),
+    rim: [f32; 4],
 }
 
 impl Paints {
     fn of(theme: &Theme) -> Self {
-        let dark = theme.mode == Mode::Dark;
-        let light = if dark {
-            theme.foreground
-        } else {
-            theme.popover
-        };
         let stated: [Oklch; 8] = [
             theme.background,
             theme.surface,
@@ -371,7 +365,7 @@ impl Paints {
             theme.cta,
             theme.statuses.needs_you,
             theme.statuses.finished,
-            light,
+            theme.popover,
         ];
         let mut bytes: Vec<u8> = stated.into_iter().flat_map(oklch_to_srgb8).collect();
         crate::display::convert(&mut bytes, stated.len() as u32, 1, 3, [0, 1, 2]);
@@ -381,14 +375,7 @@ impl Paints {
             surface: at(1),
             text: at(2),
             keys: [at(3), at(4), at(5), at(6)],
-            rim: (
-                at(7),
-                if dark {
-                    crate::scene::RIM_DARK
-                } else {
-                    crate::scene::RIM_LIGHT
-                },
-            ),
+            rim: northroom_core::scene::rim(at(0), at(2), at(7)),
         }
     }
 }
@@ -487,7 +474,8 @@ impl Shot {
         glass: impl Fn(f32, f32) -> Colour,
     ) {
         let point = width as f32 / self.points;
-        let (light, bright) = paints.rim;
+        let [r, g, b, bright] = paints.rim;
+        let light = [r, g, b];
         self.each_pane(canvas, width, 26.0 * point, |pixel, (x, y), away, pane| {
             let inside = (0.5 - away).clamp(0.0, 1.0);
             let shade = 0.30 * (1.0 - inside) * (-away.max(0.0) / point * 0.16).exp();

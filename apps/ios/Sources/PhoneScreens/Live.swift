@@ -21,16 +21,67 @@ struct LiveViewHold {
 /// An HTML file of the computer's drive running as a live page (docs/phone-link.md, Live pages).
 struct LivePageView: View {
     let page: LivePage
-    /// Set for a page shown as a widget of Home, which it may look otherwise for: hears how tall
-    /// all it holds is, whenever that changes.
-    var asWidget: ((CGFloat) -> Void)?
+    /// Set for a page shown as a widget of Home.
+    var asWidget: Pinned?
     /// Opens what the page asks to open when it is pressed (`window.__nr.open`).
     let open: (String) -> Void
     @Environment(Phone.self) private var phone
 
+    /// What is a widget's alone: the theme it takes, and who hears how tall all it holds is,
+    /// whenever that changes.
+    struct Pinned {
+        var skin: WidgetSkin?
+        let tall: (CGFloat) -> Void
+    }
+
     var body: some View {
         // A page the computer runs anew, after the link came back, is a new web view.
         LiveWebView(page: page, asWidget: asWidget, open: open, phone: phone).id(page.live)
+    }
+}
+
+/// The theme as a widget's page takes it (docs/widgets.md): every colour as `--nr-<name>` on its
+/// root, and what it stands on where the person chose that.
+struct WidgetSkin: Equatable {
+    var colors: [String: String]
+    /// The CSS its own ground gives way to; `nil` where the page keeps its own.
+    var ground: String?
+
+    init?(_ skin: Skin, on background: String?) {
+        guard let dress = skin.dress else { return nil }
+        colors = dress.colors
+        let plain = { (name: String) in dress.colors[name].map { String($0.prefix(7)) } }
+        switch background {
+        case nil, "theme": ground = nil
+        // The card's glass is under the page, or the painting itself.
+        case "glass" where dress.picture != nil, "none": ground = "transparent"
+        case "glass", "solid":
+            ground = plain("panel")
+            // What the page paints with it keeps the panel's colour.
+            for name in ["panel", "background"] { colors[name] = plain(name) }
+        case let own?: ground = own
+        }
+    }
+
+    /// Puts it on the page's root, in place of what was put on before. A sheet of the app's has the
+    /// ground, so what the page says of itself is not lost.
+    var script: String {
+        """
+        ((colors, ground) => {
+          for (const name in colors) document.documentElement.style.setProperty("--nr-" + name, colors[name]);
+          const others = document.adoptedStyleSheets.filter((sheet) => sheet !== window.__nrGround);
+          if (ground === null) { document.adoptedStyleSheets = others; return }
+          const sheet = window.__nrGround = new CSSStyleSheet();
+          sheet.insertRule(":root {}");
+          sheet.insertRule("body { background: none !important }", 1);
+          sheet.cssRules[0].style.setProperty("background", ground, "important");
+          document.adoptedStyleSheets = [...others, sheet];
+        })(\(WidgetSkin.json(colors)), \(WidgetSkin.json(ground)))
+        """
+    }
+
+    private static func json(_ value: some Encodable) -> String {
+        (try? JSONEncoder().encode(value)).flatMap { String(data: $0, encoding: .utf8) } ?? "null"
     }
 }
 
@@ -80,6 +131,10 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
     var open: (String) -> Void
     /// Hears how tall what a widget holds is.
     private let asWidget: ((CGFloat) -> Void)?
+    /// The theme a widget takes.
+    var skin: WidgetSkin? {
+        didSet { if skin != oldValue { dress() } }
+    }
     /// When the person last pressed in the page, until it opens a file for that. The page can't
     /// say so itself: its scripts can post what they like.
     private var pressed: ContinuousClock.Instant?
@@ -96,11 +151,12 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
     private var guarded = false
 
     init(
-        page: LivePage, asWidget: ((CGFloat) -> Void)? = nil, phone: Phone,
+        page: LivePage, asWidget: LivePageView.Pinned? = nil, phone: Phone,
         open: @escaping (String) -> Void
     ) {
         self.page = page
-        self.asWidget = asWidget
+        self.asWidget = asWidget?.tall
+        skin = asWidget?.skin
         self.phone = phone
         self.open = open
         let forwarder = Forwarder()
@@ -131,6 +187,10 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
             controller.addUserScript(
                 WKUserScript(
                     source: LiveWeb.widgetScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+        if let skin = asWidget?.skin {
+            controller.addUserScript(
+                WKUserScript(source: skin.script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
         controller.add(forwarder, name: LiveWeb.bridge)
         webView = WKWebView(frame: .zero, configuration: configuration)
@@ -236,6 +296,12 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
         }
     }
 
+    /// Puts the theme on the page as it is. Without one it keeps the last, as when the link ends.
+    private func dress() {
+        guard let skin else { return }
+        webView.evaluateJavaScript(skin.script + "; null")
+    }
+
     // MARK: Navigation
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async
@@ -252,10 +318,16 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
         response.canShowMIMEType ? .allow : .cancel
     }
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // The theme may have changed since the web view was made, whose script has the first.
+        dress()
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         #if os(iOS)
-            // A page with no ground of its own stands on the web's, as on the computer.
-            webView.isOpaque = true
+            // A page with no ground of its own stands on the web's, as on the computer, and a widget
+            // on its card's.
+            webView.isOpaque = skin == nil
         #endif
     }
 
@@ -500,7 +572,7 @@ private final class Forwarder: NSObject, WKURLSchemeHandler, WKScriptMessageHand
 #if canImport(UIKit)
     private struct LiveWebView: UIViewRepresentable {
         let page: LivePage
-        let asWidget: ((CGFloat) -> Void)?
+        let asWidget: LivePageView.Pinned?
         let open: (String) -> Void
         let phone: Phone
 
@@ -508,13 +580,16 @@ private final class Forwarder: NSObject, WKURLSchemeHandler, WKScriptMessageHand
             LiveWeb(page: page, asWidget: asWidget, phone: phone, open: open)
         }
         func makeUIView(context: Context) -> WKWebView { context.coordinator.webView }
-        func updateUIView(_ view: WKWebView, context: Context) { context.coordinator.open = open }
+        func updateUIView(_ view: WKWebView, context: Context) {
+            context.coordinator.open = open
+            context.coordinator.skin = asWidget?.skin
+        }
         static func dismantleUIView(_ view: WKWebView, coordinator: LiveWeb) { coordinator.close() }
     }
 #else
     private struct LiveWebView: NSViewRepresentable {
         let page: LivePage
-        let asWidget: ((CGFloat) -> Void)?
+        let asWidget: LivePageView.Pinned?
         let open: (String) -> Void
         let phone: Phone
 
@@ -522,7 +597,10 @@ private final class Forwarder: NSObject, WKURLSchemeHandler, WKScriptMessageHand
             LiveWeb(page: page, asWidget: asWidget, phone: phone, open: open)
         }
         func makeNSView(context: Context) -> WKWebView { context.coordinator.webView }
-        func updateNSView(_ view: WKWebView, context: Context) { context.coordinator.open = open }
+        func updateNSView(_ view: WKWebView, context: Context) {
+            context.coordinator.open = open
+            context.coordinator.skin = asWidget?.skin
+        }
         static func dismantleNSView(_ view: WKWebView, coordinator: LiveWeb) { coordinator.close() }
     }
 #endif

@@ -35,6 +35,9 @@ struct FileScreen: View {
                 LivePageView(page: page) { asked in
                     linked = phone.path(of: asked, from: item).map(LinkedFile.init)
                 }
+                // Its own ground runs to the foot of the screen. The web view keeps what it holds
+                // clear of there.
+                .ignoresSafeArea(edges: .bottom)
             } else if typedAsLaidOut {
                 PageEditor(item: item)
             } else if phone.fetches[item.id] != nil {
@@ -43,6 +46,8 @@ struct FileScreen: View {
                 ProgressView()
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGround()
         // A tab says which file this is.
         .modifier(Barless(on: inTab && !undoes))
         .navigationTitle(item.title)

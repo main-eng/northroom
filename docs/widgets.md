@@ -137,8 +137,9 @@ kept but not shown. When you delete the file, the tabs follow Home again.
 
 - A widget is as wide as the phone and about as tall as on your computer. When its page holds more, it
   grows to show it, up to 900 points; after that it scrolls inside.
-- The page gets `data-nr-widget` there too, but no `--nr-` colours, so give each one a fallback:
-  `var(--nr-foreground, light-dark(#202722, #f0f4f1))`.
+- The page gets `data-nr-widget` and the `--nr-` colours there too, and stands on the theme's glass or
+  on the background you chose for it. With a computer on 1.16.0 there are no `--nr-` colours, so give
+  each one a fallback: `var(--nr-foreground, light-dark(#202722, #f0f4f1))`.
 - To tell a phone from a computer, ask `matchMedia("(hover: none)").matches`.
 
 ## Make a page work in a small space
@@ -164,7 +165,7 @@ Only a pinned view gets `data-nr-widget` on its root element. To follow the acti
 [skin](skins.md), use the colour names with a `--nr-` prefix. The colours update
 without reloading the page. Existing pages can keep their own colours.
 
-Under a skin with a picture on a Mac, a widget is a pane of glass over it. `--nr-background` and
+Under a skin with a picture on a Mac or an iPhone, a widget is a pane of glass over it. `--nr-background` and
 `--nr-panel` are clear there, so a widget that paints its ground with them shows the glass, and
 one with a colour of its own stays solid.
 

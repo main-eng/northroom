@@ -15,6 +15,9 @@ struct HomeScreen: View {
     /// The widgets in sight, or near enough to be drawn.
     @State private var drawn: Set<String> = []
     @State private var settings = false
+    /// Whether the cards were scrolled up over the painting, as far as the clock.
+    @State private var covered = false
+    @Environment(\.skin) private var skin
     /// The space around the widgets and between them.
     private static let space: CGFloat = 12
 
@@ -25,6 +28,12 @@ struct HomeScreen: View {
                     // Not a lazy stack: scrolled to where a card is about to leave, that one laid
                     // itself out without end.
                     VStack(spacing: HomeScreen.space) {
+                        if opening > 0 {
+                            Color.clear.frame(height: room.size.height * opening)
+                                .onGeometryChange(for: Bool.self) {
+                                    $0.frame(in: .scrollView(axis: .vertical)).maxY < 0
+                                } action: { covered = $0 }
+                        }
                         if isHome, phone.waiting > 0, lacks(.inbox) { waiting }
                         ForEach(widgets) { widget in
                             WidgetCard(widget: widget, least: least(in: room.size.height)) {
@@ -52,9 +61,9 @@ struct HomeScreen: View {
             .onAppear {
                 for widget in widgets where drawn.contains(widget.id) { phone.showWidget(widget.path) }
             }
-            .background(Color.homeGround)
+            .background { HomeGround().ignoresSafeArea() }
             .overlay { note }
-            .modifier(Barless())
+            .modifier(Barless(covers: opening == 0 || covered))
             // Back buttons read it.
             .navigationTitle(tab.title)
             .navigationDestination(item: $linked) { LinkedScreen(file: $0) }
@@ -63,6 +72,11 @@ struct HomeScreen: View {
     }
 
     private var isHome: Bool { tab.what == .home }
+
+    /// The share of the screen over the first card that is left to the theme's painting: the cards
+    /// are as wide as the phone, so it would show nowhere else. A widget that has a tab to itself
+    /// has all of it.
+    private var opening: CGFloat { skin.painting == nil || (!isHome && widgets.count == 1) ? 0 : 0.2 }
 
     /// Whether `card` is in sight or half a screen from it, and so runs.
     nonisolated private static func isNear(_ card: GeometryProxy) -> Bool {
@@ -90,7 +104,7 @@ struct HomeScreen: View {
             )
             .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
         }
-        .buttonStyle(.borderedProminent)
+        .modifier(Filled())
         .buttonBorderShape(.capsule)
     }
 
@@ -103,10 +117,7 @@ struct HomeScreen: View {
             }
             Button("Settings", systemImage: "gearshape") { settings = true }
         }
-        .foregroundStyle(.primary)
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.capsule)
-        .tint(.secondary)
+        .buttonStyle(FootButton())
         .padding(.vertical, 8)
     }
 
@@ -163,6 +174,21 @@ struct HomeScreen: View {
     }
 }
 
+/// A button under the widgets, on a small card of its own so that it reads over a painting.
+private struct FootButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        configuration.label
+            .padding(.horizontal, 18)
+            .frame(minHeight: 44)
+            .background { CardGround() }
+            .clipShape(shape)
+            .modifier(Rim(shape: shape))
+            .contentShape(shape)
+            .opacity(configuration.isPressed ? 0.6 : 1)
+    }
+}
+
 /// One pinned page, as wide as the phone and about as tall as it is on the computer, or as tall as
 /// what it holds.
 private struct WidgetCard: View {
@@ -171,21 +197,30 @@ private struct WidgetCard: View {
     let least: CGFloat
     let open: (String) -> Void
     @Environment(Phone.self) private var phone
+    @Environment(\.skin) private var skin
 
     var body: some View {
         ZStack {
-            Color.homeCard
+            if widget.background != "none" { CardGround() }
             switch phone.lived[widget.path] {
             case .running(let page):
-                LivePageView(page: page, asWidget: { phone.holds[widget.path] = $0 }, open: open)
+                LivePageView(
+                    page: page,
+                    asWidget: LivePageView.Pinned(skin: WidgetSkin(skin, on: widget.background)) {
+                        phone.holds[widget.path] = $0
+                    },
+                    open: open)
             case .refused:
                 Text("\(widget.name) can’t be opened").font(.subheadline).foregroundStyle(.secondary)
             case .opening, nil: EmptyView()
             }
         }
         .frame(height: max(least, widget.height(holding: phone.holds[widget.path])))
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .clipShape(shape)
+        .modifier(Rim(shape: shape, on: widget.background != "none"))
     }
+
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 22, style: .continuous) }
 }
 
 extension PinnedPage {
@@ -241,6 +276,8 @@ struct LinkedScreen: View {
                         ProgressView()
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onGround()
                 .modifier(Barless(on: inTab))
                 .navigationTitle(file.title)
                 #if os(iOS)

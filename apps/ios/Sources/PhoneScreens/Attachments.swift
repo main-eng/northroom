@@ -119,6 +119,7 @@ struct MessageComposer: View {
                         Task { await draft.submit(phone: phone, send: send) }
                     } label: {
                         Image(systemName: "arrow.up.circle.fill").font(.system(size: 34))
+                            .foregroundStyle(.tint)
                             .frame(width: 44, height: 48)
                     }
                     .accessibilityLabel("Send")
@@ -126,6 +127,7 @@ struct MessageComposer: View {
                 } else if let stop {
                     Button(action: stop) {
                         Image(systemName: "stop.circle.fill").font(.system(size: 34))
+                            .foregroundStyle(.tint)
                             .frame(width: 44, height: 48)
                     }
                     .accessibilityLabel("Stop")
@@ -218,10 +220,12 @@ struct DrivePicker: View {
                         Button { picked(item) } label: { ItemRow(item: item) }.buttonStyle(.plain)
                     }
                 }
+                .skinnedRows(raised: true)
             } else if case .gone = phone.folders[folder?.id ?? Phone.top] {
                 Text("Folder unavailable")
             } else { ProgressView() }
         }
+        .onGround()
         .navigationTitle(folder?.name ?? "Drive")
         .task { await phone.list(folder: folder?.id) }
     }

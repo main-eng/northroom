@@ -6,7 +6,8 @@
 //! message means (`protocol`, written down for other people's devices in `docs/phone-link.md`),
 //! what a watched terminal looks like (`screen`), what a file's pages and tables look like (`pages`, `tables`),
 //! how a page (Markdown) is typed in as it is laid out (`blocks`),
-//! how an HTML file runs as a live page in a device's web view (`live`) and what to answer (`service`). `northroom-link`
+//! how an HTML file runs as a live page in a device's web view (`live`), the theme a device
+//! dresses in (`dress`) and what to answer (`service`). `northroom-link`
 //! only carries the bytes.
 
 pub mod alike;
@@ -19,6 +20,7 @@ pub mod code;
 pub mod colours;
 pub mod devices;
 pub mod done;
+pub mod dress;
 pub mod folders;
 pub mod host;
 pub mod install;

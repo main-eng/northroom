@@ -15,52 +15,59 @@ struct SettingsScreen: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    ForEach(phone.bar.tabs) { tab in
-                        // Not a list being edited, whose rows open nothing when pressed.
-                        NavigationLink(value: tab) {
-                            HStack {
-                                Label(tab.title, systemImage: tab.icon)
-                                Spacer()
-                                if tab.canGo {
-                                    Button("Remove \(tab.title)", systemImage: "minus.circle.fill") {
-                                        withAnimation { phone.changeTabs { $0.remove(tab.id) } }
+                Group {
+                    Section {
+                        ForEach(phone.bar.tabs) { tab in
+                            // Not a list being edited, whose rows open nothing when pressed.
+                            NavigationLink(value: tab) {
+                                HStack {
+                                    Label(tab.title, systemImage: tab.icon)
+                                    Spacer()
+                                    if tab.canGo {
+                                        Button("Remove \(tab.title)", systemImage: "minus.circle.fill") {
+                                            withAnimation { phone.changeTabs { $0.remove(tab.id) } }
+                                        }
+                                        .labelStyle(.iconOnly)
+                                        .buttonStyle(.borderless)
+                                        .foregroundStyle(.red)
                                     }
-                                    .labelStyle(.iconOnly)
-                                    .buttonStyle(.borderless)
-                                    .tint(.red)
                                 }
                             }
                         }
+                        .onMove { from, to in phone.changeTabs { $0.move(from: from, to: to) } }
+                    } header: {
+                        Heading("Tabs")
                     }
-                    .onMove { from, to in phone.changeTabs { $0.move(from: from, to: to) } }
-                } header: {
-                    Text("Tabs")
-                }
-                .disabled(!phone.changesTabs)
-                Section {
-                    ForEach(phone.bar.off) { tab in
-                        adding(tab.title, tab.icon) { withAnimation { phone.changeTabs { $0.add(tab.id) } } }
-                    }
-                    adding("Choose a File…", "doc.badge.plus") { choosing = true }
-                } footer: {
-                    Text(note)
-                }
-                .disabled(phone.bar.isFull || !phone.changesTabs)
-                Section(phone.computer?.name ?? "Computer") {
-                    Button("Forget This Computer", role: .destructive) { forgetting = true }
-                        .confirmationDialog(
-                            "Disconnect and remove this computer from the phone?",
-                            isPresented: $forgetting, titleVisibility: .visible
-                        ) {
-                            Button("Forget This Computer", role: .destructive) {
-                                dismiss()
-                                Task { await phone.forget() }
-                            }
+                    .disabled(!phone.changesTabs)
+                    Section {
+                        ForEach(phone.bar.off) { tab in
+                            adding(tab.title, tab.icon) { withAnimation { phone.changeTabs { $0.add(tab.id) } } }
                         }
-                    NavigationLink("Acknowledgments") { Acknowledgments() }
+                        adding("Choose a File…", "doc.badge.plus") { choosing = true }
+                    } footer: {
+                        Text(note)
+                    }
+                    .disabled(phone.bar.isFull || !phone.changesTabs)
+                    Section {
+                        Button("Forget This Computer", role: .destructive) { forgetting = true }
+                            .foregroundStyle(.red)
+                            .confirmationDialog(
+                                "Disconnect and remove this computer from the phone?",
+                                isPresented: $forgetting, titleVisibility: .visible
+                            ) {
+                                Button("Forget This Computer", role: .destructive) {
+                                    dismiss()
+                                    Task { await phone.forget() }
+                                }
+                            }
+                        NavigationLink("Acknowledgments") { Acknowledgments() }
+                    } header: {
+                        Heading(phone.computer?.name ?? "Computer")
+                    }
                 }
+                .skinnedRows(raised: true)
             }
+            .onGround()
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -104,6 +111,19 @@ struct SettingsScreen: View {
     }
 }
 
+/// What a part of Settings is called, in the theme's heading face when it has one.
+private struct Heading: View {
+    let words: String
+    @Environment(\.skin) private var skin
+
+    init(_ words: String) { self.words = words }
+
+    var body: some View {
+        // The system writes a heading over rows at 15 points.
+        if let face = skin.heading(15) { Text(words).font(face) } else { Text(words) }
+    }
+}
+
 /// The name and the symbol of one tab.
 private struct TabLook: View {
     let tab: BarTab
@@ -113,6 +133,7 @@ private struct TabLook: View {
     var body: some View {
         Form {
             TextField(tab.ownName, text: $name)
+                .skinnedRows(raised: true)
                 .accessibilityIdentifier("Name")
                 .onChange(of: name) { _, name in phone.changeTabs { $0.name(tab.id, name) } }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 52), spacing: 8)], spacing: 8) {
@@ -131,7 +152,9 @@ private struct TabLook: View {
                 }
             }
             .padding(.vertical, 6)
+            .skinnedRows(raised: true)
         }
+        .onGround()
         .navigationTitle(now.title)
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

@@ -3,13 +3,14 @@ import SwiftUI
 /// What the person said, on the right.
 struct Bubble: View {
     let text: String
+    @Environment(\.skin) private var skin
 
     var body: some View {
         Text(text)
             .textSelection(.enabled)
             .padding(.horizontal, 16).padding(.vertical, 11)
-            .foregroundStyle(.white)
-            .background(Color.accentColor, in: .bubble)
+            .foregroundStyle(skin.onAccent)
+            .background(skin.accent ?? .accentColor, in: .bubble)
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.leading, 44)
     }
@@ -18,17 +19,6 @@ struct Bubble: View {
 extension Shape where Self == RoundedRectangle {
     /// The shape of a message.
     static var bubble: RoundedRectangle { RoundedRectangle(cornerRadius: 22, style: .continuous) }
-}
-
-extension ShapeStyle where Self == Color {
-    /// What a message that is not the person's is filled with: a step off the background.
-    static var bubble: Color {
-        #if os(iOS)
-            Color(uiColor: .secondarySystemBackground)
-        #else
-            Color(nsColor: .controlBackgroundColor)
-        #endif
-    }
 }
 
 extension View {

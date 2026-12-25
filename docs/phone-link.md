@@ -35,7 +35,7 @@ Only for a computer whose `can` lists `lanes`; a device that opens none gets eve
 the one stream, as above. Northroom on a computer opens them, its phone does not.
 
 - Lane 0 carries conversations' logs (`log`), lane 1 files' contents (`write`, `upload`,
-  `bytes`, `scene`, `fetched`). Every other message stays where it was, whole. Order is kept
+  `bytes`, `scene`, `art`, `fetched`). Every other message stays where it was, whole. Order is kept
   within a lane and not between two.
 - Over QUIC the device opens one more bidirectional stream for each lane. Through SSH the lanes
   share the one connection.
@@ -117,6 +117,7 @@ northroom://pair?key=<64 hex>&code=<code>&name=<computer's name>&relay=<relay UR
 | `{"type":"chart","file":"<id>","sheet":0,"chart":1,"width":480,"height":288,"grounds":{…}}` | Ask what a chart of a sheet draws laid out this size, its data on these grounds (see Charts). Answered with `chart` or `no-chart`. Only for a computer whose `can` lists `charts`. |
 | `{"type":"model","file":"<id>"}` | Ask whether a file is a 3D model, and for its still (see Models). Answered with `model` or `no-model`. This and the one below are only for a computer whose `can` lists `models`. |
 | `{"type":"scene","file":"<id>","from":0,"length":1048576}` | Read a 3D model made ready to draw, a piece at a time (see Models). Answered with `scene` or `no-scene`. |
+| `{"type":"art","name":"<name>","from":0,"length":524288}` | Read a file of the theme that `look` names, a piece at a time (see Themes). Answered with `art` or `no-art`. |
 | `{"type":"colours","file":"<id>","grounds":{"light":"#ffffff","dark":"#000000"}}` | Ask for a source file shown as its text in its colours, moved to read on these grounds (see Code in its colours). Answered with `colours` or `no-colours`. Only for a computer whose `can` lists `colours`, which also takes `grounds` on `blocks` and `history`. |
 
 A device that is not paired may send only `pair`. Anything else, or a message that can't be
@@ -128,7 +129,7 @@ read, is answered with `refused` and the link closes.
 | ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `{"type":"welcome","host":"<computer's name>","version":"<its Northroom's>","can":["end","start-in","write","change","history"]}`           | The device may stay. `can` lists the messages the computer takes beyond the first set; a computer that sends no `can` is from before there were any, and takes none of them.                                                                                                                                                                                                                                   |
 | `{"type":"refused","why":"not-paired"}`                                                                                                     | The device may not, and the link closes. `why` is `not-paired`, `wrong-code` or `not-understood`.                                                                                                                                                                                                                                                                                                              |
-| `{"type":"look","light":{…},"dark":{…}}`                                                                                                    | The skin's colours (ADR-0027) for the device's light and dark looks: each `{"accent","needsYou","finished","working","idle"}`, `#rrggbb`. Sent before the first `sessions` and whenever the skin changes. A device that does not know it passes it by.                                                                                                                                                         |
+| `{"type":"look","light":{…},"dark":{…},"mode":"dark","moves":true,"shader":"<name>"}`                                                       | The theme (ADR-0027) for the device's light and dark looks: each `{"accent","needsYou","finished","working","idle"}`, `#rrggbb`, and `dress`, the rest of it (see Themes). Sent before the first `sessions` and whenever the theme changes. A device that does not know it passes it by.                                                                                                                       |
 | `{"type":"sessions","sessions":[…]}`                                                                                                        | Every open terminal, most urgent first, a shell at its prompt as `idle`. Sent after `hello` and whenever it changes.                                                                                                                                                                                                                                                                                           |
 | `{"type":"screen","session":"<id>","screen":{…}}`                                                                                           | The watched terminal's screen. Sent after `watch` and whenever it changes.                                                                                                                                                                                                                                                                                                                                     |
 | `{"type":"gone","session":"<id>"}`                                                                                                          | The watched session ended.                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -170,6 +171,8 @@ read, is answered with `refused` and the link closes.
 | `{"type":"no-model","file":"<id>"}`                                                                                                         | The file is no 3D model.                                                                                                                                                                                                                                                                                                                                                                                       |
 | `{"type":"scene","file":"<id>","from":0,"size":1638692,"data":"…"}`                                                                         | Bytes of the model made ready to draw from `from`, as base64, at most 1 MiB a message, and the whole's `size`.                                                                                                                                                                                                                                                                                                 |
 | `{"type":"no-scene","file":"<id>"}`                                                                                                         | The file is no 3D model, or cannot be drawn.                                                                                                                                                                                                                                                                                                                                                                   |
+| `{"type":"art","name":"<name>","from":0,"size":555370,"data":"…"}`                                                                          | Bytes of a file of the theme from `from`, as base64, at most 1 MiB a message, and the whole's `size`.                                                                                                                                                                                                                                                                                                          |
+| `{"type":"no-art","name":"<name>"}`                                                                                                         | The theme in use has no file so called: it changed, or the file did. The `look` that follows says what it has now.                                                                                                                                                                                                                                                                                             |
 | `{"type":"no-colours","file":"<id>"}`                                                                                                       | The file is no text the computer colours: a kind with no grammar, too long, or not text.                                                                                                                                                                                                                                                                                                                       |
 
 A session:
@@ -363,6 +366,49 @@ places, each run from a multiple of four bytes, by its offset and length after t
 
 A device draws it in one pass of four samples a pixel on the studio's grey, as the computer's
 renderer does (`model::draw`), and turns it as the computer's turntable does (`model::look`).
+
+## Themes
+
+`look` says how the computer looks, for each mode, so that a device looks the same (`remote::dress`).
+A computer from 1.16.0 or before sends the five colours alone.
+
+```json
+{
+  "accent": "#a52f1f",
+  "dress": {
+    "colors": { "foreground": "#201c17ff", "ground": "#f5eedeae", "panel": "#ece5d6ff" },
+    "picture": {
+      "picture": "56157e0a05ea28bd0a30262a13d114a7",
+      "depth": "93042ae5ae572efc43091f3e8d4bb5d7",
+      "worst": "#c9c2b3",
+      "scene": [0, 0, 0, 0, 0, 0, 0, 1]
+    },
+    "heading": "f4d83d34d1f6c741193e4acf4b3dff95"
+  }
+}
+```
+
+- `colors`: every colour of the theme by its name, `#rrggbbaa`, as a widget's page has it
+  ([widgets.md](widgets.md)). Over a picture they are those for glass, and `ground` is the glass's
+  tint, as thick as text on it needs.
+- `picture`: the painting, its `depth` (a PNG, near is light) and, while the day passes into it, the
+  same place by `night`. `worst` is the glass where the picture makes it worst for text, for a colour
+  that is to be read on it. `scene` is the numbers the shader reads at buffer 0. The device writes the
+  first eight: its size and the picture's in pixels, the pointer (the phone's tilt), the time in
+  seconds and the scale; what the rest say is in `scene::sent`.
+- `heading`: the face of headings, a font file.
+- `mode`: `light` or `dark` when the person chose one on the computer or left it to the sun there, for
+  the device to keep to. Without it the device follows its own.
+- `moves`: whether the person lets themes move.
+- `shader`: a JSON file of three shaders in Metal's shading language, translated from the
+  computer's own (`source`), with the names of their functions: `cover` lays a triangle over the
+  target, `frost` blurs the picture for the glass and `shade` draws the scene. They read the picture,
+  the depth, the frosted copy and the night at textures 0 to 3 and one sampler at 0.
+
+Every file is called by the first 32 digits of its SHA-256, so a device keeps it under that name, asks
+for it once, whatever theme it comes in, and does not keep one that is not what its name says. A device
+shows a theme once its files are here, and until then the one before it. A picture over 32 MB or in
+vectors is not sent, and its theme comes as colours.
 
 ## Live pages
 

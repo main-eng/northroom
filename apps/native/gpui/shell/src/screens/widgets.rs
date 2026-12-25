@@ -33,6 +33,7 @@ use kit::nr::{
 use kit::theme::{Face, Token, color};
 use northroom_core::board;
 use northroom_core::columns::Widget;
+use northroom_core::theme::OnGlass;
 use northroom_core::window::ffi::PinnedWidgets;
 use northroom_core::window::widgets::{Background, Cells, Change, Grid, make_way};
 use std::cell::Cell;
@@ -109,49 +110,15 @@ fn ground_of(background: &Background, glass: bool) -> Option<String> {
     })
 }
 
-/// `token` for a page pinned over the skin's glass: a page's ground is the glass itself, and what
-/// stands out from it is a little of the text's colour, so any page that takes the skin's colours
-/// is of glass without knowing of it.
+/// `token` for a page pinned over the skin's glass (`Token::on_glass`).
 fn on_glass(token: Token, color: gpui::Rgba) -> gpui::Rgba {
-    let share = match token {
-        Token::Background | Token::Panel => return gpui::Rgba { a: 0.0, ..color },
-        Token::Card | Token::PanelHeader => 0.05,
-        Token::Muted | Token::Frame | Token::Secondary | Token::Input | Token::Field => 0.08,
-        Token::Accent => 0.12,
-        Token::Paper
-        | Token::Ink
-        | Token::OnAccent
-        | Token::Foreground
-        | Token::CardForeground
-        | Token::PopoverForeground
-        | Token::FieldForeground
-        | Token::Popover
-        | Token::SecondaryForeground
-        | Token::AccentForeground
-        | Token::MutedForeground
-        | Token::Primary
-        | Token::Ring
-        | Token::StatusInfo
-        | Token::PrimaryForeground
-        | Token::Cta
-        | Token::CtaForeground
-        | Token::Destructive
-        | Token::StatusSuccess
-        | Token::StatusWarning
-        | Token::StatusWarningForeground
-        | Token::StatusIdle
-        | Token::Added
-        | Token::Ground
-        | Token::Scene
-        | Token::Sheet
-        | Token::PanelSheet
-        | Token::TitleBar
-        | Token::Sidebar
-        | Token::Border => return color,
-    };
-    gpui::Rgba {
-        a: share,
-        ..kit::theme::stated(Token::Foreground)
+    match token.on_glass() {
+        OnGlass::Clear => gpui::Rgba { a: 0.0, ..color },
+        OnGlass::OfText(share) => gpui::Rgba {
+            a: share,
+            ..kit::theme::stated(Token::Foreground)
+        },
+        OnGlass::Itself => color,
     }
 }
 
