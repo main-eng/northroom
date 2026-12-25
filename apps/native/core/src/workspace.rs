@@ -314,6 +314,17 @@ pub(crate) fn is_name_listed(directory: &Path, name: &str, hidden_shown: bool) -
             || !(name.starts_with('.') || crate::sheets::database::is_companion(directory, name)))
 }
 
+/// Where `path` really is, when that can be found: by its name in `folder`, where its folder
+/// really is, for a file that is no link, since only a link leads out of its folder. The system
+/// takes longer to resolve a path than for all else a listing reads of a file, and a folder that
+/// is written into is listed again and again.
+fn real_path(path: &Path, folder: Option<&Path>) -> Option<PathBuf> {
+    match folder.zip(path.file_name()) {
+        Some((folder, name)) => Some(folder.join(name)),
+        None => fs::canonicalize(path).ok(),
+    }
+}
+
 fn ends_with_ignoring_case(name: &str, extension: &str) -> bool {
     name.len() >= extension.len()
         && name.is_char_boundary(name.len() - extension.len())
@@ -1377,7 +1388,13 @@ impl Workspace {
     /// Why `path` may not be changed, or `None`. A link leading outside the drive may be listed,
     /// but neither read nor changed.
     pub fn protection_of(&self, path: &Path) -> Option<Protection> {
-        let Ok(canonical) = fs::canonicalize(path) else {
+        self.protection_at(path, fs::canonicalize(path).ok())
+    }
+
+    /// Why `path`, which is really at `canonical`, may not be changed (`protection_of`). `None`
+    /// for `canonical` when it could not be found.
+    fn protection_at(&self, path: &Path, canonical: Option<PathBuf>) -> Option<Protection> {
+        let Some(canonical) = canonical else {
             return Some(Protection::Unavailable);
         };
         if !canonical.starts_with(&self.root) {
@@ -2189,8 +2206,15 @@ impl Workspace {
         })
     }
 
-    fn read_entry(&self, record: &Record) -> Result<Entry, io::Error> {
-        let stat = fs::metadata(&record.path)?;
+    /// The details of the file `record`, whose folder is really at `folder` when that is known.
+    fn read_entry(&self, record: &Record, folder: Option<&Path>) -> Result<Entry, io::Error> {
+        let own = fs::symlink_metadata(&record.path)?;
+        let canonical = real_path(&record.path, folder.filter(|_| !own.is_symlink()));
+        let stat = if own.is_symlink() {
+            fs::metadata(&record.path)?
+        } else {
+            own
+        };
         let name = record
             .path
             .file_name()
@@ -2217,7 +2241,7 @@ impl Workspace {
             // A folder listed as a file (an application, a document package) has no single
             // size.
             size_bytes: stat.is_file().then_some(stat.len()),
-            protection: self.protection_of(&record.path),
+            protection: self.protection_at(&record.path, canonical),
             family: match kind {
                 EntryKind::File => FileFamily::of_extension(&extension),
                 _ => FileFamily::Other,
@@ -2248,7 +2272,7 @@ impl Workspace {
                 if !is_name_listed(&directory, &name, self.hidden_shown) {
                     return Ok(None);
                 }
-                return match self.read_entry(&record) {
+                return match self.read_entry(&record, None) {
                     Ok(entry) => Ok(Some(entry)),
                     Err(cause) if is_skippable(&cause) => Ok(None),
                     Err(cause) => Err(io_error("read", &record.path, &cause)),
@@ -2283,7 +2307,10 @@ impl Workspace {
             }
         }
         let this = &*self;
-        let read = each_on_threads(&records, LISTING_SPREAD, |record| this.read_entry(record));
+        let folder = fs::canonicalize(&directory).ok();
+        let read = each_on_threads(&records, LISTING_SPREAD, |record| {
+            this.read_entry(record, folder.as_deref())
+        });
         let mut entries = Vec::with_capacity(records.len());
         for (record, read) in records.iter().zip(read) {
             match read {
@@ -2365,6 +2392,17 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_system_resolves_the_path_of_a_link_and_of_no_other_listed_file() {
+        // Neither is there: a path that was not resolved is worked out from the folder's.
+        let (file, folder) = (
+            Path::new("/tmp/nowhere/a.txt"),
+            Path::new("/private/tmp/there"),
+        );
+        assert_eq!(real_path(file, Some(folder)), Some(folder.join("a.txt")));
+        assert_eq!(real_path(file, None), None);
+    }
 
     #[test]
     fn protection_is_said_in_the_interface_language() {

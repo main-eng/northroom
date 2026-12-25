@@ -273,6 +273,7 @@ pub enum Mark {
 /// How words are set (`typeset::measure`): how many lines `words` take and how wide the widest
 /// is.
 /// Empty words, or words with no width to go in, take no lines.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Measured {
     pub lines: usize,
     pub widest: f64,

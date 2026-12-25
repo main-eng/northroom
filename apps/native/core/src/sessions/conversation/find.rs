@@ -19,18 +19,20 @@ use std::ops::Range;
 /// byte to after its last; places do not overlap. None for an empty `query`.
 fn places(text: &str, query: &str) -> Vec<Range<usize>> {
     let wanted: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
-    if wanted.is_empty() {
+    let Some(first) = wanted.first() else {
         return Vec::new();
-    }
+    };
     let mut found = Vec::new();
     let mut from = 0;
-    while from < text.len() {
-        match matched(&text[from..], &wanted) {
+    while let Some(letter) = text[from..].chars().next() {
+        // Nearly every letter of a long conversation is passed here, on each key pressed.
+        let begins = letter.to_lowercase().next() == Some(*first);
+        match begins.then(|| matched(&text[from..], &wanted)).flatten() {
             Some(length) => {
                 found.push(from..from + length);
-                from += length.max(1);
+                from += length;
             }
-            None => from += text[from..].chars().next().map_or(1, char::len_utf8),
+            None => from += letter.len_utf8(),
         }
     }
     found
@@ -40,11 +42,9 @@ fn places(text: &str, query: &str) -> Vec<Range<usize>> {
 fn matched(text: &str, wanted: &[char]) -> Option<usize> {
     let mut letters = wanted.iter();
     let mut length = 0;
-    let mut pending: Vec<char> = Vec::new();
     for letter in text.chars() {
-        pending.extend(letter.to_lowercase());
         length += letter.len_utf8();
-        for small in pending.drain(..) {
+        for small in letter.to_lowercase() {
             if letters.next() != Some(&small) {
                 return None;
             }

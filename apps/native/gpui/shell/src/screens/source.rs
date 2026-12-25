@@ -79,6 +79,20 @@ struct Piece {
     strike: bool,
 }
 
+impl Piece {
+    /// This piece saying `text` instead. Not a clone given another text: a file that is not
+    /// coloured is one piece, whose every line would copy the whole file.
+    fn saying(&self, text: String) -> Self {
+        Self {
+            text,
+            color: self.color,
+            bold: self.bold,
+            underline: self.underline,
+            strike: self.strike,
+        }
+    }
+}
+
 /// A source line: its text with tabs expanded, and its pieces.
 #[derive(Clone, Default)]
 pub(super) struct Line {
@@ -129,9 +143,8 @@ impl Line {
         let mut start = 0;
         for piece in &self.pieces {
             let end = start + piece.text.len();
-            let part = |from: usize, to: usize| Piece {
-                text: piece.text[from - start..to - start].to_owned(),
-                ..piece.clone()
+            let part = |from: usize, to: usize| {
+                piece.saying(piece.text[from - start..to - start].to_owned())
             };
             if start < prefix {
                 pieces.push(part(start, end.min(prefix)));
@@ -390,10 +403,7 @@ impl Source {
             let line = lines.last_mut().expect("one line at least");
             let set = expand_tabs(part, line.text.chars().count(), tab);
             line.text.push_str(&set);
-            line.pieces.push(Piece {
-                text: set,
-                ..piece.clone()
-            });
+            line.pieces.push(piece.saying(set));
         }
     }
 
@@ -1317,5 +1327,22 @@ impl Render for Source {
                 )
                 .size_full(),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_file_is_split_into_lines_without_copying_it_for_each() {
+        // 200,000 lines of 4 MB. A copy of it all for each line would be 800 GB.
+        let text = "{ \"name\": \"value\" },\n".repeat(200_000);
+        let began = std::time::Instant::now();
+        let lines = Source::lines_of(Source::plain(&text), 4);
+        assert_eq!(lines.len(), 200_001);
+        assert_eq!(lines[7].text, "{ \"name\": \"value\" },");
+        let took = began.elapsed();
+        assert!(took < Duration::from_secs(4), "{took:?}");
     }
 }

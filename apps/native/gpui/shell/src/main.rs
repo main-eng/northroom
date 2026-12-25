@@ -339,9 +339,11 @@ fn window_options(attendance: Attendance, size_wanted: &NrWindowSize, cx: &App) 
         // On a Mac a check's window opens hidden and is moved off screen
         // (`put_check_window_off_screen`), so it never shows over the user's windows.
         show: !(unattended && cfg!(target_os = "macos")),
-        // GPUI throttles inactive windows to 30 fps. A check's window is never active but
-        // should draw at full rate.
-        inactive_frame_interval: None,
+        // A window beside the one the person works in draws 30 frames a second at most, GPUI's
+        // own rate for it. A check's window is never active but should draw at full rate.
+        inactive_frame_interval: (!unattended)
+            .then(|| WindowOptions::default().inactive_frame_interval)
+            .flatten(),
         // Draw in Display P3 on a Mac, as AppKit does, converting every colour first.
         use_display_p3: kit::display::DISPLAY_P3,
         // The app handles title bar presses so a tab can be dragged; the bar itself moves the

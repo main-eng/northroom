@@ -6,9 +6,13 @@
 //! each glyph where it was measured.
 
 use crate::board::card::{Font, Measured, Run, Words};
+use crate::text::kept::Kept;
 use crate::text::typeface::{self, Placed};
 use icu_segmenter::options::LineBreakOptions;
 use icu_segmenter::LineSegmenter;
+use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 /// Core Text's default tab stops: twelve, every 28 pt. A tab past the last takes no room.
@@ -360,11 +364,11 @@ fn line(stretches: &[Stretch], placing: &Placing, start: usize, end: usize, tabs
     let reach = joined[end..ahead]
         .find('\n')
         .map_or(ahead, |at| end + at + 1);
-    let parts: Vec<Part> = stretches
-        .iter()
-        .zip(&placing.starts)
-        .enumerate()
-        .filter_map(|(index, (stretch, &at))| Part::of(index, stretch, at, start, reach))
+    let parts: Vec<Part> = reaching(&placing.starts, start, reach)
+        .filter_map(|index| {
+            let at = placing.starts[index];
+            Part::of(index, &stretches[index], at, start, reach)
+        })
         .collect();
     let own: Vec<Stretch> = parts.iter().map(|part| part.words).collect();
     let set = self::placing(&own, tabs);
@@ -380,6 +384,17 @@ fn line(stretches: &[Stretch], placing: &Placing, start: usize, end: usize, tabs
         pieces,
         width: set.xs[last],
     }
+}
+
+/// The stretches that may have a part from byte `start` to `reach`, of those that start at
+/// `starts`, which are in order: from the one `start` is in, so a text of many lines in many
+/// colours is not looked through whole for each line.
+fn reaching(starts: &[usize], start: usize, reach: usize) -> Range<usize> {
+    let from = match start {
+        0 => 0,
+        _ => starts.partition_point(|&at| at <= start).saturating_sub(1),
+    };
+    from..starts.partition_point(|&at| at < reach).max(from)
 }
 
 /// A stretch's share of a line, reshaped for it: the stretch, its text from the line's start to
@@ -464,18 +479,53 @@ impl<'a> Part<'a> {
     }
 }
 
+/// How many texts' measures are kept (`Kept::new`).
+const KEPT: usize = 20_000;
+
+thread_local! {
+    /// How texts measured, by what decides it (`setting`).
+    static MEASURED: RefCell<Kept<Measured>> = RefCell::new(Kept::new(KEPT));
+}
+
+/// What decides how `stretches` are set so (`set`): what they say, their faces, gaps and
+/// tracking, and the fonts in the faces' places.
+pub(crate) fn setting(stretches: &[Stretch], width: f64, wraps: bool, tab_spaces: u32) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    typeface::epoch().hash(&mut hasher);
+    (width.to_bits(), wraps, tab_spaces, stretches.len()).hash(&mut hasher);
+    for stretch in stretches {
+        let font = stretch.font;
+        stretch.text.hash(&mut hasher);
+        (font.size.to_bits(), font.weight.to_bits()).hash(&mut hasher);
+        (font.mono, font.slanted, font.tabular).hash(&mut hasher);
+        (stretch.space.to_bits(), stretch.tracking.to_bits()).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// How `stretches` measure set so (`set`), as they did when they were last asked for.
+fn measured(stretches: &[Stretch], width: f64, wraps: bool, tab_spaces: u32) -> Measured {
+    let key = setting(stretches, width, wraps, tab_spaces);
+    MEASURED.with_borrow_mut(|kept| {
+        let count = |_: &Measured| 1;
+        kept.of(key, count, || {
+            let lines = set(stretches, width, wraps, tab_spaces);
+            Measured {
+                lines: lines.len(),
+                widest: lines.iter().map(|line| line.width).fold(0.0, f64::max),
+            }
+        })
+    })
+}
+
 /// Measures `words`: line count and widest line width.
 pub fn measure(words: &Words) -> Measured {
-    let lines = set(
+    measured(
         &stretches(&words.runs),
         words.width,
         words.wraps,
         words.tab_spaces,
-    );
-    Measured {
-        lines: lines.len(),
-        widest: lines.iter().map(|line| line.width).fold(0.0, f64::max),
-    }
+    )
 }
 
 /// The width of `text` in `font`: the widest line, with line ends and tabs handled as `set`
@@ -487,10 +537,7 @@ pub fn width(text: &str, font: Font) -> f64 {
         space: 0.0,
         tracking: 0.0,
     };
-    set(&[stretch], f64::INFINITY, false, 0)
-        .iter()
-        .map(|line| line.width)
-        .fold(0.0, f64::max)
+    measured(&[stretch], f64::INFINITY, false, 0).widest
 }
 
 /// A font-independent measure shared by layout tests.
@@ -528,6 +575,64 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    #[test]
+    fn a_text_that_was_measured_is_not_shaped_again_until_what_decides_its_measure_changes() {
+        let mut kept = Kept::new(KEPT);
+        let mut shaped = 0;
+        let mut ask = |stretch: Stretch, width: f64, wraps: bool| {
+            let key = setting(&[stretch], width, wraps, 0);
+            let count = |_: &Measured| 1;
+            kept.of(key, count, || {
+                shaped += 1;
+                let lines = set(&[stretch], width, wraps, 0);
+                Measured {
+                    lines: lines.len(),
+                    widest: lines.iter().map(|line| line.width).fold(0.0, f64::max),
+                }
+            });
+            shaped
+        };
+        let text = "a paragraph of a page nobody typed in";
+        let said = words(text, Font::sans(14.0, 400.0));
+        assert_eq!([1, 2, 3].map(|_| ask(said, 100.0, true)), [1, 1, 1]);
+        assert_eq!(ask(said, 101.0, true), 2, "another width");
+        assert_eq!(ask(said, 101.0, false), 3, "not wrapped");
+        assert_eq!(ask(words(text, Font::sans(15.0, 400.0)), 100.0, true), 4);
+        assert_eq!(ask(words("a paragraph", said.font), 100.0, true), 5);
+        let spaced = Stretch {
+            tracking: 1.0,
+            ..said
+        };
+        assert_eq!(ask(spaced, 100.0, true), 6);
+        assert_eq!(ask(said, 100.0, true), 6);
+    }
+
+    #[test]
+    fn a_line_looks_only_at_the_stretches_it_can_hold() {
+        // Three letters each but a gap, which takes no letters, before the third and the last.
+        let starts = [0, 3, 6, 6, 9, 12, 12];
+        let held = |start: usize, reach: usize| {
+            // What `Part::of` takes or could: any that begins in the line, or runs into it.
+            (0..starts.len())
+                .filter(|&at| {
+                    let end = starts.get(at + 1).copied().unwrap_or(15);
+                    starts[at] < reach && (end > start || starts[at] > start || start == 0)
+                })
+                .collect::<Vec<_>>()
+        };
+        for start in 0..15 {
+            for reach in start + 1..=15 {
+                let looked: Vec<usize> = reaching(&starts, start, reach).collect();
+                let held = held(start, reach);
+                assert!(
+                    held.iter().all(|at| looked.contains(at)),
+                    "{start}..{reach}: {looked:?} is without some of {held:?}"
+                );
+                assert!(looked.len() <= held.len() + 2, "{start}..{reach}");
+            }
+        }
     }
 
     #[test]

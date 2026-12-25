@@ -35,7 +35,7 @@ use crate::board::ffi::{lent_card, rect, LentCard, NrCardMark};
 use crate::board::Frame;
 use crate::ffi::{interface_language, with_shown, NrRect};
 use crate::sessions::history::{opens_with, SWITCHED_ON};
-use crate::sessions::history::{Kind, Live, Log, Part, Reading, Setting, Sub, Wants};
+use crate::sessions::history::{Kind, Live, Log, Part, Reading, Setting, Sub, SubState, Wants};
 use crate::strings;
 use crate::terminal::activity::Activity;
 use crate::terminal::agent::Agent;
@@ -214,11 +214,11 @@ pub(super) struct OnScreen {
 }
 
 /// The tray over a message box as it shows: its marks, drawn from the column's left edge and
-/// the view's top, and whether it is to be drawn again soon though nothing else changes, for
-/// its clocks and for a row that ended a moment ago and goes.
+/// the view's top, and in how many milliseconds it says something else though nothing else
+/// changes (`tray_changes_in`).
 pub(super) struct TrayShown<'a> {
     pub lent: &'a Lent,
-    pub ticks: bool,
+    pub changes_in: Option<u64>,
 }
 
 /// A view's `width` × `height`, the room at its bottom where the status line goes taken off
@@ -1098,7 +1098,7 @@ impl OnScreen {
     fn find_tray(&mut self, now: u64) {
         let reading = self.reading.as_ref().and_then(unless_read);
         if let Some(reading) = reading {
-            self.tray = in_tray(reading.agents(), now);
+            self.tray = reading.agents_that(|state, ended| in_tray(state, ended, now));
         }
         if self.tray.is_empty() {
             (self.tray_open, self.tray_pointed) = (false, None);
@@ -1126,7 +1126,7 @@ impl OnScreen {
         self.tray_presses = laid.presses;
         TrayShown {
             lent: self.tray_lent.insert(Lent::of(&laid.marks)),
-            ticks: !self.tray.is_empty(),
+            changes_in: tray_changes_in(&self.tray, now),
         }
     }
 
@@ -1326,17 +1326,26 @@ fn goes_back(log: &Log, part: usize) -> Option<Order> {
     (first && log.from_start()).then_some(Order::Fresh)
 }
 
-/// What the person said in `parts` `back` times before the last thing they said.
-/// The agents of `agents` that are in the tray at `now`, milliseconds since 1970: those at
-/// work or waiting on the person, and those that ended less than `TRAY_LINGERS` before.
-fn in_tray(agents: Vec<Sub>, now: u64) -> Vec<Sub> {
-    let shows = |sub: &Sub| {
-        let ended = sub
-            .ended
-            .map(|ended| now.saturating_sub(ended) < TRAY_LINGERS);
-        sub.state.busy() || ended == Some(true)
+/// Whether an agent that stands so is in the tray at `now`, milliseconds since 1970: one at
+/// work or waiting on the person, or one that `ended` less than `TRAY_LINGERS` before.
+fn in_tray(state: SubState, ended: Option<u64>, now: u64) -> bool {
+    state.busy() || ended.is_some_and(|ended| now.saturating_sub(ended) < TRAY_LINGERS)
+}
+
+/// In how many milliseconds from `now` the tray of `agents` says something else though nothing
+/// is heard of them: the clock of one that goes on shows its next second, and one that ended
+/// goes. `None` for never.
+fn tray_changes_in(agents: &[Sub], now: u64) -> Option<u64> {
+    let next = |sub: &Sub| match (sub.ended, sub.began) {
+        (Some(ended), _) => (ended + TRAY_LINGERS).checked_sub(now),
+        (None, Some(began)) => Some(1000 - now.saturating_sub(began) % 1000),
+        (None, None) => None,
     };
-    agents.into_iter().filter(shows).collect()
+    agents
+        .iter()
+        .filter_map(next)
+        .filter(|left| *left > 0)
+        .min()
 }
 
 /// Now, in milliseconds since 1970, as the bridge's log says when (`northroom_bridge::log::AT`).
@@ -1355,6 +1364,7 @@ fn inside(frame: &Frame, x: f64, y: f64) -> bool {
     (frame.x..frame.x + frame.width).contains(&x) && (frame.y..frame.y + frame.height).contains(&y)
 }
 
+/// What the person said in `parts` `back` times before the last thing they said.
 fn recalled_in(parts: &[Part], back: usize) -> Option<String> {
     let said = parts.iter().rev().filter_map(|part| match part {
         Part::You { text } => Some(text),
@@ -2265,7 +2275,7 @@ mod tests {
             height: 56.0,
         };
         let laid = shown.tray_at(frame);
-        assert!(laid.ticks && !laid.lent.marks().is_empty());
+        assert!(!laid.lent.marks().is_empty());
         // Its row says what the agent is doing in the words Claude gave for it, not the command.
         let doing: Vec<&str> = shown.tray.iter().map(|sub| sub.last.as_str()).collect();
         assert_eq!(doing, ["Find the errors in the app log", ""]);
@@ -2306,7 +2316,6 @@ mod tests {
 
     #[test]
     fn the_cross_under_a_still_pointer_never_comes_to_stop_another_agent() {
-        use crate::sessions::history::SubState;
         let sub = |id: &str| Sub {
             id: id.to_owned(),
             title: id.to_owned(),
@@ -2353,7 +2362,6 @@ mod tests {
 
     #[test]
     fn an_agent_stays_in_the_tray_while_it_works_and_a_moment_after_it_ends() {
-        use crate::sessions::history::SubState;
         let now = 10_000_000;
         let sub = |id: &str, state: SubState, ended: Option<u64>| Sub {
             id: id.to_owned(),
@@ -2367,7 +2375,7 @@ mod tests {
             began: Some(now - 60_000),
             ended,
         };
-        let agents = vec![
+        let agents = [
             sub("working", SubState::Working, None),
             sub("asks", SubState::NeedsYou, None),
             sub("just", SubState::Finished, Some(now - 1_000)),
@@ -2376,8 +2384,17 @@ mod tests {
             // A log kept before it said when does not say when one ended: it is gone at once.
             sub("unknown", SubState::Finished, None),
         ];
-        let ids: Vec<String> = in_tray(agents, now).into_iter().map(|sub| sub.id).collect();
+        let shows = |sub: &&Sub| in_tray(sub.state, sub.ended, now);
+        let shown: Vec<Sub> = agents.iter().filter(shows).cloned().collect();
+        let ids: Vec<&str> = shown.iter().map(|sub| sub.id.as_str()).collect();
         assert_eq!(ids, ["working", "asks", "just", "stopped"]);
+        // It is drawn again only when it says something else: as a clock shows its next second,
+        // or one that ended goes.
+        assert_eq!(tray_changes_in(&shown, now), Some(1_000));
+        assert_eq!(tray_changes_in(&shown, now + 250), Some(750));
+        assert_eq!(tray_changes_in(&shown[3..], now), Some(1_000));
+        assert_eq!(tray_changes_in(&shown[3..], now + 1_000), None);
+        assert_eq!(tray_changes_in(&[], now), None);
     }
 
     const ASKED: &str = "{\"type\":\"user\",\"message\":{\"content\":\"Sort the receipts\"}}\n";

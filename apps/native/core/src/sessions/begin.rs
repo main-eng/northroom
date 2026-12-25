@@ -201,7 +201,7 @@ pub(crate) fn give_back(session: Option<&Elsewhere>, first: First) {
     given_back.insert(id, before.then(first));
     drop(given_back);
     // The box is drawn with it.
-    crate::notify_changed();
+    crate::notify_shown();
 }
 
 /// The session asked for by `token` was not started: what was said to start it goes back.

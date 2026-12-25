@@ -252,9 +252,7 @@ impl Workspace {
 
     /// Returns whether the revision changed and all screens were reloaded.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if news::take_refresh() {
-            nr_columns_refresh();
-        }
+        northroom_core::ffi::columns_follow_disk();
         if !self.sync_first_run(window, cx) {
             return false;
         }

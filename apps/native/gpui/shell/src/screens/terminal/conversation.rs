@@ -90,6 +90,7 @@ use northroom_core::sessions::conversation::ffi::{
     conversation_stop, conversation_to_latest, conversation_tray, conversation_tray_point,
     conversation_tray_press, conversation_verdict_at, conversation_works,
 };
+use std::time::Duration;
 
 /// Over the message box what was said fades out, over this many points and in this many steps,
 /// as if it went under it.
@@ -1870,8 +1871,8 @@ impl Shown {
     }
 
     /// Draws the tray over the message box while agents the conversation's agent started work,
-    /// wait on the person, or ended a moment ago (ADR-0026), its marks from `corner`. Its clocks
-    /// run and a row that ended goes, so while it shows it is drawn again frame by frame.
+    /// wait on the person, or ended a moment ago (ADR-0026), its marks from `corner`. It is drawn
+    /// again as a clock in it shows its next second, and as a row that ended goes.
     fn paint_tray(
         &self,
         number: u64,
@@ -1885,8 +1886,8 @@ impl Shown {
             return;
         };
         paint_part(&tray.part, corner, extent(screen).1, window, cx);
-        if tray.ticks {
-            window.request_animation_frame();
+        if let Some(wait) = tray.changes_in {
+            kit::motion::again_in(window, cx, Duration::from_millis(wait));
         }
     }
 

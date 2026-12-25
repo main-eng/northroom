@@ -267,7 +267,28 @@ pub fn colour(code: &str, language: &'static str, look: Look) -> Option<Vec<Run>
 /// `color` as it is drawn on `ground`: over it as far as it is opaque, then moved by its
 /// lightness alone, its hue kept, until it reads there at 4.5:1. A colour that reads as it is
 /// stays exactly as it is.
+///
+/// Kept once worked out: a file or a block has thousands of runs in a few dozen colours, and all
+/// of them are asked for each time it is laid out, which is on every key typed in its page.
 pub fn on_ground(color: Rgba, ground: [u8; 3]) -> [u8; 3] {
+    /// How many are kept before they are worked out again: far more than the themes in use have.
+    const KEPT: usize = 4096;
+    /// Each colour on its ground, and how it is drawn there.
+    type Moved = HashMap<(Rgba, [u8; 3]), [u8; 3]>;
+    thread_local! {
+        static MOVED: RefCell<Moved> = RefCell::default();
+    }
+    MOVED.with_borrow_mut(|moved| {
+        if moved.len() >= KEPT {
+            moved.clear();
+        }
+        *moved
+            .entry((color, ground))
+            .or_insert_with(|| moved_to_read(color, ground))
+    })
+}
+
+fn moved_to_read(color: Rgba, ground: [u8; 3]) -> [u8; 3] {
     let [red, green, blue, alpha] = color.map(f64::from);
     let over = |channel: f64, under: u8| {
         (channel * alpha / 255.0 + f64::from(under) * (1.0 - alpha / 255.0)).round() as u8

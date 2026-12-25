@@ -226,7 +226,7 @@ fn fail(shared: &Shared, path: &Path, why: &str) {
         &serde_json::json!({ "model": path.to_string_lossy(), "why": why }),
     );
     shared.state.relock().shown.failed = true;
-    crate::notify_changed();
+    crate::notify_shown();
 }
 
 /// Waits for something to draw: a change, or a look that moves on its own. `None` once the
@@ -324,7 +324,7 @@ impl Drawing {
             let frame = self.draw_frame(work)?;
             shared.state.relock().frame = Some(Arc::new(frame));
             if cfg!(not(target_os = "macos")) {
-                crate::notify_changed();
+                crate::notify_shown();
             }
         }
         // The model shows once a frame is up: presented to the layer, or kept to be drawn.
@@ -337,7 +337,7 @@ impl Drawing {
             !std::mem::replace(&mut state.shown.ready, true)
         };
         if first {
-            crate::notify_changed();
+            crate::notify_shown();
         }
         Ok(())
     }

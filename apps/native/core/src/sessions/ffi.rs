@@ -345,7 +345,7 @@ pub(crate) fn find_installed_agents() {
         let found = sessions::start::Found::of(environment());
         *crate::app().found_agents.relock() = Some(found);
         // The empty tab's box offers them (`sessions::begin`), and shows once they are known.
-        crate::notify_changed();
+        crate::notify_shown();
     });
 }
 

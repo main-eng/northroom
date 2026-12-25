@@ -4,9 +4,10 @@
 //! its own way. It comes and goes softly. With reduced motion the whole edge is lit, and still.
 
 use crate::controls::spinner::clock;
+use crate::motion::{SWIFT, again_in};
 use crate::nr::{nr_motion_spin, nr_motion_spins};
 use crate::theme::{Token, color};
-use gpui::{Bounds, PathBuilder, Pixels, Point, Window, point, px};
+use gpui::{App, Bounds, PathBuilder, Pixels, Point, Window, point, px};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 /// How long the light takes to come up or go, and to run once round, in seconds.
@@ -64,7 +65,7 @@ impl AtWork {
     }
 
     /// Draws the light round the box at `frame`, whose corners are `radius` round.
-    pub(crate) fn paint(&self, window: &mut Window, frame: Bounds<Pixels>, radius: f32) {
+    pub(crate) fn paint(&self, window: &mut Window, cx: &App, frame: Bounds<Pixels>, radius: f32) {
         let shows = self.shows();
         if shows <= 0.0 && !self.works {
             return;
@@ -79,8 +80,10 @@ impl AtWork {
                 edge.stroke(window, (head + from, long), strength * shows);
             }
         }
-        if nr_motion_spins(reduced) || shows < 1.0 {
+        if shows < 1.0 {
             window.request_animation_frame();
+        } else if nr_motion_spins(reduced) {
+            again_in(window, cx, SWIFT);
         }
     }
 }
@@ -131,17 +134,49 @@ impl Edge {
     /// Draws the edge from `from` on for `long`, in the accent at `strength`.
     fn stroke(&self, window: &mut Window, (from, long): (f32, f32), strength: f32) {
         let ink = color(Token::Primary);
-        let steps = (long / STEP).ceil().max(1.0);
+        let places: Vec<Point<Pixels>> = self
+            .stops(from, long)
+            .into_iter()
+            .map(|along| self.at(along))
+            .collect();
         for (width, share) in STROKES {
             let mut path = PathBuilder::stroke(px(width));
-            path.move_to(self.at(from));
-            for step in 1..=steps as usize {
-                path.line_to(self.at(from + long * step as f32 / steps));
+            path.move_to(places[0]);
+            for place in &places[1..] {
+                path.line_to(*place);
             }
             if let Ok(path) = path.build() {
                 window.paint_path(path, ink.alpha(ink.a * strength * share));
             }
         }
+    }
+
+    /// Where a line along the edge from `from` on for `long` turns, its ends among them: at the
+    /// ends of a straight side, and every `STEP` round a corner. The light is drawn dozens of
+    /// times a second for as long as an agent works, so a side is one line and not hundreds.
+    fn stops(&self, from: f32, long: f32) -> Vec<f32> {
+        let (width, height) = (
+            f32::from(self.box_.size.width),
+            f32::from(self.box_.size.height),
+        );
+        let arc = FRAC_PI_2 * self.radius;
+        let half = width + height - 4.0 * self.radius + 2.0 * arc;
+        let sides = [width - 2.0 * self.radius, height - 2.0 * self.radius];
+        let end = from + long;
+        let mut stops = vec![from];
+        // Each side and the corner after it, from the round of the edge `from` is in.
+        let mut start = (from / self.length).floor() * self.length;
+        while start < end && half > 0.0 {
+            for side in sides {
+                let corner = start + side;
+                let steps = (arc / STEP).ceil().max(1.0);
+                let turns = (0..=steps as usize).map(|step| corner + arc * step as f32 / steps);
+                stops.extend(turns.filter(|&at| at > from && at < end));
+                start = corner + arc;
+            }
+        }
+        stops.push(end);
+        stops
     }
 
     fn at(&self, along: f32) -> Point<Pixels> {
@@ -212,6 +247,28 @@ mod tests {
                 "{index}: {apart} {step}"
             );
             assert!(a.x >= px(10.4) && a.x <= px(310.6) && a.y >= px(20.4) && a.y <= px(100.6));
+        }
+    }
+
+    #[test]
+    fn the_light_follows_the_edge_in_few_lines() {
+        let edge = edge();
+        // Two sides of 272 and 52 and their corners, twice: far fewer than one every `STEP`.
+        assert!(edge.stops(0.0, edge.length).len() < 60);
+        for from in [-300.0, -1.0, 0.0, 100.0, 271.0, 280.0, 700.0] {
+            for long in [3.0, PIECE, 200.0, edge.length] {
+                let stops = edge.stops(from, long);
+                assert_eq!((stops[0], stops[stops.len() - 1]), (from, from + long));
+                for pair in stops.windows(2) {
+                    assert!(pair[1] > pair[0], "{from} {long}: {pair:?}");
+                    // The line between two of them never leaves the edge.
+                    let (a, b) = (edge.at(pair[0]), edge.at(pair[1]));
+                    let on = edge.at((pair[0] + pair[1]) / 2.0);
+                    let off = f32::from((a.x + b.x) / 2.0 - on.x)
+                        .hypot(f32::from((a.y + b.y) / 2.0 - on.y));
+                    assert!(off < 0.05, "{from} {long}: {off} off the edge at {pair:?}");
+                }
+            }
         }
     }
 

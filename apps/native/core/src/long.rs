@@ -467,7 +467,7 @@ impl<K: Kind> Shared<K> {
     /// Tells whoever waits here, and the window, that the count went on.
     fn tell(&self) {
         self.changed.notify_all();
-        crate::notify_changed();
+        crate::notify_shown();
     }
 
     /// Fills `buffer` with the bytes at `at`, no further than the file's length when it was

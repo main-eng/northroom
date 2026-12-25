@@ -131,14 +131,37 @@ fn js_round(value: f64) -> f64 {
     }
 }
 
-/// A positive finite double's exact decimal digits (no leading zero) and the power of ten of
-/// its first digit.
-fn exact_digits(magnitude: f64) -> (Vec<u8>, i32) {
-    // Every double's expansion has fewer than 780 significant digits.
-    let text = format!("{magnitude:.780e}");
+/// The digits (no leading zero) of a number written with an exponent, and the power of ten of
+/// the first.
+fn digits_and_power(text: &str) -> (Vec<u8>, i32) {
     let (mantissa, exponent) = text.split_once('e').expect("an exponent");
     let digits = mantissa.bytes().filter(u8::is_ascii_digit).collect();
     (digits, exponent.parse().expect("a whole exponent"))
+}
+
+/// Whether `magnitude` may be half way between two decimals of `places` places: only a double of
+/// at most `places + 1` binary places can be, and as many decimals are then all it has.
+///
+/// Rust rounds a double's exact value as JavaScript does but for one half way, which JavaScript
+/// rounds up. To write out every digit to find that case costs a thousand times more, and a
+/// workbook has a number to write in most of its cells.
+fn may_be_half_way(magnitude: f64, places: usize) -> bool {
+    (magnitude * 2f64.powi(places as i32 + 1)).fract() == 0.0
+}
+
+/// The first `count` digits of a positive finite double, rounded half up as `toPrecision` and
+/// `toExponential` do, and the power of ten of the first.
+fn first_digits(magnitude: f64, count: usize) -> (Vec<u8>, i32) {
+    // The power may be one too many: the shortest digits of 9.999…e22 are those of 1e23. One more
+    // place covers it.
+    let power = digits_and_power(&format!("{magnitude:e}")).1;
+    let places = usize::try_from(count as i32 - power).unwrap_or(0);
+    if !may_be_half_way(magnitude, places) {
+        return digits_and_power(&format!("{magnitude:.*e}", count - 1));
+    }
+    let all = usize::try_from(power).map_or(count, |power| count.max(power)) + 1;
+    let (digits, exponent) = digits_and_power(&format!("{magnitude:.all$e}"));
+    round_digits(&digits, exponent, count)
 }
 
 /// Adds one to the last decimal digit, carrying left. True when the carry overflows the first
@@ -235,20 +258,20 @@ fn js_to_fixed(value: f64, digits: usize) -> Result<String> {
     if !value.is_finite() || value.abs() >= 1e21 {
         return Ok(js_to_string(value));
     }
-    let exact = format!("{:.1100}", value.abs());
-    let (whole, fraction) = exact.split_once('.').expect("a decimal point");
-    let mut kept: Vec<u8> = whole.bytes().chain(fraction.bytes().take(digits)).collect();
-    if fraction.as_bytes()[digits] >= b'5' && add_one_to_last_digit(&mut kept) {
+    let sign = if value < 0.0 { "-" } else { "" };
+    let magnitude = value.abs();
+    if !may_be_half_way(magnitude, digits) {
+        return Ok(format!("{sign}{magnitude:.digits$}"));
+    }
+    let exact = format!("{magnitude:.*}", digits + 1);
+    let mut kept: Vec<u8> = exact.bytes().filter(u8::is_ascii_digit).collect();
+    if kept.pop() >= Some(b'5') && add_one_to_last_digit(&mut kept) {
         kept.insert(0, b'1');
     }
-    let split = kept.len() - digits;
-    let mut text = String::from(if value < 0.0 { "-" } else { "" });
-    text.push_str(std::str::from_utf8(&kept[..split]).expect("digits"));
-    if digits > 0 {
-        text.push('.');
-        text.push_str(std::str::from_utf8(&kept[split..]).expect("digits"));
-    }
-    Ok(text)
+    let kept = String::from_utf8(kept).expect("digits");
+    let (whole, fraction) = kept.split_at(kept.len() - digits);
+    let point = if digits > 0 { "." } else { "" };
+    Ok(format!("{sign}{whole}{point}{fraction}"))
 }
 
 /// `value.toExponential(digits)` for a non-negative value.
@@ -260,8 +283,7 @@ fn js_to_exponential(value: f64, digits: usize) -> Result<String> {
     let (kept, exponent) = if value == 0.0 {
         (vec![b'0'; digits + 1], 0)
     } else {
-        let (all, exponent) = exact_digits(value);
-        round_digits(&all, exponent, digits + 1)
+        first_digits(value, digits + 1)
     };
     let kept = String::from_utf8(kept).expect("digits");
     let power = exponent_text(exponent);
@@ -277,8 +299,7 @@ fn round_to_ten_digits(value: f64) -> f64 {
     if value == 0.0 || !value.is_finite() {
         return value;
     }
-    let (all, exponent) = exact_digits(value.abs());
-    let (kept, exponent) = round_digits(&all, exponent, 10);
+    let (kept, exponent) = first_digits(value.abs(), 10);
     let rounded: f64 = format!(
         "{}e{}",
         String::from_utf8(kept).expect("digits"),
@@ -1633,12 +1654,72 @@ pub fn read(path: &std::path::Path) -> Result<Workbook> {
             &String::from_utf8_lossy(&bytes),
         ));
     }
-    parse(&bytes)
+    // What a change to a cell left is read already.
+    match super::workbook_edit::last_left(&bytes) {
+        Some(left) => Ok(left.workbook.clone()),
+        None => parse(&bytes),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first `count` digits of `magnitude`, rounded half up from its every digit.
+    fn first_of_every_digit(magnitude: f64, count: usize) -> (Vec<u8>, i32) {
+        let (digits, exponent) = digits_and_power(&format!("{magnitude:.780e}"));
+        round_digits(&digits, exponent, count)
+    }
+
+    /// The digits of `magnitude` to `places` decimals, rounded half up from its every digit.
+    fn fixed_of_every_digit(magnitude: f64, places: usize) -> Vec<u8> {
+        let every = format!("{magnitude:.1100}");
+        let end = every.find('.').expect("a decimal point") + places;
+        let mut kept: Vec<u8> = every.bytes().filter(u8::is_ascii_digit).collect();
+        let up = kept[end] >= b'5';
+        kept.truncate(end);
+        if up && add_one_to_last_digit(&mut kept) {
+            kept.insert(0, b'1');
+        }
+        kept
+    }
+
+    /// Halves, whole numbers, thirds and cents, each over many powers of ten and of two, and the
+    /// ends of what a double holds.
+    fn many_numbers() -> Vec<f64> {
+        let mut numbers = vec![5e-324, f64::MIN_POSITIVE, 1e22, 1e23, 1.7e308, f64::MAX];
+        for at in 1..240_i32 {
+            let whole = f64::from(at * at * 37 + 5);
+            numbers.extend([whole, whole * 5.0, whole / 2.0, whole / 3.0, whole / 100.0]);
+            numbers.push(whole * 2f64.powi(at % 90 - 40));
+            numbers.push((whole + 0.5) * 10f64.powi(at % 40 - 20));
+            numbers.push(12_345_678_901_234.5 + whole);
+        }
+        numbers
+    }
+
+    #[test]
+    fn a_number_is_rounded_to_so_many_digits_as_its_every_digit_says() {
+        for number in many_numbers() {
+            for count in [1, 2, 3, 6, 10, 15, 17, 25] {
+                let rounded = first_digits(number, count);
+                let every = first_of_every_digit(number, count);
+                assert_eq!(rounded, every, "{number:e} {count}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_number_is_rounded_to_so_many_places_as_its_every_digit_says() {
+        for number in many_numbers().into_iter().filter(|number| *number < 1e21) {
+            for places in [0, 1, 2, 5, 12] {
+                let written = js_to_fixed(number, places).unwrap();
+                let digits: Vec<u8> = written.bytes().filter(u8::is_ascii_digit).collect();
+                let every = fixed_of_every_digit(number, places);
+                assert_eq!(digits, every, "{number:e} to {places} places: {written}");
+            }
+        }
+    }
 
     #[test]
     fn reads_numbers_and_writes_them_as_javascript() {
@@ -1672,6 +1753,8 @@ mod tests {
             assert_eq!(js_to_string(value), text);
         }
         assert_eq!(js_to_fixed(0.5, 0).unwrap(), "1");
+        assert_eq!(js_to_fixed(999.5, 0).unwrap(), "1000");
+        assert_eq!(js_to_fixed(0.125, 2).unwrap(), "0.13");
         assert_eq!(js_to_fixed(2.5, 0).unwrap(), "3");
         assert_eq!(js_to_fixed(1.005, 2).unwrap(), "1.00");
         assert_eq!(js_to_fixed(-0.001, 2).unwrap(), "-0.00");

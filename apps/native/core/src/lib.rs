@@ -161,9 +161,18 @@ pub(crate) fn gpu() -> MediaResult<Arc<Gpu>> {
         .clone()
         .map_err(MediaError)
 }
-/// Tells the shell that something it draws changed off its thread, such as terminal activity.
-/// The shell redraws when the revision it reads next differs.
+/// Tells the shell that something it draws changed off its thread, and that files may have: the
+/// tree's folders are listed again before it is drawn. For news that is of no file, such as a
+/// terminal's, there is `notify_shown`.
 pub(crate) fn notify_changed() {
+    ffi::folders_changed();
+    notify_shown();
+}
+
+/// Tells the shell that something it draws changed off its thread, though no file did, such as
+/// terminal activity. The shell redraws when the revision it reads next differs. Listing every
+/// open folder for each of an agent's steps would hold the window still in a large one.
+pub(crate) fn notify_shown() {
     let Some(app) = APP.get() else {
         return;
     };

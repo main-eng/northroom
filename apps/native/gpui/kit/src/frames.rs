@@ -77,7 +77,7 @@ pub fn paint(window: &mut Window, cx: &App, frame: Frame, room: Bounds<Pixels>) 
     if effects.border == Border::Off || crate::core::is_empty(&room) {
         return;
     }
-    let edge = edge::Edge::new(window, frame, room, effects);
+    let edge = edge::Edge::new(window, cx, frame, room, effects);
     if matches!(effects.border, Border::Wave | Border::Flow)
         || art.as_ref().is_some_and(|a| edge::water(frame, &a.svg))
     {

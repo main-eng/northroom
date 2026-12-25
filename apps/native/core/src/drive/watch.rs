@@ -4,8 +4,15 @@
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::mpsc;
 #[cfg(target_os = "macos")]
 use std::sync::Arc;
+use std::time::Duration;
+
+/// The least time between two tellings of a watch. What comes meanwhile is told as one change, so
+/// a program that writes a thousand times a second redraws the window 20 times at most, and its
+/// last write is still told.
+const REST: Duration = Duration::from_millis(50);
 
 pub struct FolderWatch {
     watcher: RecommendedWatcher,
@@ -18,10 +25,34 @@ pub struct FolderWatch {
 }
 
 impl FolderWatch {
-    /// Calls `changed` on the watcher's thread whenever a watched folder's contents change.
+    /// Calls `changed` on a thread of its own whenever a watched folder's contents change: at
+    /// once, then again only after a `REST`, however many changes came meanwhile. The last of
+    /// them is always told.
     /// Opens and reads are ignored: Linux reports every open of a watched folder, and the
     /// columns' own relisting after a change would loop.
-    pub fn start(changed: impl Fn() + Send + Sync + 'static) -> notify::Result<Self> {
+    pub fn start(changed: impl Fn() + Send + 'static) -> notify::Result<Self> {
+        Self::resting(changed, || REST)
+    }
+
+    /// As `start`, resting as long as `rest` says each time.
+    pub fn resting(
+        changed: impl Fn() + Send + 'static,
+        rest: impl Fn() -> Duration + Send + 'static,
+    ) -> notify::Result<Self> {
+        // Room for one: a change while one waits to be told is told with it.
+        let (tell, told) = mpsc::sync_channel::<()>(1);
+        std::thread::Builder::new()
+            .name("folder-news".to_owned())
+            .spawn(move || {
+                while told.recv().is_ok() {
+                    changed();
+                    std::thread::sleep(rest());
+                }
+            })
+            .map_err(notify::Error::io)?;
+        let changed = move || {
+            let _ = tell.try_send(());
+        };
         #[cfg(target_os = "macos")]
         let changed = Arc::new(changed);
         #[cfg(target_os = "macos")]
@@ -95,6 +126,7 @@ impl FolderWatch {
 /// Single files watched through kqueue, which tells of each write as it is made.
 #[cfg(target_os = "macos")]
 mod held {
+    use super::REST;
     use std::collections::BTreeMap;
     use std::fs::File;
     use std::io;
@@ -102,12 +134,7 @@ mod held {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
-    use std::time::Duration;
 
-    /// The least time between two tellings. The system keeps what comes meanwhile as one event,
-    /// so a program that writes a thousand times a second redraws the window 20 times at most,
-    /// and its last write is still told.
-    const REST: Duration = Duration::from_millis(50);
     /// The event that ends the thread, apart from the files' by its filter.
     const END: usize = 0;
 
@@ -288,6 +315,39 @@ mod tests {
             told.load(Ordering::SeqCst) > 0,
             "a file made in the folder was not told"
         );
+    }
+
+    #[test]
+    fn a_folder_written_into_all_the_time_is_told_with_rests_and_its_last_change_is_told() {
+        let folder = tempfile::tempdir().expect("temp dir");
+        let root = folder.path().canonicalize().expect("real path");
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (listed, noted) = (root.clone(), Arc::clone(&seen));
+        let rest = Duration::from_millis(200);
+        let mut watch = FolderWatch::resting(
+            move || {
+                let count = std::fs::read_dir(&listed).map_or(0, Iterator::count);
+                noted.lock().expect("seen").push(count);
+            },
+            move || rest,
+        )
+        .expect("watch");
+        watch.watch(std::slice::from_ref(&root));
+        let began = Instant::now();
+        let files = 400;
+        for at in 0..files {
+            std::fs::write(root.join(format!("{at}.o")), "x").expect("write");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let last = || seen.lock().expect("seen").last().copied();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while last() != Some(files) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(last(), Some(files), "the last file was not told of");
+        let told = seen.lock().expect("seen").len() as u128;
+        let most = began.elapsed().as_millis() / rest.as_millis() + 2;
+        assert!(told <= most, "told {told} times, at most {most} with rests");
     }
 
     #[test]

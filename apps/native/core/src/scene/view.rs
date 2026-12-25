@@ -137,7 +137,7 @@ impl View {
             state.air = None;
             state.bare = true;
         });
-        crate::notify_changed();
+        crate::notify_shown();
     }
 
     /// Draws `stage` into `layer`, a `CAMetalLayer` the shell keeps alive until this view stops.
@@ -295,7 +295,7 @@ fn fail(shared: &Shared, why: &str) {
     );
     shared.state.relock().failed = true;
     crate::skin::refuse_scenes();
-    crate::notify_changed();
+    crate::notify_shown();
 }
 
 /// How long from `now` until the next frame is due: none when there is something new to draw, and `None`
@@ -428,7 +428,7 @@ impl Drawing {
             !std::mem::replace(&mut state.ready, true)
         };
         if first {
-            crate::notify_changed();
+            crate::notify_shown();
         }
         Ok(())
     }

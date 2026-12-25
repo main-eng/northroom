@@ -1,5 +1,5 @@
 //! The spinner: the circle-notch glyph rotated to the core's angle for the current time
-//! (`nr_motion_spin`), redrawn every frame while the core says it spins (`nr_motion_spins`).
+//! (`nr_motion_spin`), redrawn step by step while the core says it spins (`nr_motion_spins`).
 //! `reduced` is the system's reduce-motion setting.
 
 use crate::icons::{Glyph, drawing};
@@ -17,8 +17,8 @@ pub fn clock() -> f64 {
     STARTED.get_or_init(Instant::now).elapsed().as_secs_f64()
 }
 
-/// Draws the spinner filling `bounds` in `ink` at `seconds` on `clock`, and requests the next
-/// frame while it spins.
+/// Draws the spinner filling `bounds` in `ink` at `seconds` on `clock`, and asks for its next
+/// step while it spins (`motion::again_in`).
 pub fn paint(
     window: &mut Window,
     cx: &App,
@@ -55,6 +55,6 @@ pub fn paint_in(
         .translate(back);
     let _ = window.paint_svg(bounds, key, Some(&svg), turn, ink, cx);
     if nr_motion_spins(reduced) {
-        window.request_animation_frame();
+        crate::motion::again_in(window, cx, crate::motion::STEADY);
     }
 }

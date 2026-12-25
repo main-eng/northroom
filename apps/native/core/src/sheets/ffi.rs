@@ -711,7 +711,12 @@ pub fn table_set_cell(sheet: usize, row: usize, column: usize, value: &str) -> R
         )
         | None => {}
     }
-    if table_cell_text(sheet, row, column).is_none() {
+    let there = match held() {
+        // Whether the cell takes a change, `set_cell` asks of the file itself.
+        Some(Held::Workbook(_)) => shown_text(sheet, row, column).is_some(),
+        _ => table_cell_text(sheet, row, column).is_some(),
+    };
+    if !there {
         return Err(Refused::Value);
     }
     let mut why = Refused::Value;

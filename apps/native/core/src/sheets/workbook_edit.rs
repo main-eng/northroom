@@ -25,7 +25,11 @@ use crate::package::{
     ZipArchive, PART_MAX_BYTES,
 };
 use crate::splice::Splice;
+use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 // --- A worksheet's XML, with each cell's place in it -------------------------------------------
 
@@ -592,6 +596,9 @@ fn held_sheets(parts: &Parts) -> Option<Vec<recalc::Held>> {
 /// Whether cells of the workbook `bytes` can be changed: an Excel workbook in which what
 /// every formula reads is known, so a change can reach each formula that depends on it.
 pub fn takes_changes(bytes: &[u8]) -> bool {
+    if let Some(left) = last_left(bytes) {
+        return recalc::reads_known(&left.held);
+    }
     parts(bytes)
         .and_then(|parts| held_sheets(&parts))
         .is_some_and(|sheets| recalc::reads_known(&sheets))
@@ -835,6 +842,47 @@ fn typed_value(value: &str) -> Value {
     }
 }
 
+/// A workbook as it is shown and as its formulas read it.
+pub(super) struct Read {
+    pub(super) workbook: Workbook,
+    held: Vec<recalc::Held>,
+}
+
+thread_local! {
+    /// The file the last change to a cell here made (a hash of it), read. The view reads it next
+    /// and the next change starts from it, and a file of many cells takes far longer to read
+    /// than to change.
+    static LEFT: RefCell<Option<(u64, Rc<Read>)>> = const { RefCell::new(None) };
+}
+
+fn hash_of(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// `bytes` as they were read when the last change to a cell left them, if one did.
+pub(super) fn last_left(bytes: &[u8]) -> Option<Rc<Read>> {
+    let (hash, read) = LEFT.with_borrow(Clone::clone)?;
+    (hash == hash_of(bytes)).then_some(read)
+}
+
+/// The workbook `bytes`, whose parts are `parts`, read.
+fn read_whole(bytes: &[u8], parts: &Parts) -> Result<Read, Refused> {
+    let workbook = parse(bytes).ok().ok_or(Refused::Value)?;
+    let held = held_sheets(parts).ok_or(Refused::Formula)?;
+    Ok(Read { workbook, held })
+}
+
+/// Whether `after` has the parts `before` has, each as it was but those in `changes`.
+fn keeps_others(before: &ZipArchive, after: &ZipArchive, changes: &[(String, Splice)]) -> bool {
+    before.entry_names().eq(after.entry_names())
+        && before.entry_names().all(|name| {
+            changes.iter().any(|(part, _)| part == name)
+                || before.raw_entry(name).ok() == after.raw_entry(name).ok()
+        })
+}
+
 /// The change that makes the cell at `row`, `column` of shown sheet `sheet` of the workbook
 /// `bytes` say `value`, with every formula that reads the cell worked out again. Refused when
 /// the workbook or the cell takes no change (`takes_changes`, `cell_text`), when the cell is
@@ -847,17 +895,18 @@ pub fn set_cell(
     column: usize,
     value: &str,
 ) -> Result<Change, Refused> {
-    let before = parse(bytes).ok().ok_or(Refused::Value)?;
-    let shown = cell_of(&before, sheet, row, column).map_or("", |cell| cell.text.as_str());
-    cell_text(bytes, sheet, row, column, shown).map_err(|_| Refused::Value)?;
+    // Only whether the cell takes a change is asked, and what it shows plays no part in that.
+    cell_text(bytes, sheet, row, column, "").map_err(|_| Refused::Value)?;
     let parts = parts(bytes).ok_or(Refused::Value)?;
+    let before = match last_left(bytes) {
+        Some(left) => left,
+        None => Rc::new(read_whole(bytes, &parts)?),
+    };
     let part = parts.shown.get(sheet).ok_or(Refused::Value)?;
     let among_all = |part: &str| parts.all.iter().position(|(_, path)| path == part);
     let place = (among_all(part).ok_or(Refused::Value)?, row, column);
     let typed = typed_value(value);
-    let results = held_sheets(&parts)
-        .and_then(|sheets| recalc::recalculated(&sheets, place, &typed))
-        .ok_or(Refused::Formula)?;
+    let results = recalc::recalculated(&before.held, place, &typed).ok_or(Refused::Formula)?;
 
     // The typed cell's part first, then each other part a formula's result changes in.
     let mut touched = vec![place.0];
@@ -891,22 +940,13 @@ pub fn set_cell(
         changes.push((path.clone(), splice));
     }
 
-    let after = parse(&file).ok().ok_or(Refused::Value)?;
-    let others_kept = ZipArchive::open(&file).is_ok_and(|read| {
-        parts.archive.entry_names().eq(read.entry_names())
-            && parts.archive.entry_names().all(|name| {
-                changes.iter().any(|(part, _)| part == name)
-                    || parts.archive.raw_entry(name).ok() == read.raw_entry(name).ok()
-            })
-    });
+    let written = self::parts(&file).ok_or(Refused::Value)?;
+    let after = read_whole(&file, &written).map_err(|_| Refused::Value)?;
+    let others_kept = keeps_others(&parts.archive, &written.archive, &changes);
     // Read back, the cell holds what was typed and every formula holds what it comes to.
-    let holds_true = self::parts(&file)
-        .and_then(|parts| held_sheets(&parts))
-        .is_some_and(|sheets| {
-            let saved = sheets[place.0].values.get(&(row, column)).cloned();
-            saved.unwrap_or(Value::Empty) == typed
-                && recalc::recalculated(&sheets, place, &typed).is_some_and(|left| left.is_empty())
-        });
+    let saved = after.held[place.0].values.get(&(row, column)).cloned();
+    let holds_true = saved.unwrap_or(Value::Empty) == typed
+        && recalc::recalculated(&after.held, place, &typed).is_some_and(|left| left.is_empty());
     let among_shown = |index: usize| {
         parts
             .shown
@@ -917,14 +957,18 @@ pub fn set_cell(
         .iter()
         .filter_map(|((index, row, column), _)| Some((among_shown(*index)?, *row, *column)))
         .collect();
-    (others_kept
+    let (was, now) = (&before.workbook, &after.workbook);
+    let as_asked = others_kept
         && holds_true
-        && changes_one_cell(&before, &after, (sheet, row, column), value, &worked_out))
-    .then_some(Change {
+        && changes_one_cell(was, now, (sheet, row, column), value, &worked_out);
+    if !as_asked {
+        return Err(Refused::Value);
+    }
+    LEFT.set(Some((hash_of(&file), Rc::new(after))));
+    Ok(Change {
         parts: changes,
         file,
     })
-    .ok_or(Refused::Value)
 }
 
 /// The XML of the part `part` of the workbook `bytes`, for a change to it to be taken back in.
@@ -1033,6 +1077,52 @@ mod tests {
             cell_xml("x:", "A1", Some("3"), "9").as_deref(),
             Some("<x:c r=\"A1\" s=\"3\"><x:v>9</x:v></x:c>")
         );
+    }
+
+    /// A workbook whose second cell adds one to its first.
+    fn adding() -> Vec<u8> {
+        let office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let related = |kind: &str, target: &str| {
+            format!(
+                "<Relationships><Relationship Id=\"rId1\" Type=\"{office}/{kind}\" \
+                 Target=\"{target}\"/></Relationships>"
+            )
+        };
+        let root = related("officeDocument", "xl/workbook.xml");
+        let sheets = related("worksheet", "worksheets/sheet1.xml");
+        let workbook = "<workbook xmlns:r=\"r\"><sheets><sheet name=\"Data\" r:id=\"rId1\"/>\
+            </sheets></workbook>";
+        let sheet = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c>\
+            <c r=\"B1\"><f>A1+1</f><v>2</v></c><c r=\"C1\"><v>1.5</v></c></row></sheetData>\
+            </worksheet>";
+        crate::package::tests::zip_of(
+            &[
+                ("_rels/.rels", root.as_bytes()),
+                ("xl/workbook.xml", workbook.as_bytes()),
+                ("xl/_rels/workbook.xml.rels", sheets.as_bytes()),
+                ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+            ],
+            false,
+        )
+    }
+
+    #[test]
+    fn the_file_a_change_left_is_read_once_and_no_other_file_is_taken_for_it() {
+        let book = adding();
+        let first = set_cell(&book, 0, 0, 0, "5").expect("changed");
+        assert!(last_left(&book).is_none(), "the file as it was is another");
+        let left = last_left(&first.file).expect("read already");
+        assert_eq!(Ok(&left.workbook), parse(&first.file).as_ref());
+        assert_eq!(cell_of(&left.workbook, 0, 0, 1).unwrap().text, "6");
+        assert!(takes_changes(&first.file) && takes_changes(&book));
+        // A change that starts from it is the change that reads the file itself makes.
+        let next = set_cell(&first.file, 0, 0, 2, "7").expect("changed");
+        LEFT.set(None);
+        let alone = set_cell(&first.file, 0, 0, 2, "7").expect("changed");
+        assert_eq!(next.file, alone.file);
+        // One that is refused leaves the file it did not change.
+        assert!(set_cell(&next.file, 0, 0, 1, "9").is_err(), "a formula");
+        assert!(last_left(&next.file).is_some());
     }
 
     #[test]

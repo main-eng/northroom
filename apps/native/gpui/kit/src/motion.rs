@@ -8,17 +8,66 @@
 
 use crate::text::draw_line;
 use crate::theme::Face;
-use gpui::{App, Bounds, Hsla, Pixels, Point, Window, point, px, size};
+use gpui::{App, Bounds, Hsla, Pixels, Point, Window, WindowId, point, px, size};
 use northroom_core::app_ffi::{NrMotionFrame, nr_motion_frame, nr_motion_held};
 use northroom_core::ffi::{NrMotion, nr_motion_number};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 static STARTED: OnceLock<Instant> = OnceLock::new();
 
 /// The monotonic clock, in seconds, shared by the kit's motion and the core's tooltip timing.
 pub fn now() -> f64 {
     STARTED.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
+/// How long what moves for as long as something lasts waits between its steps: a mark that turns
+/// while an agent works, a border that flows. Each step draws the whole window again, so at the
+/// display's own rate a small mark would take a good part of a processor for hours, and of every
+/// frame the person scrolls or types in. Thirty steps a second, as the scene under the window has.
+/// A little short of that, since a frame goes out with the display's next refresh after it.
+pub const STEADY: Duration = Duration::from_millis(29);
+/// The same for the light round a message box, which goes far in a second: sixty steps.
+pub const SWIFT: Duration = Duration::from_micros(12_500);
+
+thread_local! {
+    /// When each window is to be drawn again by `again_in`, while it is.
+    static AGAIN: RefCell<HashMap<WindowId, Instant>> = RefCell::default();
+}
+
+/// Draws `window` again once `wait` has passed, for what changes in it by itself. Asked for by
+/// several things in it, it is drawn again as the first of them is due, and they ask again then.
+/// For a motion that ends (a fade, a menu that opens) ask for the next frame instead.
+pub fn again_in(window: &Window, cx: &App, wait: Duration) {
+    let handle = window.window_handle();
+    let id = handle.window_id();
+    let due = cx.background_executor().now() + wait;
+    let sooner = AGAIN.with_borrow_mut(|again| {
+        let sooner = again.get(&id).is_none_or(|&set| due < set);
+        if sooner {
+            again.insert(id, due);
+        }
+        sooner
+    });
+    if !sooner {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(wait).await;
+        let still = AGAIN.with_borrow_mut(|again| {
+            let still = again.get(&id) == Some(&due);
+            if still {
+                again.remove(&id);
+            }
+            still
+        });
+        if still {
+            let _ = handle.update(cx, |_, window, _| window.refresh());
+        }
+    })
+    .detach();
 }
 
 /// A scripted window acts as key without taking focus from the person using the computer.
@@ -174,6 +223,35 @@ impl Pose {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Context, IntoElement, Render, TestAppContext};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// However many marks move in a window, it is drawn again once for each step of theirs.
+    #[gpui::test]
+    fn what_moves_in_a_window_draws_it_again_as_the_first_of_it_is_due(cx: &mut TestAppContext) {
+        struct Marks(Rc<Cell<usize>>);
+        impl Render for Marks {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.0.set(self.0.get() + 1);
+                for _ in 0..5 {
+                    again_in(window, cx, Duration::from_millis(40));
+                }
+                again_in(window, cx, Duration::from_millis(20));
+                gpui::div()
+            }
+        }
+        let drawn = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&drawn);
+        let (_, cx) = cx.add_window_view(|_, _| Marks(counted));
+        cx.run_until_parked();
+        drawn.set(0);
+        for _ in 0..10 {
+            cx.executor().advance_clock(Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+        assert_eq!(drawn.get(), 10);
+    }
 
     #[test]
     fn a_pose_grows_about_its_origin_and_slides_by_what_is_left_of_the_slide() {

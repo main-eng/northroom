@@ -13,11 +13,11 @@ use gpui::{
 use northroom_core::board::card::Font;
 use northroom_core::board::ffi::{NrCardFont, NrCardRun, NrCardWords};
 use northroom_core::ffi::NrText;
+use northroom_core::text::kept::Kept;
 use northroom_core::text::typeface::{self, Placed, Rule};
 use northroom_core::text::typeset::{self, Stretch};
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
@@ -308,6 +308,35 @@ fn fitting_end(text: &str, face: Face, room: f32) -> usize {
     fits
 }
 
+/// A line of text as `truncated` cuts it: what shows in place of the text, when it was cut, and
+/// its glyphs.
+struct CutLine {
+    cut: Option<String>,
+    glyphs: Vec<Placed>,
+}
+
+/// `text` cut to `max_width` (`truncated`), as it was when it was last drawn so. Every name,
+/// menu row and table cell in sight is drawn by this, each frame, and a cell may hold pages.
+fn kept_line(text: &str, face: Face, max_width: f32) -> Rc<CutLine> {
+    let mut hasher = DefaultHasher::new();
+    typeface::epoch().hash(&mut hasher);
+    text.hash(&mut hasher);
+    max_width.to_bits().hash(&mut hasher);
+    hash_face(face, &mut hasher);
+    let cut = || {
+        #[cfg(test)]
+        SHAPED.set(SHAPED.get() + 1);
+        let (shown, glyphs) = truncated(text, face, max_width);
+        let cut = match shown {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(shown) => Some(shown),
+        };
+        Rc::new(CutLine { cut, glyphs })
+    };
+    let glyphs = |line: &Rc<CutLine>| line.glyphs.len() + 1;
+    KEPT_LINES.with_borrow_mut(|kept| kept.of(hasher.finish(), glyphs, cut))
+}
+
 /// Draws one line of `text` as a browser lays it out: the face's height (or `line_face`'s, for
 /// text sharing a baseline with other text) centred in a line box `line_height` tall at `top`,
 /// truncated with an ellipsis past `max_width`.
@@ -327,15 +356,16 @@ pub fn draw_line(
     if text.is_empty() {
         return;
     }
-    let (shown, placed) = truncated(text, face, max_width);
+    let line = kept_line(text, face, max_width);
+    let shown = line.cut.as_deref().unwrap_or(text);
     let (ascent, descent) = metrics(line_face.unwrap_or(face));
     let baseline = browser_baseline(top, line_height, ascent, descent, window.scale_factor());
     paint_glyphs(
         window,
         cx,
-        &shown,
+        shown,
         shown.len(),
-        &placed,
+        &line.glyphs,
         face,
         color,
         x,
@@ -620,6 +650,8 @@ pub struct SetLine {
 /// Sets `runs` into lines `width` wide, wrapping only if `wraps`, as the core does
 /// (`typeset::set`). Tabs go to Core Text's stops.
 pub fn set(runs: &[Run], width: f32, wraps: bool) -> Vec<SetLine> {
+    #[cfg(test)]
+    SHAPED.set(SHAPED.get() + 1);
     let stretches: Vec<Stretch> = runs
         .iter()
         .map(|run| Stretch {
@@ -654,19 +686,23 @@ pub fn set(runs: &[Run], width: f32, wraps: bool) -> Vec<SetLine> {
 /// tens of megabytes at most.
 const KEPT_GLYPHS: usize = 1 << 18;
 
-/// Lines set to be drawn, kept from frame to frame: text is drawn every frame, mostly as it was,
-/// and setting a long answer or a tool's output again each time took longer than a frame has.
-/// Two generations, as GPUI keeps its line layouts: lines asked for again move to the newer, and
-/// once the newer holds `KEPT_GLYPHS` glyphs the older is let go and the newer takes its place.
-#[derive(Default)]
-struct KeptSet {
-    newer: HashMap<u64, Rc<Vec<SetLine>>>,
-    older: HashMap<u64, Rc<Vec<SetLine>>>,
-    glyphs: usize,
+thread_local! {
+    /// Text set to be drawn, kept from frame to frame: text is drawn every frame, mostly as it
+    /// was, and setting a long answer or a tool's output again each time took longer than a
+    /// frame has.
+    static KEPT_SET: RefCell<Kept<Rc<Vec<SetLine>>>> = RefCell::new(Kept::new(KEPT_GLYPHS));
+    static KEPT_LINES: RefCell<Kept<Rc<CutLine>>> = RefCell::new(Kept::new(KEPT_GLYPHS));
 }
 
+#[cfg(test)]
 thread_local! {
-    static KEPT_SET: RefCell<KeptSet> = RefCell::new(KeptSet::default());
+    /// How many times this thread shaped a text (`set`).
+    pub(crate) static SHAPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn hash_face(face: Face, hasher: &mut DefaultHasher) {
+    (face.size.to_bits(), face.weight.to_bits()).hash(hasher);
+    (face.mono, face.tabular, face.slanted).hash(hasher);
 }
 
 /// What decides how `runs` are set `width` wide (`set`): their words, faces, gaps and tracking,
@@ -677,10 +713,8 @@ fn setting(runs: &[Run], width: f32, wraps: bool) -> u64 {
     typeface::epoch().hash(&mut hasher);
     (width.to_bits(), wraps, runs.len()).hash(&mut hasher);
     for run in runs {
-        let face = run.face;
         run.text.hash(&mut hasher);
-        (face.size.to_bits(), face.weight.to_bits()).hash(&mut hasher);
-        (face.mono, face.tabular, face.slanted).hash(&mut hasher);
+        hash_face(run.face, &mut hasher);
         (run.space.to_bits(), run.tracking.to_bits()).hash(&mut hasher);
     }
     hasher.finish()
@@ -689,28 +723,11 @@ fn setting(runs: &[Run], width: f32, wraps: bool) -> u64 {
 /// `runs` set into lines `width` wide (`set`), as they were set when they were last drawn so.
 pub fn kept_set(runs: &[Run], width: f32, wraps: bool) -> Rc<Vec<SetLine>> {
     let key = setting(runs, width, wraps);
-    KEPT_SET.with(|kept| {
-        let mut kept = kept.borrow_mut();
-        if let Some(lines) = kept.newer.get(&key) {
-            return lines.clone();
-        }
-        let lines = kept
-            .older
-            .remove(&key)
-            .unwrap_or_else(|| Rc::new(set(runs, width, wraps)));
-        let glyphs: usize = lines
-            .iter()
-            .flat_map(|line| &line.pieces)
-            .map(|piece| piece.glyphs.len() + 1)
-            .sum();
-        if kept.glyphs + glyphs > KEPT_GLYPHS {
-            kept.older = std::mem::take(&mut kept.newer);
-            kept.glyphs = 0;
-        }
-        kept.glyphs += glyphs;
-        kept.newer.insert(key, lines.clone());
-        lines
-    })
+    let glyphs = |lines: &Rc<Vec<SetLine>>| {
+        let pieces = lines.iter().flat_map(|line| &line.pieces);
+        pieces.map(|piece| piece.glyphs.len() + 1).sum()
+    };
+    KEPT_SET.with_borrow_mut(|kept| kept.of(key, glyphs, || Rc::new(set(runs, width, wraps))))
 }
 
 /// The runs in a core text description, with tabs as the requested number of spaces or at Core

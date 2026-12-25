@@ -14,9 +14,13 @@ use super::layout::Laid;
 use crate::board::card::{Ink, Mark, Run, Words};
 use crate::board::Frame;
 use crate::sessions::history::Part;
+use crate::text::kept::Kept;
 use crate::text::typeset::{self, Stretch};
 use crate::theme::Token;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 
 /// How strong the selection's colour is under the letters.
 const TINT: f64 = 0.3;
@@ -92,17 +96,39 @@ impl Selected {
     }
 }
 
-/// A mark's words as they are set: where they start, and for each line the places between its
-/// letters, each with how far across the line it is.
+/// The places between the letters of each line of a text as it is set, each with how far across
+/// the line it is.
+type Stops = Vec<Vec<(f64, usize)>>;
+
+/// How many places between letters are kept (`Kept::new`), a few megabytes at most.
+const KEPT_STOPS: usize = 1 << 17;
+
+thread_local! {
+    /// The places in the texts last marked, by what decides how each is set: a mark that is
+    /// drawn is asked for on every redraw.
+    static STOPS: RefCell<Kept<Rc<Stops>>> = RefCell::new(Kept::new(KEPT_STOPS));
+}
+
+/// A mark's words as they are set: where they start, and the places between their letters.
 struct Set {
     x: f64,
     top: f64,
     line_height: f64,
-    lines: Vec<Vec<(f64, usize)>>,
+    lines: Rc<Stops>,
     text: String,
 }
 
-fn set_lines(stretches: &[Stretch], width: f64, wraps: bool, tabs: u32) -> Vec<Vec<(f64, usize)>> {
+/// The places between the letters of `stretches` set so, as they were when last asked for.
+fn set_lines(stretches: &[Stretch], width: f64, wraps: bool, tabs: u32) -> Rc<Stops> {
+    let key = typeset::setting(stretches, width, wraps, tabs);
+    let count = |stops: &Rc<Stops>| stops.iter().map(|line| line.len() + 1).sum();
+    let made = || Rc::new(stops_of(stretches, width, wraps, tabs));
+    STOPS.with_borrow_mut(|kept| kept.of(key, count, made))
+}
+
+fn stops_of(stretches: &[Stretch], width: f64, wraps: bool, tabs: u32) -> Stops {
+    #[cfg(test)]
+    tests::SHAPED.set(tests::SHAPED.get() + 1);
     let mut before = Vec::with_capacity(stretches.len());
     let mut sum = 0;
     for stretch in stretches {
@@ -126,15 +152,7 @@ fn set_lines(stretches: &[Stretch], width: f64, wraps: bool, tabs: u32) -> Vec<V
         .collect()
 }
 
-fn set_words(words: &Words) -> Set {
-    let text = words
-        .runs
-        .iter()
-        .map(|run| match run {
-            Run::Words { text, .. } => text.as_str(),
-            Run::Space { .. } => "",
-        })
-        .collect();
+fn set_words(words: &Words, text: String) -> Set {
     Set {
         x: words.x,
         top: words.top,
@@ -149,6 +167,19 @@ fn set_words(words: &Words) -> Set {
     }
 }
 
+/// What `mark` says, when it is words. Asks nothing of how they are set.
+fn text_of(mark: &Mark) -> Option<String> {
+    let said = |run: &'_ Run| match run {
+        Run::Words { text, .. } => text.clone(),
+        Run::Space { .. } => String::new(),
+    };
+    match mark {
+        Mark::Words(words) | Mark::PageWords(words) => Some(words.runs.iter().map(said).collect()),
+        Mark::Line { text, .. } => Some(text.clone()),
+        _ => None,
+    }
+}
+
 /// Whether `mark` is words.
 fn has_words(mark: &Mark) -> bool {
     matches!(
@@ -159,8 +190,9 @@ fn has_words(mark: &Mark) -> bool {
 
 /// The words of `mark` as they are set, when it is words.
 fn set_of(mark: &Mark) -> Option<Set> {
+    let said = text_of(mark)?;
     match mark {
-        Mark::Words(words) | Mark::PageWords(words) => Some(set_words(words)),
+        Mark::Words(words) | Mark::PageWords(words) => Some(set_words(words, said)),
         Mark::Line {
             text,
             font,
@@ -180,7 +212,7 @@ fn set_of(mark: &Mark) -> Option<Set> {
                 top: *top,
                 line_height: *line_height,
                 lines: set_lines(&[stretch], f64::INFINITY, false, 0),
-                text: text.clone(),
+                text: said,
             })
         }
         _ => None,
@@ -345,28 +377,48 @@ pub fn marked(part: usize, laid: &Laid, selected: &Selected) -> Vec<(Mark, Frame
 /// The marks of part `part`, laid out as `laid`, with each of `marked` marked under its
 /// letters in its ink, the first under the rest.
 pub fn marked_with(part: usize, laid: &Laid, marked: &[(Selected, Ink)]) -> Vec<(Mark, Frame)> {
-    let read = rows(laid).concat();
+    let read = rows(laid).concat().into_iter().enumerate();
+    let read: HashMap<usize, usize> = read.map(|(at, drawn)| (drawn, at)).collect();
     let mut marks = Vec::with_capacity(laid.marks.len());
     for (drawn, (mark, frame)) in laid.marks.iter().enumerate() {
-        let words = read.iter().position(|at| *at == drawn);
-        if let (Some(at), Some(set)) = (words, set_of(mark)) {
-            let clip = clip_of(mark);
-            for (selected, ink) in marked {
-                let bytes = selected.of_mark(part, at, set.text.len());
-                let frames = set.frames(&bytes).into_iter();
-                for frame in frames.filter_map(|frame| clipped(frame, clip)) {
-                    let fill = Mark::Fill {
-                        frame,
-                        radius: 0.0,
-                        ink: *ink,
-                    };
-                    marks.push((fill, frame));
-                }
-            }
+        if let Some(at) = read.get(&drawn) {
+            marks.extend(fills_of(mark, (part, *at), marked));
         }
         marks.push((mark.clone(), *frame));
     }
     marks
+}
+
+/// What is drawn under the letters of `mark`, which is mark `at` of part `part`, for what is
+/// `marked` of it. This is asked for every mark on every redraw, so only one with something
+/// marked is set.
+fn fills_of(
+    mark: &Mark,
+    (part, at): (usize, usize),
+    marked: &[(Selected, Ink)],
+) -> Vec<(Mark, Frame)> {
+    let length = text_of(mark).map_or(0, |text| text.len());
+    let of_mark = |(selected, ink): &(Selected, Ink)| (selected.of_mark(part, at, length), *ink);
+    let mut some = marked
+        .iter()
+        .map(of_mark)
+        .filter(|(bytes, _)| !bytes.is_empty());
+    let Some(first) = some.next() else {
+        return Vec::new();
+    };
+    let Some(set) = set_of(mark) else {
+        return Vec::new();
+    };
+    let clip = clip_of(mark);
+    let mut fills = Vec::new();
+    for (bytes, ink) in std::iter::once(first).chain(some) {
+        let frames = set.frames(&bytes).into_iter();
+        for frame in frames.filter_map(|frame| clipped(frame, clip)) {
+            let radius = 0.0;
+            fills.push((Mark::Fill { frame, radius, ink }, frame));
+        }
+    }
+    fills
 }
 
 /// Where `mark`'s letters are drawn at all: letters scrolled out of a code block are marked no
@@ -401,7 +453,7 @@ pub fn read_words(laid: &Laid) -> Vec<String> {
     rows(laid)
         .concat()
         .into_iter()
-        .filter_map(|drawn| Some(set_of(&laid.marks[drawn].0)?.text))
+        .filter_map(|drawn| text_of(&laid.marks[drawn].0))
         .collect()
 }
 
@@ -410,12 +462,12 @@ pub fn read_words(laid: &Laid) -> Vec<String> {
 pub fn frame_of(part: usize, laid: &Laid, selected: &Selected) -> Option<Frame> {
     let read = rows(laid).concat();
     read.iter().enumerate().find_map(|(at, drawn)| {
-        let set = set_of(&laid.marks[*drawn].0)?;
-        let bytes = selected.of_mark(part, at, set.text.len());
+        let mark = &laid.marks[*drawn].0;
+        let bytes = selected.of_mark(part, at, text_of(mark)?.len());
         if bytes.is_empty() {
             return None;
         }
-        set.frames(&bytes).into_iter().next()
+        set_of(mark)?.frames(&bytes).into_iter().next()
     })
 }
 
@@ -441,12 +493,12 @@ fn taken(at: usize, laid: &Laid, selected: &Selected) -> (Vec<String>, bool) {
         let line: Vec<String> = row
             .iter()
             .filter_map(|drawn| {
-                let set = set_of(&laid.marks[*drawn].0)?;
+                let text = text_of(&laid.marks[*drawn].0)?;
                 // The places are those of the layout the selection was made in: where the
                 // words have changed since and one falls inside a letter, none are taken.
-                let selected = selected.of_mark(at, mark, set.text.len());
-                let words = set.text.get(selected).unwrap_or_default();
-                whole &= words.len() == set.text.len();
+                let selected = selected.of_mark(at, mark, text.len());
+                let words = text.get(selected).unwrap_or_default();
+                whole &= words.len() == text.len();
                 mark += 1;
                 (!words.is_empty()).then(|| words.to_owned())
             })
@@ -510,6 +562,12 @@ mod tests {
     use super::*;
     use crate::sessions::conversation::layout::{lay_out, Opened};
     use crate::text::typeset::measure;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many texts this thread set to find the places between their letters.
+        pub(super) static SHAPED: Cell<usize> = const { Cell::new(0) };
+    }
 
     fn laid(part: &Part) -> Laid {
         lay_out(part, &Opened::plainly(true), 600.0, "en", &mut measure)
@@ -655,6 +713,35 @@ mod tests {
             to: selected.from,
         };
         assert_eq!(marked(0, &laid, &nothing), laid.marks);
+    }
+
+    #[test]
+    fn what_is_found_or_selected_sets_only_the_words_it_marks_and_once() {
+        let paragraphs: Vec<String> = (0..60).map(|at| format!("Paragraph {at} of it")).collect();
+        let part = said(&paragraphs.join("\n\n"));
+        let laid = laid(&part);
+        let shaped = |work: &dyn Fn()| {
+            SHAPED.set(0);
+            work();
+            SHAPED.get()
+        };
+        assert_eq!(
+            shaped(&|| drop(read_words(&laid))),
+            0,
+            "the words to look in"
+        );
+        let from = place_of(0, &part, "Paragraph 30");
+        let byte = "Paragraph".len();
+        let found = Selected {
+            from,
+            to: At { byte, ..from },
+        };
+        STOPS.with_borrow_mut(|kept| *kept = Kept::new(KEPT_STOPS));
+        let draw = || drop(marked(0, &laid, &found));
+        assert_eq!(shaped(&draw), 1, "the one paragraph that has the match");
+        assert_eq!(shaped(&draw), 0, "drawn again as it was");
+        let seek = || assert!(frame_of(0, &laid, &found).is_some());
+        assert_eq!(shaped(&seek), 0, "where it is, to scroll to it");
     }
 
     #[test]

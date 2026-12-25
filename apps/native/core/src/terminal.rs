@@ -426,7 +426,7 @@ impl Shared {
             state.session.observe(changes, watched)
         };
         if changed {
-            crate::notify_changed();
+            crate::notify_shown();
         }
     }
 
@@ -436,7 +436,7 @@ impl Shared {
     fn asks_password(&self, asks: bool) {
         let changed = self.state.relock().session.asks_password(asks);
         if changed {
-            crate::notify_changed();
+            crate::notify_shown();
         }
     }
 
@@ -461,7 +461,7 @@ impl Shared {
             crate::terminal::agent::arguments_of,
         );
         if moved || ran {
-            crate::notify_changed();
+            crate::notify_shown();
         }
     }
 
@@ -490,7 +490,7 @@ impl Shared {
             ran || held
         };
         if changed {
-            crate::notify_changed();
+            crate::notify_shown();
         }
     }
 
@@ -512,7 +512,7 @@ impl Shared {
                 .session
                 .ended(crate::terminal::exit::Exit { code }, watched);
         }
-        crate::notify_changed();
+        crate::notify_shown();
         self.changed();
     }
 
@@ -902,7 +902,7 @@ impl Terminal {
             (restart, answered)
         };
         if answered {
-            crate::notify_changed();
+            crate::notify_shown();
         }
         match restart {
             Some(true) => self.restart(),
@@ -923,7 +923,7 @@ impl Terminal {
             return;
         };
         self.shared.spawn(&engine);
-        crate::notify_changed();
+        crate::notify_shown();
         self.shared.changed();
     }
 
@@ -1360,7 +1360,7 @@ impl Terminal {
         };
         self.shared.changed();
         if seen {
-            crate::notify_changed();
+            crate::notify_shown();
         }
         if self.modes().focus_reports {
             self.shared.send(if focused {

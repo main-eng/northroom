@@ -690,8 +690,9 @@ impl Field {
     // MARK: Layout
 
     /// The text laid out as the core sets it (`text::set`): one line, or lines wrapped at the
-    /// text width, with a line after a trailing newline and one line when empty. Never cached,
-    /// because an input method asks for positions right after an edit, before the next frame.
+    /// text width, with a line after a trailing newline and one line when empty. Asked for many
+    /// times a draw, so the text is shaped once for what it says (`text::kept_set`): an input
+    /// method that asks for positions right after an edit, before the next frame, has the new.
     fn lines(&self) -> Vec<FieldLine> {
         self.set_in(f32::from(self.words.size.width))
     }
@@ -727,21 +728,21 @@ impl Field {
             space: 0.0,
             tracking: 0.0,
         };
-        let mut lines: Vec<FieldLine> = text::set(&[run], width, wraps)
-            .into_iter()
+        let mut lines: Vec<FieldLine> = text::kept_set(&[run], width, wraps)
+            .iter()
             .filter_map(|line| {
-                let piece = line.pieces.into_iter().next()?;
+                let piece = line.pieces.first()?;
                 Some(FieldLine {
                     start: byte_of(piece.start),
                     end: byte_of(piece.end),
                     width: line.width,
                     glyphs: piece
                         .glyphs
-                        .into_iter()
+                        .iter()
                         .map(|glyph| Placed {
                             x: f64::from(piece.x) + glyph.x,
                             start: byte_of(glyph.start),
-                            ..glyph
+                            ..glyph.clone()
                         })
                         .collect(),
                 })
@@ -986,7 +987,7 @@ impl Field {
             return;
         }
         let focused = self.focus.is_focused(window);
-        self.paint_ground(window);
+        self.paint_ground(window, cx);
         if self.editing.content.is_empty() {
             self.paint_placeholder(window, cx);
         }
@@ -1027,8 +1028,18 @@ impl Field {
         let scale = window.scale_factor();
         let ink = strength(color(self.ink), self.enabled);
         let left = f32::from(self.words.origin.x) - self.scroll + self.indent(lines);
+        // Lines scrolled out of sight are not drawn; one line more each way, since a letter may
+        // reach out of its own.
+        let seen = window.content_mask().bounds;
+        let (from, to) = (
+            f32::from(seen.top()) - 2.0 * line_height,
+            f32::from(seen.bottom()) + line_height,
+        );
         for (row, line) in lines.iter().enumerate() {
             let top = f32::from(self.words.origin.y) + row as f32 * line_height - self.scroll_down;
+            if top < from || top > to {
+                continue;
+            }
             let baseline = browser_baseline(top, line_height, ascent, descent, scale);
             self.paint_line(window, cx, line, chosen, ink, left, baseline);
         }
@@ -1046,7 +1057,7 @@ impl Field {
 
     /// Draws the background: the settings input with its focus border, or the dialog field
     /// with its warning border or focus ring.
-    fn paint_ground(&self, window: &mut Window) {
+    fn paint_ground(&self, window: &mut Window, cx: &App) {
         let focused = self.focus.is_focused(window);
         let frame = self.frame;
         match self.ground {
@@ -1062,7 +1073,7 @@ impl Field {
                 let works = self.at_work.shows();
                 let ground = message_ground(window, frame, works);
                 rounded(window, frame, ground, MESSAGE_RADIUS);
-                self.at_work.paint(window, frame, MESSAGE_RADIUS);
+                self.at_work.paint(window, cx, frame, MESSAGE_RADIUS);
             }
             Ground::Page { wrong } => {
                 window.paint_quad(gpui::fill(frame, color(Token::Paper)));
@@ -1501,6 +1512,32 @@ mod tests {
     fn start(cx: &mut TestAppContext) {
         crate::nr::nr_app_start();
         cx.update(|cx| crate::text::install(cx.text_system().clone()));
+    }
+
+    /// The box is laid out many times a draw, each time for the lines its text takes.
+    #[gpui::test]
+    fn what_is_typed_is_shaped_once_until_it_changes(cx: &mut TestAppContext) {
+        start(cx);
+        let (field, cx) = cx.add_window_view(|window, cx| {
+            let mut field = Field::new("message", "", window, cx);
+            field.shape = Shape::Wrapped { line_height: 20.0 };
+            field
+        });
+        let typed = "please look at the watcher and fix it ".repeat(16);
+        field.update_in(cx, |field, window, cx| {
+            field.insert(&typed, window, cx);
+            let shaped = || crate::text::SHAPED.get();
+            let (before, lines) = (shaped(), field.lines_in(400.0));
+            assert!(lines > 1);
+            for _ in 0..20 {
+                assert_eq!(field.lines_in(400.0), lines);
+            }
+            assert_eq!(shaped(), before + 1);
+            // An input method asks for places right after an edit, before the next frame.
+            field.insert(&typed, window, cx);
+            assert!(field.lines_in(400.0) > lines);
+            assert_eq!(shaped(), before + 2);
+        });
     }
 
     #[gpui::test]

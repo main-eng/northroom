@@ -100,6 +100,16 @@ The Mac a review runs on never runs this code.
   a block's text made ready. Follow it through everything one frame draws more than once, and time
   a scroll with a long, coloured block across it (1.16.0: a conversation fades over its box in 24
   steps, each of which converted every colour of a tool's output again, so scrolling it stuttered).
+  A text is shaped through what keeps it (`kept_set`, `kept_line`, `typeset::measure`), not `set`.
+- Work on a whole file for each piece of it: a clone in a loop, a list looked through from its
+  start for each line, a file read again for each question. Time it on a file of a megabyte
+  (1.17.0: a long JSON file froze as it opened, its whole text copied for each of its lines).
+- Something that moves asking for the next frame: the whole window is drawn again at the display's
+  rate for as long as it moves. It asks through `kit::motion::again_in`, at the rate it needs
+  (1.17.0: an agent at work took close to half a processor core).
+- News that can come faster than it is dealt with, such as files a build writes. What answers it
+  must rest between answers and still take in the last (1.17.0: the sidebar listed its folders
+  over and over until the build was done; `FolderWatch`).
 - Something shown that lies behind another: what a notice opens must also put away what is over it
   (1.17.0: on the phone, a tapped notice opened the inbox behind Files).
 - What the person did, counted for a page that came after it. A page's own count starts anew with

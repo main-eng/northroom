@@ -15,8 +15,6 @@ use std::sync::{Mutex, OnceLock};
 /// futures reserves one slot per sender, so a single shared sender and no extra
 /// buffer keep exactly one wake pending, even during a burst of filesystem events.
 static WAKE: OnceLock<Mutex<Sender<()>>> = OnceLock::new();
-/// A listed folder changed on disk; the tree relists before the next draw.
-static REFRESH: AtomicBool = AtomicBool::new(false);
 /// The core has news; its effects are taken on the next draw.
 static WOKEN: AtomicBool = AtomicBool::new(false);
 
@@ -47,18 +45,11 @@ pub fn start() -> Receiver<()> {
 
 /// Watches the shown folders once the drive is open.
 pub fn watch() {
-    nr_columns_watch(changed_on_disk);
+    nr_columns_watch(transport_woken);
 }
 
-/// Called on the core's thread when a folder changes (`nr_columns_watch`).
-extern "C" fn changed_on_disk() {
-    REFRESH.store(true, Ordering::SeqCst);
-    WOKEN.store(true, Ordering::SeqCst);
-    wake();
-}
-
-/// Called when the core answers or has news (`nr_transport_open`), or a shell request ends
-/// (`transport::send`).
+/// Called when the core answers or has news (`nr_transport_open`), a folder changes on disk
+/// (`nr_columns_watch`), or a shell request ends (`transport::send`).
 extern "C" fn transport_woken() {
     WOKEN.store(true, Ordering::SeqCst);
     wake();
@@ -67,11 +58,6 @@ extern "C" fn transport_woken() {
 /// Whether the core has news since the last call.
 pub fn take_news() -> bool {
     WOKEN.swap(false, Ordering::SeqCst)
-}
-
-/// Whether folders changed on disk since the last call.
-pub fn take_refresh() -> bool {
-    REFRESH.swap(false, Ordering::SeqCst)
 }
 
 /// Sends the core's queued requests.
@@ -90,15 +76,13 @@ mod tests {
         let (sender, mut pending) = channel(0);
         assert!(WAKE.set(Mutex::new(sender)).is_ok());
         wake();
-        changed_on_disk();
+        transport_woken();
         transport_woken();
         assert_eq!(pending.try_recv(), Ok(()));
         assert!(pending.try_recv().is_err());
         assert!(take_news());
-        assert!(take_refresh());
         wake();
         assert_eq!(pending.try_recv(), Ok(()));
         assert!(!take_news());
-        assert!(!take_refresh());
     }
 }

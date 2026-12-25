@@ -1,6 +1,6 @@
 //! The shape a session's dot takes (`terminal::activity::Sign`) wherever the dot shows. A moving
-//! sign is drawn at its pose for the current time and asks for the next frame, as the spinner
-//! is (`controls::spinner`). With reduced motion each sign is drawn still.
+//! sign is drawn at its pose for the current time and asks to be drawn again for its next step, as
+//! the spinner does (`controls::spinner`). With reduced motion each sign is drawn still.
 
 use crate::controls::spinner::clock;
 use crate::core::inset;
@@ -33,7 +33,7 @@ pub fn paint(window: &mut Window, cx: &App, sign: &str, dot: Bounds<Pixels>, col
     let bounds = reach(sign, dot);
     let reduced = crate::platform::reduce_motion();
     let moving = nr_motion_spins(reduced);
-    if paint_art(window, sign, bounds, moving, reduced) {
+    if paint_art(window, cx, sign, bounds, (moving, reduced)) {
         return;
     }
     let Some((key, svg, pose)) = shape(sign, bounds, window.scale_factor(), moving, reduced) else {
@@ -59,7 +59,7 @@ pub fn paint(window: &mut Window, cx: &App, sign: &str, dot: Bounds<Pixels>, col
     }
     let animated = own.is_some_and(|(_, animated)| animated);
     if moving && (pose.is_some() || animated) {
-        window.request_animation_frame();
+        crate::motion::again_in(window, cx, crate::motion::STEADY);
     }
 }
 
@@ -68,10 +68,10 @@ pub fn paint(window: &mut Window, cx: &App, sign: &str, dot: Bounds<Pixels>, col
 /// mark is drawn in one colour, or it has none.
 fn paint_art(
     window: &mut Window,
+    cx: &App,
     sign: &str,
     bounds: Bounds<Pixels>,
-    moving: bool,
-    reduced: bool,
+    (moving, reduced): (bool, bool),
 ) -> bool {
     let Some(((key, svg), animated)) = own_mark(sign, moving) else {
         return false;
@@ -96,7 +96,7 @@ fn paint_art(
         return false;
     }
     if moving && (matches!(sign, "comet" | "nudge") || animated) {
-        window.request_animation_frame();
+        crate::motion::again_in(window, cx, crate::motion::STEADY);
     }
     true
 }

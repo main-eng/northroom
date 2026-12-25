@@ -3,7 +3,7 @@
 
 use crate::nr::NrSkinEffects;
 use crate::theme::{Token, color};
-use gpui::{Bounds, ContentMask, Hsla, PathBuilder, Pixels, Point, Window, point, px};
+use gpui::{App, Bounds, ContentMask, Hsla, PathBuilder, Pixels, Point, Window, point, px};
 use northroom_core::settings::appearance::Border;
 use northroom_core::skin::Frame;
 
@@ -40,6 +40,7 @@ pub(super) struct Edge {
 impl Edge {
     pub fn new(
         window: &Window,
+        cx: &App,
         frame: Frame,
         room: Bounds<Pixels>,
         effects: NrSkinEffects,
@@ -53,7 +54,7 @@ impl Edge {
         let moving = (effects.edge_light || effects.border == Border::Flow)
             && crate::motion::theme_moves(window);
         let seconds = if moving {
-            window.request_animation_frame();
+            crate::motion::again_in(window, cx, crate::motion::STEADY);
             crate::motion::now()
         } else {
             0.0

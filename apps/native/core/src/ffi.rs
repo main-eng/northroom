@@ -1122,21 +1122,42 @@ pub(crate) fn watch_open_columns() {
     }
 }
 
+/// A listed folder may have changed since the tree was last listed.
+static FOLDERS_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn folders_changed() {
+    FOLDERS_CHANGED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Lists the tree again (`nr_columns_refresh`) if a listed folder may have changed since it last
+/// was. The shell asks each time the core woke it.
+pub fn columns_follow_disk() {
+    if FOLDERS_CHANGED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        nr_columns_refresh();
+    }
+}
+
 /// Has the window look at the disk as after a change, which also syncs what is watched
 /// (`watch_open_columns`). Any thread may call it.
 pub(crate) fn look_at_disk() {
+    folders_changed();
     let changed = *app().changed.relock();
     if let Some(changed) = changed {
         changed();
     }
 }
 
-/// Asks to be told when a folder the tree lists changes on disk. `changed` is called on
-/// a thread of the core's own; the shell hops to its UI thread and calls `nr_columns_refresh`.
+/// Asks to be told when a folder the tree lists changes on disk, or the core has other news.
+/// `changed` is called on a thread of the core's own; the shell hops to its UI thread and calls
+/// `columns_follow_disk`.
 #[no_mangle]
 pub extern "C" fn nr_columns_watch(changed: extern "C" fn()) {
     *app().changed.relock() = Some(changed);
-    match crate::drive::watch::FolderWatch::start(move || changed()) {
+    let told = move || {
+        folders_changed();
+        changed();
+    };
+    match crate::drive::watch::FolderWatch::resting(told, rest_after_listing) {
         Ok(watch) => {
             *app().watcher.relock() = Some(watch);
             watch_open_columns();
@@ -2259,7 +2280,7 @@ fn palette_files() -> Option<crate::commands::Files> {
             crate::commands::files::Walk::start(
                 drive.clone(),
                 crate::commands::files::DotNames::as_tree(hidden),
-                crate::notify_changed,
+                crate::notify_shown,
             )
         });
         let group = crate::strings::text(
@@ -2551,9 +2572,33 @@ pub extern "C" fn nr_tab_forward() {
     watch_open_columns();
 }
 
+/// How long the tree took to list last, in microseconds.
+static LISTING_TOOK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How long the folder watch rests before it tells of the next change (`FolderWatch::resting`):
+/// nine times as long as the tree took to list, so a program that writes thousands of files into
+/// an open folder takes a tenth of the window's time at most, whatever the folder's size. A
+/// second at the longest, and never so short that a burst of writes is told one by one.
+fn rest_after_listing() -> std::time::Duration {
+    let took =
+        std::time::Duration::from_micros(LISTING_TOOK.load(std::sync::atomic::Ordering::Relaxed));
+    let (least, most) = (
+        std::time::Duration::from_millis(100),
+        std::time::Duration::from_secs(1),
+    );
+    (took * 9).clamp(least, most)
+}
+
 /// Lists the tree again, after a folder changed on disk.
 #[no_mangle]
 pub extern "C" fn nr_columns_refresh() {
+    let began = std::time::Instant::now();
+    list_again();
+    let took = u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX);
+    LISTING_TOOK.store(took, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn list_again() {
     with_columns(|columns| {
         if let Err(error) = columns.refresh() {
             eprintln!("the drive did not refresh: {error}");

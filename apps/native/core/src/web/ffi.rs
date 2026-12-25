@@ -106,7 +106,7 @@ pub fn web_ids() -> Vec<String> {
 pub fn web_reported(id: &str, address: &str, title: &str, back: bool, forward: bool) {
     let changed = with_columns(|columns| columns.web_reported(id, address, title, back, forward));
     if changed == Some(true) {
-        crate::notify_changed();
+        crate::notify_shown();
     }
 }
 

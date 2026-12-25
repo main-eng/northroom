@@ -1057,9 +1057,9 @@ pub struct TrayShown {
     /// Its marks, drawn as a part's are from the column's left edge and the view's top, lent
     /// until it is next asked for.
     pub part: PartShown,
-    /// It is to be drawn again soon though nothing else changes: its clocks run, and a row
-    /// that ended goes a moment after.
-    pub ticks: bool,
+    /// In how many milliseconds it is to be drawn again though nothing else changes: a clock in
+    /// it shows its next second, or a row that ended goes. `None` for no such time.
+    pub changes_in: Option<u64>,
 }
 
 /// The tray over the message box of terminal `number` in a view `width` × `height` whose box
@@ -1075,7 +1075,7 @@ pub fn conversation_tray(
         let laid = shown.tray_at(frame);
         TrayShown {
             part: PartShown::of(0.0, laid.lent),
-            ticks: laid.ticks,
+            changes_in: laid.changes_in,
         }
     })
 }

@@ -772,11 +772,17 @@ impl Reading {
     /// The agents started in the conversation that shows, at any depth, as their rows say, in
     /// the order they were started.
     pub fn agents(&self) -> Vec<Sub> {
+        self.agents_that(|_, _| true)
+    }
+
+    /// Those of `agents` that `shows` for how they stand and when they ended. Only they are
+    /// copied: a conversation may have started hundreds, and its tray asks many times a draw.
+    pub fn agents_that(&self, shows: impl Fn(SubState, Option<u64>) -> bool) -> Vec<Sub> {
         let mut agents: Vec<(&String, &Child)> = self
             .held
             .agents
             .iter()
-            .filter(|(_, child)| !child.left)
+            .filter(|(_, child)| !child.left && shows(child.state, child.ended))
             .collect();
         agents.sort_by_key(|(_, child)| child.row);
         agents
