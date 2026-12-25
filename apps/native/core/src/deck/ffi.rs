@@ -189,7 +189,8 @@ fn page_glyphs(slide: usize) -> Arc<Vec<Glyph>> {
         .entry(slide)
         .or_insert_with(|| {
             let width = &mut crate::text::typeset::width;
-            Arc::new(layout::letters(&deck, slide, own, width))
+            let ends = &crate::text::typeset::ends;
+            Arc::new(layout::letters(&deck, slide, own, width, ends))
         })
         .clone()
 }

@@ -540,6 +540,39 @@ pub fn width(text: &str, font: Font) -> f64 {
     measured(&[stretch], f64::INFINITY, false, 0).widest
 }
 
+/// How far from its start each letter of `text`, set on one line in `font`, ends: what `width`
+/// says of the text up to there, from setting it once. `None` where that has to be asked
+/// (`width`): of a letter that shares its glyph with the next, and of all of a text that is
+/// more than a line or does not go from left to right.
+pub fn ends(text: &str, font: Font) -> Vec<Option<f64>> {
+    let stretch = Stretch {
+        text,
+        font,
+        space: 0.0,
+        tracking: 0.0,
+    };
+    let lines = set(&[stretch], f64::INFINITY, false, 0);
+    let [line] = lines.as_slice() else {
+        return vec![None; text.chars().count()];
+    };
+    let glyphs = line.pieces.iter().flat_map(|piece| {
+        let placed = |glyph: &Placed| (glyph.start, piece.x + glyph.x);
+        piece.glyphs.iter().map(placed)
+    });
+    let starts: Vec<(usize, f64)> = glyphs.chain([(text.len(), line.width)]).collect();
+    let onward = |pair: &[(usize, f64)]| pair[0].0 <= pair[1].0 && pair[0].1 <= pair[1].1;
+    if !starts.windows(2).all(onward) {
+        return vec![None; text.chars().count()];
+    }
+    text.char_indices()
+        .map(|(at, letter)| {
+            let end = at + letter.len_utf8();
+            let next = starts.binary_search_by_key(&end, |start| start.0).ok()?;
+            Some(starts[next].1)
+        })
+        .collect()
+}
+
 /// A font-independent measure shared by layout tests.
 #[cfg(test)]
 pub(crate) mod test_measure {
@@ -607,6 +640,44 @@ mod tests {
         };
         assert_eq!(ask(spaced, 100.0, true), 6);
         assert_eq!(ask(said, 100.0, true), 6);
+    }
+
+    #[test]
+    fn a_text_set_once_says_where_each_of_its_letters_ends() {
+        let font = Font::sans(14.0, 400.0);
+        let text = "The office's first AV waffle, at last: naïve café.";
+        let ends = super::ends(text, font);
+        assert_eq!(ends.len(), text.chars().count());
+        let known = text.char_indices().zip(&ends);
+        let known = known.filter_map(|((at, letter), end)| Some((at + letter.len_utf8(), (*end)?)));
+        let known: Vec<(usize, f64)> = known.collect();
+        assert!(known.len() * 10 > ends.len() * 9, "{ends:?}");
+        for (end, across) in known {
+            let measured = width(&text[..end], font);
+            // Two letters may be drawn closer than their widths, by less than a point.
+            assert!(
+                (across - measured).abs() < 1.0,
+                "{end}: {across}, {measured}"
+            );
+        }
+    }
+
+    #[test]
+    fn where_letters_end_goes_onward_in_every_script_and_is_not_said_of_lines() {
+        let font = Font::sans(14.0, 400.0);
+        for text in ["", "שלום עולם, hello", "👩‍👩‍👧 é नमस्ते", "東京 tower"]
+        {
+            let ends = super::ends(text, font);
+            assert_eq!(ends.len(), text.chars().count(), "{text}");
+            let known: Vec<f64> = ends.into_iter().flatten().collect();
+            assert!(known.is_sorted(), "{text}: {known:?}");
+            let whole = width(text, font);
+            assert!(
+                known.iter().all(|end| (0.0..=whole).contains(end)),
+                "{text}"
+            );
+        }
+        assert_eq!(super::ends("one\ntwo", font), vec![None; 7]);
     }
 
     #[test]

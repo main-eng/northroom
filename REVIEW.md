@@ -103,7 +103,8 @@ The Mac a review runs on never runs this code.
   A text is shaped through what keeps it (`kept_set`, `kept_line`, `typeset::measure`), not `set`.
 - Work on a whole file for each piece of it: a clone in a loop, a list looked through from its
   start for each line, a file read again for each question. Time it on a file of a megabyte
-  (1.17.0: a long JSON file froze as it opened, its whole text copied for each of its lines).
+  (1.17.0: a long JSON file froze as it opened, its whole text copied for each of its lines; and
+  the pointer over a paragraph set it again for each of its links).
 - Something that moves asking for the next frame: the whole window is drawn again at the display's
   rate for as long as it moves. It asks through `kit::motion::again_in`, at the rate it needs
   (1.17.0: an agent at work took close to half a processor core).

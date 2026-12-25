@@ -497,6 +497,8 @@ static FALLBACK: Mutex<Option<Arc<Fallback>>> = Mutex::new(None);
 /// platform's faces at the font's size. Without it such text measures as the missing-glyph box.
 pub fn set_fallback(measure: Box<Fallback>) {
     *FALLBACK.relock() = Some(Arc::from(measure));
+    // What was measured without it is measured again.
+    EPOCH.fetch_add(1, Ordering::AcqRel);
 }
 
 fn fallback() -> Option<Arc<Fallback>> {

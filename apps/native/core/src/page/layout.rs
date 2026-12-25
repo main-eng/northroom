@@ -233,6 +233,8 @@ fn inset(frame: Frame, by: f64) -> Frame {
 /// drawn there. `None` past a line's end, between lines' ends, and on room that is not a
 /// letter.
 pub fn letter_at(words: &Words, x: f64, y: f64) -> Option<(usize, usize)> {
+    #[cfg(test)]
+    tests::LETTERS_ASKED.set(tests::LETTERS_ASKED.get() + 1);
     let lines = crate::text::typeset::set(
         &crate::text::typeset::stretches(&words.runs),
         words.width,
@@ -1587,14 +1589,25 @@ impl Layout {
             .blocks
             .iter()
             .position(|placed| contains(placed.frame, x, y))?;
-        self.links.iter().find_map(|link| {
-            let (Mark::PageWords(words), _, frame) = self.marks.get(link.mark)? else {
-                return None;
+        // The run at the point, asked once of each mark there: its words are set again to find it,
+        // and a paragraph may hold hundreds of links. The pointer asks on every move.
+        let mut asked: Option<(usize, Option<usize>)> = None;
+        let on = |link: &&Linked| {
+            let Some((Mark::PageWords(words), _, frame)) = self.marks.get(link.mark) else {
+                return false;
             };
-            let on = contains(*frame, x, y)
-                && letter_at(words, x, y).is_some_and(|(run, _)| run == link.run);
-            on.then_some((block, link.href.as_str()))
-        })
+            if !contains(*frame, x, y) {
+                return false;
+            }
+            let run = match asked {
+                Some((mark, run)) if mark == link.mark => run,
+                _ => letter_at(words, x, y).map(|(run, _)| run),
+            };
+            asked = Some((link.mark, run));
+            run == Some(link.run)
+        };
+        let link = self.links.iter().find(on)?;
+        Some((block, link.href.as_str()))
     }
 
     /// Hit-tests the point (`x`, `y`) on the page.
@@ -1805,6 +1818,12 @@ mod tests {
     use super::*;
     use crate::board::card::Measured;
     use crate::page::Page;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many times this thread set words again to find the letter at a point.
+        pub(super) static LETTERS_ASKED: Cell<usize> = const { Cell::new(0) };
+    }
 
     /// Measures each character as half the font size wide, breaking anywhere and at newlines.
     fn fixed(words: &Words) -> Measured {
@@ -2479,6 +2498,24 @@ mod tests {
             laid.link_at(frame.x + 60.0, frame.y + frame.height + 30.0),
             None
         );
+    }
+
+    #[test]
+    fn the_pointer_over_a_paragraph_of_many_links_sets_its_words_once() {
+        let links: Vec<String> = (0..40)
+            .map(|at| format!("[word{at}](https://docs.example/{at})"))
+            .collect();
+        let laid = layout(&format!("{}\n", links.join(" ")));
+        assert_eq!(laid.links.len(), 40);
+        let (Mark::PageWords(words), _, frame) = &laid.marks[laid.links[0].mark] else {
+            panic!("a link's mark is words")
+        };
+        // On the last line, whose links come after all the others.
+        let level = frame.y + frame.height - words.line_height / 2.0;
+        LETTERS_ASKED.set(0);
+        let found = laid.link_at(frame.x + 4.0, level).map(|(_, href)| href);
+        assert!(found.is_some_and(|href| href.starts_with("https://docs.example/")));
+        assert_eq!(LETTERS_ASKED.get(), 1);
     }
 
     #[test]

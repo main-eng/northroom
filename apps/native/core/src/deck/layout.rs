@@ -536,18 +536,23 @@ pub fn marks(deck: &Deck, slide: usize, frame: Rect, measure: &mut Measure) -> V
 /// time by the square of its length, and a file can hold a word of any length.
 const MEASURED_TOGETHER: usize = 512;
 
+/// How far from its start each letter of a text ends (`letters`).
+pub type Ends<'a> = dyn Fn(&str, Font) -> Vec<Option<f64>> + 'a;
+
 /// The letters slide `slide` of `deck` shows at `frame`, in the order they are drawn, each with
-/// the room it takes: what a view selects, copies and finds in.
+/// the room it takes: what a view selects, copies and finds in. `ends` says how far from its
+/// start each letter of a text ends, or `None` for one to be measured (`typeset::ends`).
 pub fn letters(
     deck: &Deck,
     slide: usize,
     frame: Rect,
     measure: &mut Measure,
+    ends: &Ends,
 ) -> Vec<super::text::Glyph> {
     marks(deck, slide, frame, measure)
         .iter()
         .filter_map(|mark| match mark {
-            Mark::Words(words) => Some(letters_of(words, measure)),
+            Mark::Words(words) => Some(letters_of(words, measure, ends)),
             _ => None,
         })
         .flatten()
@@ -555,15 +560,16 @@ pub fn letters(
 }
 
 /// The letters of one stretch of words, each with the room it takes.
-fn letters_of(words: &Words, measure: &mut Measure) -> Vec<super::text::Glyph> {
+fn letters_of(words: &Words, measure: &mut Measure, ends: &Ends) -> Vec<super::text::Glyph> {
+    let ends = ends(&words.text, words.font);
     let mut letters: Vec<super::text::Glyph> = Vec::new();
     let (mut left, mut from, mut before) = (0.0, 0, 0.0);
-    for (index, character) in words.text.char_indices() {
+    for ((index, character), known) in words.text.char_indices().zip(ends) {
         if !letters.is_empty() && letters.len().is_multiple_of(MEASURED_TOGETHER) {
             (from, before) = (index, left);
         }
         let end = index + character.len_utf8();
-        let right = before + measure(&words.text[from..end], words.font);
+        let right = known.unwrap_or_else(|| before + measure(&words.text[from..end], words.font));
         letters.push(super::text::Glyph {
             text: character.to_string(),
             frame: Rect::new(words.x + left, words.top, right - left, words.height),
@@ -864,6 +870,45 @@ mod tests {
         assert_eq!(set(&deck).len(), 2);
     }
 
+    /// Each letter's end is to be measured.
+    fn asked(text: &str, _: Font) -> Vec<Option<f64>> {
+        vec![None; text.chars().count()]
+    }
+
+    #[test]
+    fn the_letters_of_a_slide_are_placed_without_measuring_each() {
+        let said = "Costs fell over the last quarter in every region we measured. ".repeat(8);
+        let deck = deck_of(
+            body(vec![paragraph(vec![run(&said)])]),
+            Rect::new(0.0, 0.0, 400.0, 900.0),
+        );
+        let frame = Rect::new(0.0, 0.0, deck.width, deck.height);
+        let width = &mut crate::text::typeset::width;
+        let mut drawing = 0;
+        let marks = marks(&deck, 0, frame, &mut |text: &str, font: Font| {
+            drawing += 1;
+            width(text, font)
+        });
+        let mut asks = 0;
+        let mut counted = |text: &str, font: Font| {
+            asks += 1;
+            width(text, font)
+        };
+        let ends = &crate::text::typeset::ends;
+        let set = letters(&deck, 0, frame, &mut counted, ends);
+        assert!(
+            marks.len() > 5 && set.len() > 400,
+            "{} {}",
+            marks.len(),
+            set.len()
+        );
+        // As many as drawing the slide asks, and the few letters that share a glyph.
+        assert!(
+            asks < drawing + set.len() / 10,
+            "{asks}, {drawing} to draw it"
+        );
+    }
+
     #[test]
     fn letters_read_as_the_paragraph_they_are_set_from() {
         // "one two three" sets as two lines and reads as one; a break and a paragraph part.
@@ -875,7 +920,7 @@ mod tests {
         let broken = vec![run("a"), run("\n"), run("b")];
         text.paragraphs.push(paragraph(broken));
         let frame = Rect::new(100.0, 0.0, 800.0, 600.0);
-        let letters = letters(&deck, 0, frame, &mut measure);
+        let letters = letters(&deck, 0, frame, &mut measure, &asked);
         let read = super::super::text::text_between(&letters, 0, letters.len() - 1);
         assert_eq!(read, "one two three\na\nb");
         // Each has its own room, at the size the slide is drawn.
@@ -891,7 +936,7 @@ mod tests {
             Rect::new(0.0, 0.0, 80.0, 100.0),
         );
         let frame = Rect::new(0.0, 0.0, deck.width, deck.height);
-        let letters = letters(&deck, 0, frame, &mut measure);
+        let letters = letters(&deck, 0, frame, &mut measure, &asked);
         assert!(letters[4].frame.y > letters[3].frame.y, "broken there");
         let read = super::super::text::text_between(&letters, 0, letters.len() - 1);
         assert_eq!(read, "aaaabbbbbb cc");
@@ -904,7 +949,7 @@ mod tests {
             Rect::new(0.0, 0.0, 80.0, 100.0),
         );
         let frame = Rect::new(0.0, 0.0, deck.width, deck.height);
-        let set = letters(&deck, 0, frame, &mut measure);
+        let set = letters(&deck, 0, frame, &mut measure, &asked);
         assert_eq!(set.len(), 1000);
         let first = set[0].frame.x;
         for (index, letter) in set.iter().enumerate() {
@@ -921,10 +966,16 @@ mod tests {
             );
             let frame = Rect::new(0.0, 0.0, deck.width, deck.height);
             let mut shaped = 0;
-            letters(&deck, 0, frame, &mut |text: &str, font: Font| {
-                shaped += text.len();
-                measure(text, font)
-            });
+            letters(
+                &deck,
+                0,
+                frame,
+                &mut |text: &str, font: Font| {
+                    shaped += text.len();
+                    measure(text, font)
+                },
+                &asked,
+            );
             shaped
         };
         assert!(measured(10_000) <= measured(1_000) * 20);
@@ -1083,7 +1134,7 @@ mod tests {
         let [Mark::Fill { .. }, Mark::Words(words)] = drawn.as_slice() else {
             panic!("one stretch, drawn together: {drawn:?}");
         };
-        let set = letters(&deck, 0, frame, width);
+        let set = letters(&deck, 0, frame, width, &crate::text::typeset::ends);
         let expected = words.x + width(&text[..129], words.font);
         let found = set[129].frame.x;
         assert_eq!(set[129].text, "X");
