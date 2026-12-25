@@ -232,7 +232,8 @@ fn the_keys_reach_the_button_whether_an_agent_is_ready_or_none_is() {
 
     // With none ready, and with none that takes a press.
     for script in [r#"echo '{"failed": "No network."}'"#, "read -r order"] {
-        let mut first = signing_in_by_keys(&Computer::new(), script);
+        let computer = Computer::new();
+        let mut first = signing_in_by_keys(&computer, script);
         until(&mut first, |shown| {
             script.starts_with("read") || shown.rows.iter().all(|row| row.pressable)
         });

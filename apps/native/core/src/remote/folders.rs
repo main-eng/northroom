@@ -195,7 +195,9 @@ fn list_on(shared: &Arc<Shared>) {
         let as_of = held.arranged.clone();
         drop(held);
         // Watched before they are listed, so no change falls between the two.
-        let all_watched = watch.as_mut().is_some_and(|watch| watch.watch(&folders));
+        let all_watched = watch
+            .as_mut()
+            .is_some_and(|watch| watch.watch(&folders).is_empty());
         let found = folders
             .into_iter()
             .map(|path| (path.clone(), listed(&path)))
@@ -295,6 +297,26 @@ mod tests {
         both.sort();
         assert_eq!(both[0], (String::new(), holds(&["b.txt 5"])));
         assert_eq!(both[1], ("a".to_owned(), None));
+    }
+
+    #[test]
+    fn a_folder_that_is_not_there_yet_is_listed_once_it_is_made() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let views = Views::default();
+        let (sink, said) = sink();
+        // Nothing tells of `a/b`: the folder it is made in is not in view.
+        let shown = vec![
+            (String::new(), root.clone()),
+            ("a/b".to_owned(), root.join("a/b")),
+        ];
+        views.show(1, shown, sink);
+        assert_eq!(next(&said), (String::new(), holds(&[])));
+        assert_eq!(next(&said), ("a/b".to_owned(), None));
+        std::fs::create_dir(root.join("a")).unwrap();
+        assert_eq!(next(&said), (String::new(), holds(&["a/"])));
+        std::fs::create_dir(root.join("a/b")).unwrap();
+        assert_eq!(next(&said), ("a/b".to_owned(), holds(&[])));
     }
 
     #[test]

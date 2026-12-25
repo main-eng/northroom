@@ -179,7 +179,8 @@ def with_no_settings(folder, app):
     computer linked to this one keeps the look the person made there."""
     person(folder, "dark")
     (folder / "support/settings.json").unlink()
-    steps = [WAIT, "ev:key:return", WAIT, WAIT, "ev:key:right", WAIT, WAIT]
+    # Fast through the themes: each is kept while the news of the one before is still coming.
+    steps = [WAIT, "ev:key:return", WAIT, WAIT, *["ev:key:right"] * 30, WAIT, WAIT]
     steps += ["ev:observe", "ev:key:return", WAIT, WAIT, "ev:observe"]
     theme, agents = seen(folder, app, steps)
     same("the first step", theme["first_run"][0], "Theme")

@@ -451,7 +451,7 @@ impl Keeper {
         }
         let folders = self.state.folders_here();
         let watch = self.watch.as_mut();
-        let all_watched = watch.is_some_and(|watch| watch.watch(&folders));
+        let all_watched = watch.is_some_and(|watch| watch.watch(&folders).is_empty());
         if self.all_watched && !all_watched {
             let every = UNWATCHED_EVERY.as_secs();
             eprintln!("computers\ta folder is not watched: it is looked at every {every} s");

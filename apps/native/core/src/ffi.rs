@@ -1117,8 +1117,11 @@ pub(crate) fn watch_open_columns() {
         crate::remote::app::view(&key, looked, files);
     }
     if let Some(watch) = app().watcher.relock().as_mut() {
-        let all = watch.watch(&folders);
-        UNWATCHED.store(!all, std::sync::atomic::Ordering::SeqCst);
+        let unwatched = watch.watch(&folders);
+        UNWATCHED.store(
+            needs_looking_at(&unwatched),
+            std::sync::atomic::Ordering::SeqCst,
+        );
         watch.watch_held(&crate::page::watch::logs());
     }
 }
@@ -1130,9 +1133,17 @@ pub(crate) fn folders_changed() {
     FOLDERS_CHANGED.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// A listed folder could not be watched, as where a Linux computer has no watches left, so nothing
-/// tells of what changes in it.
-static UNWATCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A listed folder is not watched, so nothing tells of what changes in it: none is until the
+/// watcher starts, and where a Linux computer has no watches left it can't start, or can't take
+/// one more folder.
+static UNWATCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether what changes in one of `unwatched` would be told by nobody. One that is not there has
+/// nothing to change: counted, a page that asks for a folder nobody made would have the tree
+/// listed with every news.
+fn needs_looking_at(unwatched: &std::collections::BTreeSet<PathBuf>) -> bool {
+    unwatched.iter().any(|folder| folder.is_dir())
+}
 
 /// Lists the tree again (`nr_columns_refresh`) if a listed folder may have changed since it last
 /// was, or one is not watched. The shell asks each time the core woke it.
@@ -5064,8 +5075,19 @@ fn watch_settings_file(file: PathBuf) {
 /// drive it names is read at the next start (`selection`), since changing the drive ends every
 /// terminal, the agent's that wrote it among them.
 fn settings_file_changed(file: &Path) {
-    let read = match crate::settings::appearance::Settings::read(file) {
-        Ok(read) => read,
+    // Read while nothing else changes the look: what the person picks between a reading and its use
+    // would count as undone by the file, and then as done again by them just now.
+    let changed = with_appearance(|current| {
+        let read = crate::settings::appearance::Settings::read(file)?;
+        let changed = current.adopt(read);
+        if changed {
+            current.touch();
+            remember_look(current.since);
+        }
+        Ok::<_, String>(changed)
+    });
+    let changed = match changed {
+        Ok(changed) => changed,
         Err(why) => {
             crate::diagnostics::write_with(
                 crate::diagnostics::Level::Warn,
@@ -5076,14 +5098,6 @@ fn settings_file_changed(file: &Path) {
             return;
         }
     };
-    let changed = with_appearance(|current| {
-        let changed = current.adopt(read);
-        if changed {
-            current.touch();
-            remember_look(current.since);
-        }
-        changed
-    });
     let icons_changed =
         places::with_own(|columns| columns.workspace().load_icons(file)).unwrap_or(false);
     if changed {
@@ -6747,6 +6761,15 @@ pub unsafe extern "C" fn nr_list_drop(ids: *const c_char, target: *const c_char)
 #[cfg(test)]
 mod tests {
     use super::{nr_preview_close, nr_preview_open, with_preview};
+
+    #[test]
+    fn only_a_folder_that_is_there_and_unwatched_needs_looking_at() {
+        let folder = tempfile::tempdir().unwrap();
+        let there = folder.path().to_path_buf();
+        let missing = there.join("data");
+        assert!(!super::needs_looking_at(&[missing.clone()].into()));
+        assert!(super::needs_looking_at(&[missing, there].into()));
+    }
 
     #[test]
     fn a_player_let_go_after_the_next_opened_leaves_the_next_ones_file() {

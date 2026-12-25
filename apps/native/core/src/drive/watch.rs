@@ -100,26 +100,25 @@ impl FolderWatch {
         let _ = files;
     }
 
-    /// Watches exactly `folders`, non-recursively. Whether all of them are.
-    pub fn watch(&mut self, folders: &[PathBuf]) -> bool {
+    /// Watches exactly `folders`, non-recursively. Returns those it could not: one the system has
+    /// no watch left for, or one that is not there, as where a page asks for a file in a folder
+    /// nobody made.
+    pub fn watch(&mut self, folders: &[PathBuf]) -> BTreeSet<PathBuf> {
         let wanted: BTreeSet<_> = folders.iter().cloned().collect();
         for gone in self.watched.difference(&wanted) {
             let _ = self.watcher.unwatch(gone);
         }
         // A folder can disappear between listing and watching. Retry it on the next
         // update instead of treating a failed registration as an active watch.
-        let count = wanted.len();
-        self.watched = wanted
-            .into_iter()
-            .filter(|path| {
-                self.watched.contains(path)
-                    || self
-                        .watcher
-                        .watch(path, RecursiveMode::NonRecursive)
-                        .is_ok()
-            })
-            .collect();
-        self.watched.len() == count
+        let (watched, unwatched) = wanted.into_iter().partition(|path| {
+            self.watched.contains(path)
+                || self
+                    .watcher
+                    .watch(path, RecursiveMode::NonRecursive)
+                    .is_ok()
+        });
+        self.watched = watched;
+        unwatched
     }
 }
 
@@ -315,6 +314,18 @@ mod tests {
             told.load(Ordering::SeqCst) > 0,
             "a file made in the folder was not told"
         );
+    }
+
+    #[test]
+    fn a_folder_that_is_not_there_is_said_to_be_unwatched_until_it_is_made() {
+        let folder = tempfile::tempdir().expect("temp dir");
+        let root = folder.path().canonicalize().expect("real path");
+        let mut watch = FolderWatch::start(|| {}).expect("watch");
+        let missing = root.join("data");
+        let both = [root, missing.clone()];
+        assert_eq!(watch.watch(&both), [missing.clone()].into());
+        std::fs::create_dir(missing).expect("make");
+        assert!(watch.watch(&both).is_empty());
     }
 
     #[test]
