@@ -866,6 +866,8 @@ pub struct Probe {
     /// focus.
     pub said: String,
     pub over: String,
+    /// The first run's step, the theme that is on, and what it says; empty once it is over.
+    pub first_run: Vec<String>,
 }
 
 /// The core's part of the window state.
@@ -903,7 +905,7 @@ pub fn observe_line(window: &Window, probe: &Probe) -> String {
     } else {
         "menu".to_owned()
     };
-    let state: BTreeMap<&str, Value> = BTreeMap::from([
+    let mut state: BTreeMap<&str, Value> = BTreeMap::from([
         ("view", view.into()),
         ("sidebar", (!window.sidebar_hidden).into()),
         ("tabs", texts(&tabs)),
@@ -925,6 +927,9 @@ pub fn observe_line(window: &Window, probe: &Probe) -> String {
         ("file", probe.file.clone().into()),
         ("beside", probe.beside.into()),
     ]);
+    if !probe.first_run.is_empty() {
+        state.insert("first_run", texts(&probe.first_run));
+    }
     format!(
         "observe\t{}",
         serde_json::to_string(&state).expect("plain data")

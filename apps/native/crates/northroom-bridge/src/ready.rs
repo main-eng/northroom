@@ -7,10 +7,11 @@
 //! started it may list another. So what the registry listed is kept beside each program
 //! (`LISTING`), and an older version is started as it was listed.
 //!
-//! An agent that comes as a package is fetched by its runner, which this has no say in.
+//! An agent that comes as a package is fetched by its runner, which this has no say in. Where
+//! there is no runner for a Node package, the app's own is what is fetched first (`node`).
 
 use crate::registry::{self, How, Listed};
-use crate::{start, tidy};
+use crate::{node, start, tidy};
 use serde_json::{json, Value};
 use std::fs::{self, File, TryLockError};
 use std::io;
@@ -23,6 +24,8 @@ const LISTING: &str = "northroom-listing.json";
 /// What follows an agent's id in the name of the file, in the programs' folder, that the
 /// bridge bringing the agent up to date holds locked.
 const UPDATING: &str = ".updating";
+/// What follows a program's id in the name of the file there that the bridge fetching it holds.
+const GETTING: &str = ".getting";
 
 /// The agent `agent` as a session starts it now, its program in `keeps_in`: at the version the
 /// registry kept there lists, else at the newest one that is there. With neither, the listed
@@ -110,15 +113,7 @@ fn alone(agent: &str, keeps_in: &Path) -> Result<Option<File>, String> {
     if !start::is_name(agent) {
         return Ok(None);
     }
-    let programs = start::programs(keeps_in);
-    let held = fs::create_dir_all(&programs)
-        .and_then(|()| {
-            // Only held, never written: whatever is there keeps what it says.
-            let mut held = File::options();
-            held.write(true).create(true).truncate(false);
-            held.open(programs.join(format!("{agent}{UPDATING}")))
-        })
-        .map_err(|error| error.to_string())?;
+    let held = to_hold(&format!("{agent}{UPDATING}"), keeps_in)?;
     match held.try_lock() {
         Ok(()) => Ok(Some(held)),
         Err(TryLockError::WouldBlock) => Ok(None),
@@ -126,18 +121,66 @@ fn alone(agent: &str, keeps_in: &Path) -> Result<Option<File>, String> {
     }
 }
 
+/// The file `name` in the programs' folder, for a bridge to hold locked while it does what one
+/// does at a time.
+fn to_hold(name: &str, keeps_in: &Path) -> Result<File, String> {
+    let programs = start::programs(keeps_in);
+    fs::create_dir_all(&programs)
+        .and_then(|()| {
+            // Only held, never written: whatever is there keeps what it says.
+            let mut held = File::options();
+            held.write(true).create(true).truncate(false);
+            held.open(programs.join(name))
+        })
+        .map_err(|error| error.to_string())
+}
+
+/// The file that says this bridge is the one fetching the program `id`, waited for while another
+/// is. A download that stands still is given up (`start::fetch`), so the wait has an end.
+fn in_turn(id: &str, keeps_in: &Path) -> Result<Option<File>, String> {
+    if !start::is_name(id) {
+        return Ok(None);
+    }
+    let held = to_hold(&format!("{id}{GETTING}"), keeps_in)?;
+    held.lock().map_err(|error| error.to_string())?;
+    Ok(Some(held))
+}
+
 /// Whether nothing is to be fetched before `listed` is started: its program is in `keeps_in`,
-/// or it is a package, which its runner fetches.
+/// or it is a package, which its runner fetches, and nothing more can be done for a runner that
+/// is not there.
 fn is_here(listed: &Listed, keeps_in: &Path) -> Result<bool, String> {
     match listed.how {
-        How::Package { .. } => Ok(true),
+        How::Package { .. } => Ok(fetches(listed, keeps_in).is_none()),
         How::Program { .. } => Ok(start::place(listed, keeps_in)?.program.is_file()),
     }
 }
 
-/// Fetches the program of `listed`, an agent of `registry`, into `keeps_in`. The versions of
-/// it that this one replaces, which no running program uses, are taken out first: a nearly
-/// full disk then holds the one fetched.
+/// The program that is fetched for `listed` to be started: its own, or for a Node package with
+/// no runner here the app's Node. `None` for a package that needs nothing this can fetch.
+pub(crate) fn fetches(listed: &Listed, keeps_in: &Path) -> Option<Listed> {
+    match listed.how {
+        How::Program { .. } => Some(listed.clone()),
+        How::Package { runner, .. } => {
+            let lacks = runner == node::RUNNER && !start::has_runner(runner, keeps_in);
+            lacks.then(|| node::listed(registry::platform()))?
+        }
+    }
+}
+
+/// The program that a session with `agent` waits for as things stand in `keeps_in`, by the
+/// registry kept there: for how much of it has come (`start::has_come`).
+pub(crate) fn to_come(agent: &str, keeps_in: &Path) -> Option<Listed> {
+    let registry = start::kept_registry(keeps_in)?;
+    fetches(
+        &registry::listed(&registry, agent, registry::platform())?,
+        keeps_in,
+    )
+}
+
+/// Fetches the program of `listed`, an agent of `registry`, or the Node it is run by, into
+/// `keeps_in` (`fetches`). The versions of it that this one replaces, which no running program
+/// uses, are taken out first: a nearly full disk then holds the one fetched.
 fn get(
     listed: &Listed,
     registry: &Value,
@@ -145,12 +188,25 @@ fn get(
     mut note: impl FnMut(Value),
 ) -> Result<(), String> {
     note(json!({ "fetching": listed.name }));
-    match tidy::before_fetching(keeps_in, &listed.id, &listed.version) {
+    // Several sessions begin at once, and several agents are run by the one Node: the first
+    // fetches it, and the others have it once that one is done.
+    let Some(program) = fetches(listed, keeps_in) else {
+        return Ok(());
+    };
+    let _alone = in_turn(&program.id, keeps_in)?;
+    if is_here(listed, keeps_in)? {
+        return Ok(());
+    }
+    match tidy::before_fetching(keeps_in, &program.id, &program.version) {
         Ok(tidied) if tidied.is_empty() => {}
         Ok(tidied) => note(tidied.noted()),
         Err(why) => note(json!({ "tidied": { "unknown": why.to_string() } })),
     }
-    start::fetch_program(listed, keeps_in, |folder| {
+    start::fetch_program(&program, keeps_in, |folder| {
+        // Node is no agent, and which agent it was fetched for says nothing of it.
+        if program.id != listed.id {
+            return Ok(());
+        }
         write_listing(folder, listed, registry).map_err(|error| error.to_string())
     })
 }

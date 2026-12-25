@@ -8,6 +8,16 @@
   "fonts": {
     "heading": "fonts/Mali-SemiBold.ttf"
   },
+  "title": {
+    "words": "Snow\nCabin",
+    "from": 0.05,
+    "to": 0.54,
+    "middle": 0.4,
+    "tall": 0.6,
+    "depth": 0.6,
+    "weight": 600,
+    "light": "#7A3410"
+  },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"

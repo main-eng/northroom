@@ -175,6 +175,97 @@ fn diagram_faces() -> Arc<usvg::fontdb::Database> {
     faces
 }
 
+/// Lines of words set in one face, for letters drawn into a picture (`title`).
+pub(crate) struct Lines {
+    faces: Arc<usvg::fontdb::Database>,
+    family: String,
+}
+
+/// Where a line's ink is, from its beginning on its baseline.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Ink {
+    pub x: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Lines {
+    /// In the face of the OpenType `file`, whose family is `family`.
+    pub(crate) fn new(file: &[u8], family: &str) -> Self {
+        let mut faces = usvg::fontdb::Database::new();
+        faces.load_font_data(file.to_vec());
+        let named = faces.faces().next().and_then(|face| face.families.first());
+        Self {
+            family: named.map_or_else(|| family.to_owned(), |(name, _)| name.clone()),
+            faces: Arc::new(faces),
+        }
+    }
+
+    fn tree(
+        &self,
+        lines: &[(&str, f64, f64)],
+        size: f64,
+        (width, height): (u32, u32),
+    ) -> Option<usvg::Tree> {
+        let texts: String = lines
+            .iter()
+            .map(|(line, x, y)| {
+                format!(
+                    r#"<text xml:space="preserve" x="{x}" y="{y}">{}</text>"#,
+                    escaped(line)
+                )
+            })
+            .collect();
+        // In quotes: a name with a word that begins with a digit is none without them.
+        let family = escaped(&self.family).replace('\'', "\\'");
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" fill="#fff" font-family="'{family}'" font-size="{size}">{texts}</svg>"##
+        );
+        let options = usvg::Options {
+            fontdb: self.faces.clone(),
+            ..usvg::Options::default()
+        };
+        usvg::Tree::from_str(&svg, &options).ok()
+    }
+
+    /// Where the ink of `line` is at `size`; `None` for one with none.
+    pub(crate) fn ink(&self, line: &str, size: f64) -> Option<Ink> {
+        let tree = self.tree(&[(line, 0.0, 0.0)], size, (1, 1))?;
+        let usvg::Node::Text(text) = tree.root().children().first()? else {
+            return None;
+        };
+        let ink = text.flattened().bounding_box();
+        (ink.width() > 0.0).then(|| Ink {
+            x: f64::from(ink.x()),
+            width: f64::from(ink.width()),
+            height: f64::from(ink.height()),
+        })
+    }
+
+    /// `lines`, each from its place on its baseline, on a canvas of `canvas` pixels: how much of
+    /// each pixel is ink, a byte each.
+    pub(crate) fn drawn(
+        &self,
+        lines: &[(&str, f64, f64)],
+        size: f64,
+        canvas: (u32, u32),
+    ) -> Option<Vec<u8>> {
+        let tree = self.tree(lines, size, canvas)?;
+        let mut drawn = tiny_skia::Pixmap::new(canvas.0, canvas.1)?;
+        resvg::render(&tree, tiny_skia::Transform::identity(), &mut drawn.as_mut());
+        let pixels = drawn.data().as_chunks::<4>().0;
+        Some(pixels.iter().map(|pixel| pixel[3]).collect())
+    }
+}
+
+/// `words` as XML has them.
+fn escaped(words: &str) -> String {
+    words
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('"', "&quot;")
+}
+
 fn system_faces() -> Arc<usvg::fontdb::Database> {
     SYSTEM_FACES
         .get_or_init(|| {

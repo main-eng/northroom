@@ -5,9 +5,11 @@
 //! and when another is fetched, is `ready`'s to say.
 //!
 //! The registry and the programs are fetched with `curl` and unpacked with `unzip` or `tar`,
-//! which macOS and Linux have: the bridge links no network library of its own.
+//! which macOS and Linux have: the bridge links no network library of its own. On a computer with
+//! no Node, a Node package is run by one the bridge fetches too (`node`).
 
 use crate::client::Runs;
+use crate::node;
 use crate::registry::{self, How, Listed};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -32,6 +34,8 @@ pub(crate) const FETCHING: &str = ".fetching-";
 const CLAUDE_AGENT: &str = "claude-acp";
 const CLAUDE_VARIABLE: &str = "CLAUDE_CODE_EXECUTABLE";
 const CLAUDE_PROGRAM: &str = "claude";
+/// What has the Claude agent run Claude Code to say whether the person is signed in.
+const CLAUDE_STATUS: [&str; 3] = ["--cli", "auth", "status"];
 
 /// What the app sets in a session so that an agent's own terminal program reports its
 /// activity and its conversation to the terminal (the app's hooks do nothing without it).
@@ -102,12 +106,11 @@ fn fetch(address: &str, file: &Path, patience: Option<&str>) -> Result<(), Strin
     curl.args(["--proto", "=https", "--output"]).arg(file);
     match patience {
         Some(patience) => curl.args(["--max-time", patience]),
-        None => curl.args([
-            "--speed-time",
-            STALLED_AFTER,
-            "--speed-limit",
-            STALLED_UNDER,
-        ]),
+        None => curl
+            .args(["--speed-time", STALLED_AFTER])
+            .args(["--speed-limit", STALLED_UNDER])
+            .arg("--dump-header")
+            .arg(file.with_file_name(HEADERS)),
     };
     ran(curl.arg(address), "curl")
 }
@@ -139,7 +142,8 @@ pub fn start(listed: &Listed, keeps_in: &Path, folder: &Path) -> Result<Child, S
 /// Starts the agent `listed` once more, in `folder`, to sign the person in: its own program
 /// with the arguments and the environment one of its ways of signing in `runs` it with, after
 /// the agent's own. It is what the agent would have the person run in a terminal, so it opens
-/// their browser itself. It reads nothing: what reaches the bridge is the app's orders. What
+/// their browser itself. A way that names the program is run as that. It reads nothing: what
+/// reaches the bridge is the app's orders. What
 /// it says goes into one pipe so the bridge reads output and errors in the order written.
 pub fn sign_in(
     listed: &Listed,
@@ -150,7 +154,15 @@ pub fn sign_in(
     let failed = |error| format!("{} could not be started to sign in: {error}.", listed.name);
     let (reader, output) = std::io::pipe().map_err(failed)?;
     let errors = output.try_clone().map_err(failed)?;
-    let child = command(listed, keeps_in)?
+    let mut command = match &runs.program {
+        Some(program) => {
+            let mut command = Command::new(program);
+            surround(&mut command, listed);
+            command
+        }
+        None => command(listed, keeps_in)?,
+    };
+    let child = command
         .args(&runs.arguments)
         .envs(runs.environment.iter().cloned())
         .current_dir(folder)
@@ -162,11 +174,30 @@ pub fn sign_in(
     Ok((child, reader))
 }
 
+/// Whether the person is signed in to the agent `listed`, for one that opens a conversation
+/// either way and says so only as something is said in it: Claude's own program is asked.
+/// `None` for any other agent, and when the program does not say.
+pub(crate) fn is_signed_in(listed: &Listed, keeps_in: &Path, folder: &Path) -> Option<bool> {
+    if listed.id != CLAUDE_AGENT {
+        return None;
+    }
+    let mut asked = command(listed, keeps_in).ok()?;
+    asked.args(CLAUDE_STATUS);
+    asked.current_dir(folder).stdin(Stdio::null());
+    account_said(&asked.output().ok()?.stdout)
+}
+
+/// What Claude's program said of the account, as JSON: whether there is one signed in.
+fn account_said(said: &[u8]) -> Option<bool> {
+    let said: Value = serde_json::from_slice(said).ok()?;
+    said.get("loggedIn")?.as_bool()
+}
+
 /// The command that starts the agent `listed` as the registry says, in the environment the
 /// agent runs in (`surround`).
 fn command(listed: &Listed, keeps_in: &Path) -> Result<Command, String> {
     let mut command = match &listed.how {
-        How::Package { runner, package } => runner_of(runner, package, &listed.name)?,
+        How::Package { runner, package } => runner_of(runner, package, &listed.name, keeps_in)?,
         How::Program { .. } => Command::new(place(listed, keeps_in)?.program),
     };
     command.args(&listed.arguments);
@@ -186,16 +217,29 @@ fn surround(command: &mut Command, listed: &Listed) {
     }
 }
 
-/// The command that has `runner` fetch and run `package`.
-fn runner_of(runner: &str, package: &str, name: &str) -> Result<Command, String> {
-    let Some(program) = on_path(runner) else {
-        let needs = if runner == "npx" { "Node.js" } else { "uv" };
+/// Whether `runner` is there to run a package: on the `PATH`, or the app's own in `keeps_in`.
+pub(crate) fn has_runner(runner: &str, keeps_in: &Path) -> bool {
+    on_path(runner).is_some() || (runner == node::RUNNER && node::runner(keeps_in).is_some())
+}
+
+/// The command that has `runner` fetch and run `package`: the person's own, else for a Node
+/// package the app's in `keeps_in` (`node`).
+fn runner_of(runner: &str, package: &str, name: &str, keeps_in: &Path) -> Result<Command, String> {
+    let is_node = runner == node::RUNNER;
+    let mut command = if let Some(program) = on_path(runner) {
+        Command::new(program)
+    } else if let Some(program) = is_node.then(|| node::runner(keeps_in)).flatten() {
+        let path = node::search_path(&program, std::env::var_os("PATH"));
+        let mut command = Command::new(program);
+        command.envs(path.map(|path| ("PATH", path)));
+        command
+    } else {
+        let needs = if is_node { "Node.js" } else { "uv" };
         return Err(format!(
             "{name} needs {needs}: `{runner}` was not found. Install {needs}, then start the session again."
         ));
     };
-    let mut command = Command::new(program);
-    if runner == "npx" {
+    if is_node {
         command.arg("--yes");
     }
     command.arg(package);
@@ -251,8 +295,7 @@ pub(crate) fn fetch_program(
     // Fetched and unpacked in a folder of this bridge's own, then put in place whole: several
     // sessions start at once when the app opens, and none of them runs a program another is
     // still writing, or one a full disk cut short.
-    let own = format!("{}{FETCHING}{}", listed.version, std::process::id());
-    let apart = place.home.with_file_name(own);
+    let apart = apart(&place.home, &listed.version);
     let fetched = fetched(archive, sum, &apart)
         .and_then(|()| keep(&apart))
         .and_then(|()| placed(&apart, &place.home, &place.program));
@@ -262,20 +305,66 @@ pub(crate) fn fetch_program(
     there.ok_or_else(|| unusable(listed))
 }
 
+/// The folder this bridge fetches the version whose folder is `home` into.
+fn apart(home: &Path, version: &str) -> PathBuf {
+    let own = format!("{version}{FETCHING}{}", std::process::id());
+    home.with_file_name(own)
+}
+
+/// The name an `archive` has while it is fetched, by how it is packed.
+fn packed_name(archive: &str) -> &'static str {
+    if archive.ends_with(".zip") {
+        "fetched.zip"
+    } else {
+        "fetched.tar.gz"
+    }
+}
+
+/// What a server says of a download before it, kept beside it while it comes.
+const HEADERS: &str = "headers";
+
+/// How much of the program of `listed` has been downloaded into `keeps_in`, 0 to 1, by the size
+/// the server said it has: by this bridge, or by the one it waits for (`ready::get`). `None` when
+/// none is being fetched, or the size is not known.
+pub(crate) fn has_come(listed: &Listed, keeps_in: &Path) -> Option<f32> {
+    let How::Program { archive, .. } = &listed.how else {
+        return None;
+    };
+    let home = place(listed, keeps_in).ok()?.home;
+    let begins = format!("{}{FETCHING}", listed.version);
+    let fetching = fs::read_dir(home.parent()?).ok()?.flatten();
+    let fetching =
+        fetching.filter(|entry| entry.file_name().to_string_lossy().starts_with(&begins));
+    let come = fetching.filter_map(|entry| {
+        let apart = entry.path();
+        let come = fs::metadata(apart.join(packed_name(archive))).ok()?.len();
+        let whole = size_said(&fs::read_to_string(apart.join(HEADERS)).ok()?)?;
+        Some((come as f64 / whole as f64).min(1.0) as f32)
+    });
+    come.reduce(f32::max)
+}
+
+/// The size of a download as `headers` say it. An address that moved has those of each step on
+/// the way before its own, so the last is the one.
+fn size_said(headers: &str) -> Option<u64> {
+    let mut sizes = headers.lines().rev().filter_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        let size = name.trim().eq_ignore_ascii_case("content-length");
+        size.then(|| value.trim().parse().ok())?
+    });
+    sizes.next().filter(|&size| size > 0)
+}
+
 /// Downloads `archive` into the folder `apart`, made anew, checks it against `sum` and
 /// unpacks it there.
 fn fetched(archive: &str, sum: &str, apart: &Path) -> Result<(), String> {
     let _ = fs::remove_dir_all(apart);
-    let ending = if archive.ends_with(".zip") {
-        "zip"
-    } else {
-        "tar.gz"
-    };
-    let packed = apart.join(format!("fetched.{ending}"));
+    let packed = apart.join(packed_name(archive));
     let unpacked = fetch(archive, &packed, None)
         .and_then(|()| checked(&packed, sum))
         .and_then(|()| unpack(&packed, apart));
     let _ = fs::remove_file(&packed);
+    let _ = fs::remove_file(apart.join(HEADERS));
     unpacked
 }
 
@@ -437,6 +526,24 @@ mod tests {
     }
 
     #[test]
+    fn how_much_has_come_goes_by_the_last_size_the_server_said() {
+        let moved = "HTTP/2 302\r\ncontent-length: 9\r\nlocation: /b\r\n\r\n\
+                     HTTP/2 200\r\nContent-Length: 400\r\n\r\n";
+        assert_eq!(size_said(moved), Some(400));
+        assert_eq!(size_said("HTTP/2 200\r\n\r\n"), None);
+        assert_eq!(size_said("content-length: 0\r\n"), None);
+        let folder = tempfile::tempdir().expect("folder");
+        let listed = crate::node::listed(Some("darwin-aarch64")).expect("listed");
+        assert_eq!(has_come(&listed, folder.path()), None);
+        let place = place(&listed, folder.path()).expect("a place");
+        let apart = apart(&place.home, &listed.version);
+        fs::create_dir_all(&apart).expect("folder");
+        fs::write(apart.join(HEADERS), moved).expect("headers");
+        fs::write(apart.join("fetched.tar.gz"), [0; 100]).expect("a part");
+        assert_eq!(has_come(&listed, folder.path()), Some(0.25));
+    }
+
+    #[test]
     fn only_an_https_address_is_fetched() {
         let folder = tempfile::tempdir().expect("folder");
         let file = folder.path().join("x");
@@ -460,8 +567,21 @@ mod tests {
     }
 
     #[test]
+    fn claude_s_program_says_whether_the_person_is_signed_in() {
+        let said = |text: &str| account_said(text.as_bytes());
+        assert_eq!(said(r#"{"loggedIn": true, "email": "a@b.c"}"#), Some(true));
+        assert_eq!(said("{\"loggedIn\": false}\n"), Some(false));
+        for else_said in ["", "Not logged in", "{}", r#"{"loggedIn": "yes"}"#] {
+            assert_eq!(said(else_said), None, "{else_said}");
+        }
+    }
+
+    #[test]
     fn a_package_needs_its_runner() {
-        let said = runner_of("no-such-runner-here", "pkg@1", "Some Agent").expect_err("no runner");
+        let folder = tempfile::tempdir().expect("folder");
+        let said = runner_of("no-such-runner-here", "pkg@1", "Some Agent", folder.path());
+        let said = said.expect_err("no runner");
         assert!(said.starts_with("Some Agent needs uv"), "{said}");
+        assert!(!has_runner("no-such-runner-here", folder.path()));
     }
 }

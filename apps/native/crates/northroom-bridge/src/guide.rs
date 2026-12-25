@@ -35,6 +35,13 @@ A widget is one HTML file in the person's folder, pinned to Home, which shows wh
 no tab is in use, where widgets stand on a grid as the person arranged them. It is out of sight while a file or conversation is open, this one too, so say where to find it. Its scripts
 keep running. Give it a plain name, such as Timer.html.
 
+## Soon
+The person is waiting to see it. Write a small first version, look at it once with see_widget, put
+right what is wrong and pin it: that is a few minutes' work at most. See_widget runs the page as
+Northroom does and is all the testing it needs, so build no test page, server or script, and look for
+nothing else on the computer. Pinned, it follows the file, so anything more can be added while they
+use it.
+
 ## Size
 The person gives it any size, on a grid of 48 cells across and 32 down that fills Home, 6 by 5 at
 the least. A cell is about 20 points in a usual window. See_widget shows it at three sizes, in

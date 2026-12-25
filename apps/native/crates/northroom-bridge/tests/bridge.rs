@@ -4,7 +4,8 @@
 #![cfg(unix)]
 
 use northroom_bridge::order::Order;
-use northroom_bridge::{log, next, KEEPS_IN, RESUMES, SETS};
+use northroom_bridge::prepare::{Stands, SIGN_IN};
+use northroom_bridge::{log, next, KEEPS_IN, PREPARES, RESUMES, SETS};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -30,8 +31,13 @@ fn kept() -> tempfile::TempDir {
 
 /// `kept`, with the stand-in started with `set` before its command: variables it goes by.
 fn kept_for(set: &str) -> tempfile::TempDir {
+    kept_as("stand-in", set)
+}
+
+/// `kept_for`, with the stand-in listed by `id`.
+fn kept_as(id: &str, set: &str) -> tempfile::TempDir {
     let folder = tempfile::tempdir().expect("folder");
-    let registry = json!({ "agents": [{ "id": "stand-in", "name": "Stand-in", "version": "1.0.0",
+    let registry = json!({ "agents": [{ "id": id, "name": "Stand-in", "version": "1.0.0",
         "distribution": { "npx": { "package": "stand-in@1.0.0" } } }] });
     fs::write(folder.path().join("registry.json"), registry.to_string()).expect("registry");
     let runners = folder.path().join("bin");
@@ -1025,4 +1031,146 @@ fn conversations_go_on_and_carry_the_model_while_a_stopped_bridge_holds_the_sett
     assert!(sets.any(|set| set["configId"] == id && set["value"] == other));
     drop(held);
     assert_eq!(next::read(kept.path(), "stand-in").picked["model"], other);
+}
+
+/// A bridge getting an agent ready, and how it says the agent stands.
+struct Preparing {
+    child: Child,
+    orders: Option<ChildStdin>,
+    stands: Receiver<Stands>,
+}
+
+impl Preparing {
+    fn start(kept: &Path, agent: &str) -> Self {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let mut child = Command::new(BRIDGE)
+            .args([PREPARES, agent, KEEPS_IN])
+            .arg(kept)
+            .env("PATH", format!("{}:{path}", kept.join("bin").display()))
+            .current_dir(kept)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("the bridge starts");
+        let said = child.stdout.take().expect("its output");
+        let (says, stands) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(said).lines().map_while(Result::ok) {
+                let _ = says.send(Stands::read(&line).expect("a line that says how it stands"));
+            }
+        });
+        Self {
+            orders: child.stdin.take(),
+            child,
+            stands,
+        }
+    }
+
+    fn sign_in(&mut self) {
+        writeln!(self.orders.as_mut().expect("its input"), "{SIGN_IN}").expect("asked");
+    }
+
+    /// How it stands next, but for what is being got.
+    fn next(&self) -> Stands {
+        loop {
+            match self.stands.recv_timeout(PATIENCE).expect("how it stands") {
+                Stands::Getting(_) => {}
+                stands => return stands,
+            }
+        }
+    }
+
+    fn status(mut self) -> Option<i32> {
+        self.child.wait().expect("it ended").code()
+    }
+}
+
+#[test]
+fn an_agent_that_wants_nothing_is_ready_and_the_first_session_knows_what_it_starts_with() {
+    let kept = kept();
+    let preparing = Preparing::start(kept.path(), "stand-in");
+    assert_eq!(preparing.next(), Stands::Ready);
+    assert_eq!(preparing.status(), Some(0));
+    // The box a session begins in names the model before there was a session.
+    let next = next::read(kept.path(), "stand-in");
+    assert_ne!(next.kept(), next::Next::default().kept());
+    // There is no conversation to list.
+    let logs = fs::read_dir(log::folder(kept.path())).map_or(0, Iterator::count);
+    assert_eq!(logs, 0);
+}
+
+#[test]
+fn a_person_is_signed_in_to_an_agent_only_once_they_ask() {
+    // One way of it, which a session takes unasked: here it would open the browser of someone who
+    // is still picking their folder.
+    let kept = kept_for("STAND_IN_SIGNS_IN=1");
+    let mut preparing = Preparing::start(kept.path(), "stand-in");
+    assert_eq!(preparing.next(), Stands::SignedOut { why: None });
+    let waited = preparing.stands.recv_timeout(Duration::from_millis(400));
+    assert!(waited.is_err(), "{waited:?}");
+    preparing.sign_in();
+    assert_eq!(preparing.next(), Stands::SigningIn { said: None });
+    assert_eq!(preparing.next(), Stands::Ready);
+    assert_eq!(preparing.status(), Some(0));
+}
+
+#[test]
+fn an_agent_that_opens_signed_out_is_found_to_be_and_its_program_signs_the_person_in() {
+    // Claude's opens a conversation either way, and would say so only once something was said.
+    let kept = kept_as("claude-acp", "STAND_IN_SIGNS_IN=program");
+    let mut preparing = Preparing::start(kept.path(), "claude-acp");
+    assert_eq!(preparing.next(), Stands::SignedOut { why: None });
+    preparing.sign_in();
+    assert_eq!(preparing.next(), Stands::SigningIn { said: None });
+    // What the program says is passed on: it may be a code to type.
+    let said = Some("Opening browser to sign in…".to_owned());
+    assert_eq!(preparing.next(), Stands::SigningIn { said });
+    let last = loop {
+        match preparing.next() {
+            Stands::SigningIn { .. } => {}
+            last => break last,
+        }
+    };
+    assert_eq!(last, Stands::Ready);
+    assert_eq!(preparing.status(), Some(0));
+    // Signed in already, there is nothing to ask the next time.
+    let again = Preparing::start(kept.path(), "claude-acp");
+    assert_eq!(again.next(), Stands::Ready);
+}
+
+#[test]
+fn a_bridge_getting_an_agent_ready_ends_what_it_started_when_the_app_goes() {
+    let set = "STAND_IN_SIGNS_IN=program STAND_IN_SIGN_IN_WAITS=1";
+    let kept = kept_as("claude-acp", set);
+    let mut preparing = Preparing::start(kept.path(), "claude-acp");
+    assert_eq!(preparing.next(), Stands::SignedOut { why: None });
+    preparing.sign_in();
+    let file = kept.path().join("preparing/.stand-in-signing-in");
+    until("the sign-in waits", || {
+        fs::read_to_string(&file).is_ok_and(|number| !number.is_empty())
+    });
+    let number = fs::read_to_string(&file).expect("its number");
+    let runs = || {
+        let mut asked = Command::new("kill");
+        asked.args(["-0", number.trim()]).stderr(Stdio::null());
+        asked.status().is_ok_and(|status| status.success())
+    };
+    assert!(runs());
+    drop(preparing.orders.take());
+    preparing.status();
+    until("the sign-in is ended", || !runs());
+}
+
+#[test]
+fn an_agent_that_can_t_be_got_ready_says_why() {
+    let kept = kept();
+    let preparing = Preparing::start(kept.path(), "nobody");
+    let Stands::Failed(why) = preparing.next() else {
+        panic!("it was got ready");
+    };
+    assert!(
+        why.contains("nobody is not one that can be started here"),
+        "{why}"
+    );
+    assert_eq!(preparing.status(), Some(1));
 }

@@ -651,7 +651,8 @@ impl Reading {
             | Agent::Antigravity
             | Agent::OpenCode
             | Agent::Gemini
-            | Agent::Grok => return None,
+            | Agent::Grok
+            | Agent::Copilot => return None,
         };
         Some(Self {
             path,

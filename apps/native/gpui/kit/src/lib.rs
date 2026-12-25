@@ -25,6 +25,7 @@ pub mod signs;
 pub mod svg_picture;
 pub mod text;
 pub mod theme;
+pub mod title;
 pub mod wake;
 pub mod zoom;
 

@@ -8,6 +8,15 @@
   "fonts": {
     "heading": "fonts/ZenMaruGothic-Bold.ttf"
   },
+  "title": {
+    "words": "Koi\nPond",
+    "from": 0.05,
+    "to": 0.66,
+    "middle": 0.44,
+    "tall": 0.66,
+    "depth": 0.42,
+    "weight": 700
+  },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"

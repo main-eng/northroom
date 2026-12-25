@@ -8,6 +8,15 @@
   "fonts": {
     "heading": "fonts/Exo2.ttf"
   },
+  "title": {
+    "words": "AURORA\nBAY",
+    "from": 0.04,
+    "to": 0.8,
+    "middle": 0.34,
+    "tall": 0.5,
+    "depth": 0.7,
+    "weight": 800
+  },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"

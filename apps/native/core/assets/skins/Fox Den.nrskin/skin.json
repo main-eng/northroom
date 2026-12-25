@@ -8,6 +8,15 @@
   "fonts": {
     "heading": "fonts/Lora.ttf"
   },
+  "title": {
+    "words": "Fox\nDen",
+    "from": 0.05,
+    "to": 0.5,
+    "middle": 0.33,
+    "tall": 0.54,
+    "depth": 0.56,
+    "weight": 600
+  },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"

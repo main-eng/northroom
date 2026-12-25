@@ -24,10 +24,11 @@ pub enum Agent {
     OpenCode,
     Gemini,
     Grok,
+    Copilot,
 }
 
 impl Agent {
-    pub const ALL: [Agent; 7] = [
+    pub const ALL: [Agent; 8] = [
         Self::Claude,
         Self::Codex,
         Self::Cursor,
@@ -35,6 +36,21 @@ impl Agent {
         Self::OpenCode,
         Self::Gemini,
         Self::Grok,
+        Self::Copilot,
+    ];
+
+    /// The agents a person picks from as they first open the app, the one it would have them use
+    /// first. The bridge runs each with nothing for them to install (`northroom_bridge::prepare`),
+    /// and they are the one of each company that a person with no account can start with, or with
+    /// the account they have. Google's is Antigravity, which has a free plan; its Gemini program
+    /// is not offered beside it.
+    pub const PICKED_FROM: [Agent; 6] = [
+        Self::Claude,
+        Self::Codex,
+        Self::Antigravity,
+        Self::Grok,
+        Self::Copilot,
+        Self::OpenCode,
     ];
 
     /// The names the agent's program is started under.
@@ -47,6 +63,7 @@ impl Agent {
             Self::OpenCode => &["opencode"],
             Self::Gemini => &["gemini"],
             Self::Grok => &["grok"],
+            Self::Copilot => &["copilot"],
         }
     }
 
@@ -60,6 +77,7 @@ impl Agent {
             Self::OpenCode => "OpenCode",
             Self::Gemini => "Gemini",
             Self::Grok => "Grok",
+            Self::Copilot => "GitHub Copilot",
         }
     }
 
@@ -71,7 +89,7 @@ impl Agent {
             Self::Codex => Some("codex"),
             Self::Cursor => Some("cursor"),
             Self::Antigravity => Some("antigravity"),
-            Self::OpenCode | Self::Gemini | Self::Grok => None,
+            Self::OpenCode | Self::Gemini | Self::Grok | Self::Copilot => None,
         }
     }
 
@@ -88,6 +106,7 @@ impl Agent {
             Self::OpenCode => Some("opencode"),
             Self::Gemini => Some("gemini"),
             Self::Grok => Some("grok-build"),
+            Self::Copilot => Some("github-copilot-cli"),
         }
     }
 
@@ -480,6 +499,7 @@ mod tests {
                 ("OpenCode", None),
                 ("Gemini", None),
                 ("Grok", None),
+                ("GitHub Copilot", None),
             ]
         );
     }

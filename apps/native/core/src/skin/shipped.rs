@@ -55,6 +55,14 @@ pub fn ids() -> impl Iterator<Item = &'static str> {
     SHIPPED.iter().map(|skin| skin.id)
 }
 
+/// Every theme's id, its name and how that stands in its painting (`title`).
+pub fn titles() -> impl Iterator<Item = (&'static str, &'static str, &'static super::title::Title)>
+{
+    LIBRARY
+        .iter()
+        .map(|(bundle, described)| (bundle.id, bundle.name, &described.title))
+}
+
 /// The original source folders identify the faces. Several skins can use one
 /// registration without relying on coincidentally identical filenames.
 pub fn heading_sources() -> impl Iterator<Item = &'static str> {

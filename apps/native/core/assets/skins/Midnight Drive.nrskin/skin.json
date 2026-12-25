@@ -8,6 +8,15 @@
   "fonts": {
     "heading": "fonts/Audiowide.ttf"
   },
+  "title": {
+    "words": "MIDNIGHT\nDRIVE",
+    "from": 0.04,
+    "to": 0.86,
+    "middle": 0.4,
+    "tall": 0.46,
+    "depth": 0.66,
+    "weight": 400
+  },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"

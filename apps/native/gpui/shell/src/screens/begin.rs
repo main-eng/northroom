@@ -172,6 +172,17 @@ impl Begin {
         window.focus(&keys, cx);
     }
 
+    /// Gives the box the keys with `words` in it, all of them selected, unless it holds the
+    /// person's own.
+    pub fn offer(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.take_keys(window, cx);
+        if words.is_empty() || !self.field.read(cx).editing.content.is_empty() {
+            return;
+        }
+        self.put(words, cx);
+        self.field.update(cx, |field, _| field.editing.select_all());
+    }
+
     fn typed(&mut self, _: &Entity<Field>, _: &FieldTyped, _: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         self.dismissed = false;

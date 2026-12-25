@@ -8,6 +8,15 @@
   "fonts": {
     "heading": "fonts/Exo2.ttf"
   },
+  "title": {
+    "words": "SENTINEL",
+    "from": 0.03,
+    "to": 0.625,
+    "middle": 0.4,
+    "tall": 0.36,
+    "depth": 0.55,
+    "weight": 800
+  },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"

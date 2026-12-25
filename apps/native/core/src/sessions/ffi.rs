@@ -293,47 +293,57 @@ pub fn merge_reopened() -> bool {
 
 // MARK: Installed agents
 
-/// What the shell's answer starts with on its own line, apart from anything its profile prints.
-const PATH_MARK: &str = "__northroom_search_path__";
+/// What the shell's answer comes after, apart from anything its profile prints.
+const ENVIRONMENT_MARK: &str = "__northroom_environment__";
 
-/// The folders the person's `shell` looks for programs in, as it says after reading their
-/// profile. The app itself is started with the system's bare search path, which has none of
-/// the folders agents are installed in. `None` when the shell does not answer.
-fn shell_search_path(shell: &str) -> Option<String> {
-    let asked = format!("printf '\\n{PATH_MARK}%s\\n' \"$PATH\"");
+/// What the person's `shell` gives every program it starts, as it says after reading their
+/// profile: where it looks for programs, and what they set there for their agents (a key, a proxy,
+/// a folder of their settings). The app itself is started with the system's bare environment,
+/// which has none of it. `None` when the shell does not answer.
+fn shell_environment(shell: &str) -> Option<Vec<(String, String)>> {
+    // An `env` that ends no line with a zero byte ends each with a line's end, and what one
+    // variable has after its first line is lost.
+    let asked = format!("printf '{ENVIRONMENT_MARK}'; /usr/bin/env -0 2>/dev/null || /usr/bin/env");
     let answer = std::process::Command::new(shell)
         .args(["-l", "-i", "-c", &asked])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
         .ok()?;
-    String::from_utf8_lossy(&answer.stdout)
-        .lines()
-        .find_map(|line| line.strip_prefix(PATH_MARK).map(str::to_owned))
+    let answer = String::from_utf8_lossy(&answer.stdout);
+    let (_, said) = answer.rsplit_once(ENVIRONMENT_MARK)?;
+    let ends = if said.contains('\0') { '\0' } else { '\n' };
+    let named = said.split(ends).filter_map(|set| set.split_once('='));
+    Some(
+        named
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect(),
+    )
 }
 
-/// The folders programs are looked for in: the person's shell's on a POSIX system, else the
-/// app's own, which Windows gives every program whole.
-fn search_folders() -> Vec<std::path::PathBuf> {
+/// What programs the person starts are given: by their shell on a POSIX system, else the app's own,
+/// which Windows gives every program whole.
+fn environment() -> Vec<(String, String)> {
     use crate::terminal::launch::{choose_shell, ShellKind, HOST_SHELL};
     let shell = choose_shell(std::env::var("SHELL").ok().as_deref());
     let said = match HOST_SHELL {
-        ShellKind::Posix => shell_search_path(&shell),
+        ShellKind::Posix => shell_environment(&shell),
         ShellKind::PowerShell => None,
     };
-    let path = said
-        .map(std::ffi::OsString::from)
-        .or_else(|| std::env::var_os("PATH"))
-        .unwrap_or_default();
-    std::env::split_paths(&path).collect()
+    let own = || {
+        let own = std::env::vars_os();
+        own.filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+            .collect()
+    };
+    said.unwrap_or_else(own)
 }
 
-/// Finds which known agents are installed (`start::installed_in`), off this thread, for the
-/// new-session menu.
+/// Finds which known agents are installed (`start::Found`), off this thread, for the new-session
+/// menu and for a person who picks theirs (`first_run`).
 pub(crate) fn find_installed_agents() {
     std::thread::spawn(|| {
-        let found = sessions::start::installed_in(&search_folders());
-        *crate::app().installed_agents.relock() = found;
+        let found = sessions::start::Found::of(environment());
+        *crate::app().found_agents.relock() = Some(found);
         // The empty tab's box offers them (`sessions::begin`), and shows once they are known.
         crate::notify_changed();
     });

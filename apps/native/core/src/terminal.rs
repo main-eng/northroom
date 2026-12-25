@@ -656,6 +656,11 @@ impl Terminal {
         }
     }
 
+    /// Whether `other` is this session.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
+    }
+
     pub fn unfollow(&self, follower: u64) {
         self.shared.followers.relock().leave(follower);
     }

@@ -26,6 +26,9 @@
 //!   folders besides the session's that the agent works in too (`ADDS`), named as it opens.
 //!   A new conversation also starts with the model and effort the person last picked (`next`).
 //!
+//! - **The bridge gets an agent ready** before there is a conversation with it (`PREPARES`,
+//!   `prepare`): it fetches what the agent needs, says how far that has come, and signs the
+//!   person in when they ask, each a JSON object a line on its standard output and input.
 //! - **The bridge asks the app** to do what the agent calls one of the app's own tools for
 //!   (`tools`, `desk`), through the terminal as it reports; the app answers with an order.
 //!
@@ -35,6 +38,7 @@ pub mod guide;
 pub mod log;
 pub mod next;
 pub mod order;
+pub mod prepare;
 pub mod registry;
 pub mod wire;
 
@@ -44,6 +48,10 @@ pub mod attach;
 pub mod client;
 #[cfg(unix)]
 mod desk;
+#[cfg(unix)]
+mod node;
+#[cfg(unix)]
+pub mod preparing;
 #[cfg(unix)]
 mod ready;
 #[cfg(unix)]
@@ -71,6 +79,9 @@ pub const SETS: &str = "--sets";
 /// The argument before a folder the agent works in besides the session's, by its whole path
 /// (`--adds /Users/me/notes`); once for each folder.
 pub const ADDS: &str = "--adds";
+/// The argument before an agent of the registry's that is to be got ready and signed in to, with
+/// no conversation (`prepare`).
+pub const PREPARES: &str = "--prepares";
 /// The argument before the socket the app's tools are done through, when the agent starts this
 /// program to have them (`tools`): it then runs no agent.
 pub const TOOLS: &str = "--tools";

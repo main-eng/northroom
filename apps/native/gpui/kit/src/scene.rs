@@ -8,8 +8,10 @@ use crate::hosted::{HostedView, Picture};
 use crate::nr::nr_skin_picture;
 use crate::svg_picture::Drawn;
 use crate::theme::{Token, color};
+use crate::title::Words;
 use gpui::{Bounds, Pixels, Window, px};
 use northroom_core::Relock;
+use northroom_core::scene::title::{Act, Named};
 use northroom_core::scene::{Air, Art, DEPTH_DETAIL, Pane, Pixels as Read, Stage, View};
 use northroom_core::skin::{Painted, ShownScene, shown_scene};
 use northroom_core::window::widgets::SPACE;
@@ -41,7 +43,22 @@ struct Shown {
     host: HostedView,
     /// What it was asked to show.
     scene: ShownScene,
+    /// The colour of a theme with no picture, in the first run.
+    flat: Option<[u8; 3]>,
 }
+
+/// The words last drawn into the picture (`title`): which picture asked for, and the size of both.
+#[derive(Clone)]
+struct Lettered {
+    asked: u64,
+    words: Words,
+    art: (u32, u32),
+    window: (u32, u32),
+}
+
+static LETTERED: Mutex<Option<Lettered>> = Mutex::new(None);
+/// The window's size in pixels, for letters drawn away from its thread.
+static WINDOW: Mutex<(u32, u32)> = Mutex::new((0, 0));
 
 thread_local! {
     static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
@@ -52,9 +69,16 @@ thread_local! {
 
 /// Whether the skin in use asks for a scene and this computer draws them.
 pub(crate) fn wanted() -> bool {
-    let path = crate::core::text(&nr_skin_picture());
     let failed = SHOWN.with_borrow(|shown| shown.as_ref().is_some_and(|shown| shown.view.failed()));
-    !path.is_empty() && northroom_core::skin::is_scene(Path::new(&path)) && !failed
+    asked() && !failed
+}
+
+/// Whether the skin in use has a picture that shows as a scene. In the first run one with no
+/// picture has its own colour in one, so that every theme arrives over the last the same way.
+fn asked() -> bool {
+    let path = crate::core::text(&nr_skin_picture());
+    let shows = northroom_core::skin::is_scene(Path::new(&path));
+    shows && (!path.is_empty() || crate::title::showing().is_some())
 }
 
 /// Whether the scene is up: the window's grounds are its glass, and the shell lays none.
@@ -75,6 +99,16 @@ pub(crate) fn begin(window: &mut Window) {
         return;
     }
     let scene = shown_scene();
+    let showing = crate::title::showing();
+    *WINDOW.relock() = in_pixels(window);
+    let ground = || in_bytes(color(Token::Ground));
+    let flat = scene.painted.picture.is_none().then(ground);
+    let changed = SHOWN.with_borrow(|shown| {
+        let same = |shown: &Shown| shown.scene == scene && shown.flat == flat;
+        !shown.as_ref().is_some_and(same)
+    });
+    let words = showing.filter(|_| changed);
+    let words = words.map(|showing| Words::of(&showing, window));
     SHOWN.with_borrow_mut(|shown| {
         let shown = shown.get_or_insert_with(|| {
             let view = Arc::new(View::open());
@@ -85,28 +119,43 @@ pub(crate) fn begin(window: &mut Window) {
                 view,
                 host: HostedView::metal_lowest(window, rgb),
                 scene: Default::default(),
+                flat: None,
             }
         });
-        if shown.scene == scene {
+        if !changed {
             return;
         }
-        if shown.scene.painted == scene.painted {
+        if words.is_some() {
+            shown.view.leave();
+        }
+        if let Some(colour) = flat {
+            lay_flat(colour, words);
+        } else if shown.scene.painted == scene.painted {
             shown.view.pass(air_of(&scene));
         } else if let Some(picture) = &scene.painted.picture {
-            read(
-                picture.to_string_lossy().into_owned(),
-                scene.painted.clone(),
-            );
+            let path = picture.to_string_lossy().into_owned();
+            read(path, scene.painted.clone(), words);
         }
+        shown.flat = flat;
         shown.scene = scene;
     });
 }
 
+fn in_pixels(window: &Window) -> (u32, u32) {
+    let (size, scale) = (window.viewport_size(), window.scale_factor());
+    let pixels = |points: Pixels| (f32::from(points) * scale).round().max(0.0) as u32;
+    (pixels(size.width), pixels(size.height))
+}
+
+/// `colour` as a picture has it: blue, green, red.
+fn in_bytes(colour: gpui::Hsla) -> [u8; 3] {
+    let colour: gpui::Rgba = colour.into();
+    [colour.b, colour.g, colour.r].map(|part| (part * 255.0).round() as u8)
+}
+
 /// Ends the scene. A view that failed stays to say so, until the skin asks for none.
 fn close() {
-    let path = crate::core::text(&nr_skin_picture());
-    let asked = !path.is_empty() && northroom_core::skin::is_scene(Path::new(&path));
-    if asked {
+    if asked() {
         return;
     }
     if let Some(shown) = SHOWN.with_borrow_mut(Option::take) {
@@ -124,15 +173,72 @@ fn air_of(scene: &ShownScene) -> Air {
     }
 }
 
-/// The picture at `path`, its depth and the night it passes into, read on a thread of their own
-/// and handed to the scene if it is still the one asked for.
-fn read(path: String, painted: Painted) {
-    let asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
-    // What a reader comes to counts only while nothing was asked for after it.
-    let view = move || {
-        let last = ASKED.load(Ordering::Relaxed) == asked;
-        VIEW.relock().clone().filter(|_| last)
+/// The scene, while the picture asked for as the `asked`th is still the last: what a reader comes
+/// to counts only while nothing was asked for after it.
+fn view_for(asked: u64) -> Option<Arc<View>> {
+    let last = ASKED.load(Ordering::Relaxed) == asked;
+    VIEW.relock().clone().filter(|_| last)
+}
+
+/// `words` in a picture `art` large, for the window as it is now.
+fn lettered(asked: u64, words: Option<Words>, art: (u32, u32)) -> Named {
+    let window = *WINDOW.relock();
+    let named = words.as_ref().map(|words| words.drawn(art, window));
+    if ASKED.load(Ordering::Relaxed) == asked {
+        *LETTERED.relock() = words.map(|words| Lettered {
+            asked,
+            words,
+            art,
+            window,
+        });
+    }
+    named.unwrap_or_default()
+}
+
+/// Sets the words in the picture anew once the window has another size.
+fn letter_again(window: (u32, u32)) {
+    let mut lettered = LETTERED.relock();
+    let Some(last) = lettered.as_mut().filter(|last| last.window != window) else {
+        return;
     };
+    last.window = window;
+    let last = last.clone();
+    std::thread::spawn(move || {
+        let named = last.words.drawn(last.art, window);
+        let same = *WINDOW.relock() == window;
+        if let Some(view) = view_for(last.asked).filter(|_| same) {
+            view.name(named);
+        }
+    });
+}
+
+/// A theme with no picture: its colour in one, for the first run.
+fn lay_flat(colour: [u8; 3], words: Option<Words>) {
+    const SIZE: (u32, u32) = (256, 144);
+    let asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
+    std::thread::spawn(move || {
+        let named = lettered(asked, words, SIZE);
+        let [blue, green, red] = colour;
+        let picture = Read {
+            width: SIZE.0,
+            height: SIZE.1,
+            bgra: [blue, green, red, 255].repeat((SIZE.0 * SIZE.1) as usize),
+        };
+        if let Some(view) = view_for(asked) {
+            view.wear(Art {
+                picture,
+                named,
+                ..Art::default()
+            });
+        }
+    });
+}
+
+/// The picture at `path`, its depth and the night it passes into, read on a thread of their own
+/// and handed to the scene if it is still the one asked for, with `words` in it.
+fn read(path: String, painted: Painted, words: Option<Words>) {
+    let asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
+    let view = move || view_for(asked);
     std::thread::spawn(move || {
         let Some(picture) = pixels("skin's picture", Path::new(&path), DETAIL) else {
             if let Some(view) = view() {
@@ -148,6 +254,7 @@ fn read(path: String, painted: Painted) {
             crate::backdrop::read_colours(file);
             Some(night)
         });
+        let named = lettered(asked, words, (picture.width, picture.height));
         if let Some(view) = view() {
             // The sun may have moved while they were read.
             view.wear(Art {
@@ -155,6 +262,7 @@ fn read(path: String, painted: Painted) {
                 depth,
                 night,
                 air: air_of(&shown_scene()),
+                named,
             });
         }
     });
@@ -294,7 +402,7 @@ pub fn lay(window: &mut Window) {
     );
     let moves = crate::nr::nr_skin_effects().motion && crate::motion::theme_moves(window);
     let scale = window.scale_factor();
-    let pixels = |points: Pixels| (f32::from(points) * scale).round().max(0.0) as u32;
+    let (width, height) = in_pixels(window);
     let mut panes = PANES.with_borrow_mut(std::mem::take);
     LAST.with_borrow_mut(|last| last.clone_from(&panes));
     if !moves {
@@ -302,8 +410,8 @@ pub fn lay(window: &mut Window) {
         panes.iter_mut().for_each(|pane| pane.works = 0.0);
     }
     let stage = Stage {
-        width: pixels(area.size.width),
-        height: pixels(area.size.height),
+        width,
+        height,
         scale,
         panes,
         tint: [tint.r, tint.g, tint.b, tint.a],
@@ -313,6 +421,10 @@ pub fn lay(window: &mut Window) {
     };
     let view = SHOWN.with_borrow_mut(|shown| {
         let shown = shown.as_mut()?;
+        let calm = !crate::title::moves();
+        let act = crate::title::showing().map_or(Act::Off, |showing| showing.act);
+        shown.view.play(act, calm);
+        letter_again((width, height));
         shown.host.place(area, window);
         shown.view.place(shown.host.layer(), stage);
         Some(shown.view.clone())

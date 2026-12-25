@@ -8,6 +8,16 @@
   "fonts": {
     "heading": "fonts/KiwiMaru-Medium.ttf"
   },
+  "title": {
+    "words": "Spirit\nForest",
+    "from": 0.05,
+    "to": 0.57,
+    "middle": 0.36,
+    "tall": 0.52,
+    "depth": 0.55,
+    "weight": 500,
+    "light": "#FCF8E8"
+  },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"

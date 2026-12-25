@@ -94,50 +94,9 @@ pub fn metadata_directory(support: &Path, directory: &Path) -> PathBuf {
     support.join(DRIVES).join(format!("{hash:016x}"))
 }
 
-/// The first screen on a computer with no drive yet. Its words are the catalogs'
-/// `onboarding_*` messages (`screen_layout::onboarding` places them).
-pub mod onboarding {
-    use super::Selection;
-    use crate::strings::{self, key};
-
-    /// The line under the button, in `language`: why the folder just picked was refused, or that
-    /// the earlier choice is unavailable, or nothing.
-    pub fn note<'a>(selection: &Selection, refusal: &'a str, language: &str) -> &'a str {
-        match selection {
-            _ if !refusal.is_empty() => refusal,
-            Selection::Unavailable(_) | Selection::Ready(_) => {
-                strings::text(language, key::ONBOARDING_UNAVAILABLE)
-            }
-            Selection::Unconfigured => "",
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_first_screen_says_why_a_folder_is_not_the_drive() {
-        let gone = Selection::Unavailable(PathBuf::from("/Volumes/Gone/Drive"));
-        assert_eq!(onboarding::note(&Selection::Unconfigured, "", "en"), "");
-        assert_eq!(
-            onboarding::note(&gone, "", "en"),
-            "This folder is no longer available. Reconnect its drive or choose another folder."
-        );
-        assert_eq!(
-            onboarding::note(&gone, "Northroom cannot read and write this folder.", "en"),
-            "Northroom cannot read and write this folder."
-        );
-        assert_eq!(
-            onboarding::note(
-                &Selection::Unconfigured,
-                "This folder is no longer available.",
-                "en"
-            ),
-            "This folder is no longer available."
-        );
-    }
 
     #[test]
     fn the_choice_is_kept_and_a_folder_that_has_gone_is_unavailable() {

@@ -268,28 +268,19 @@ fn seen(pixel: vec2f) -> vec3f {
     return drifted(colour, pixel, near);
 }
 
-@fragment
-fn shade(@builtin(position) place: vec4f) -> @location(0) vec4f {
-    let pixel = place.xy;
-    let panes = u32(scene.counts.x);
-    var hidden = false;
-    for (var i = 0u; i < panes; i++) {
+// The window's panes over what is behind them, `colour`; `shown` of each as it says, 0 to 1.
+fn glazed(behind: vec3f, pixel: vec2f, shown: f32) -> vec3f {
+    var colour = behind;
+    for (var i = 0u; i < u32(scene.counts.x); i++) {
         let pane = scene.panes[i];
-        hidden = hidden || (pane.look.z >= 1.0 && outside(pixel, pane) < -1.0);
-    }
-    var colour = vec3f(0.0);
-    if !hidden {
-        colour = mix(seen(pixel), scene.tint.rgb, scene.tint.a);
-    }
-    for (var i = 0u; i < panes; i++) {
-        let pane = scene.panes[i];
+        let shows = pane.look.z * shown;
         let away = outside(pixel, pane) / scene.scale;
         if away > 26.0 {
             continue;
         }
         let inside = clamp(0.5 - away * scene.scale, 0.0, 1.0);
         // A soft shadow lifts the glass off the picture.
-        colour *= 1.0 - 0.30 * pane.look.z * (1.0 - inside) * exp(-max(away, 0.0) * 0.16);
+        colour *= 1.0 - 0.30 * shows * (1.0 - inside) * exp(-max(away, 0.0) * 0.16);
         if inside <= 0.0 {
             continue;
         }
@@ -309,9 +300,28 @@ fn shade(@builtin(position) place: vec4f) -> @location(0) vec4f {
         let down = clamp((pixel.y - pane.rect.y) / pane.rect.w, 0.0, 1.0);
         let rim = smoothstep(1.3, 0.2, abs(away + 0.6));
         glass += scene.edge.rgb * scene.edge.a * rim * mix(1.0, 0.28, down);
-        colour = mix(colour, glass, inside * pane.look.z);
+        colour = mix(colour, glass, inside * shows);
     }
-    // A grain finer than one step of 8 bits, so dark gradients never band.
+    return colour;
+}
+
+// A grain finer than one step of 8 bits, so dark gradients never band.
+fn grained(colour: vec3f, pixel: vec2f) -> vec4f {
     let grain = (hash(pixel + fract(scene.time) * 61.0) - 0.5) / 255.0;
     return vec4f(clamp(colour + grain, vec3f(0.0), vec3f(1.0)), 1.0);
+}
+
+@fragment
+fn shade(@builtin(position) place: vec4f) -> @location(0) vec4f {
+    let pixel = place.xy;
+    var hidden = false;
+    for (var i = 0u; i < u32(scene.counts.x); i++) {
+        let pane = scene.panes[i];
+        hidden = hidden || (pane.look.z >= 1.0 && outside(pixel, pane) < -1.0);
+    }
+    var colour = vec3f(0.0);
+    if !hidden {
+        colour = mix(seen(pixel), scene.tint.rgb, scene.tint.a);
+    }
+    return grained(glazed(colour, pixel, 1.0), pixel);
 }

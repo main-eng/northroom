@@ -1,5 +1,5 @@
 //! FFI for the app chrome (ADR-0001): app folders, launch mode, networking, settings, motion,
-//! the colour picker, onboarding and live HTML pages. Returned text is borrowed
+//! the colour picker, the first run and live HTML pages. Returned text is borrowed
 //! UTF-8, valid until the next call that returns text.
 
 use crate::ffi::{text_of, NrColor, NrText};
@@ -911,35 +911,16 @@ pub extern "C" fn nr_switch_thumb(on: bool) -> NrText {
     )
 }
 
-// MARK: Onboarding
+// MARK: The first run
 
 /// Whether a drive is open. False until a usable folder is chosen (`nr_drive_start`,
-/// `nr_selection_choose`); until then the window shows onboarding.
+/// `nr_selection_choose`); until then the window shows the first run (`first_run`).
 #[no_mangle]
 pub extern "C" fn nr_drive_ready() -> bool {
     crate::ffi::with_columns(|_| ()).is_some()
 }
 
-/// Onboarding layout for a `width` × `height` view (`screen_layout::Onboarding`). `refusal` is
-/// why the last picked folder was rejected, or empty (`selection::onboarding::note`).
-pub fn onboarding_layout(
-    width: f64,
-    height: f64,
-    refusal: &str,
-) -> crate::window::screen_layout::Onboarding {
-    let selection = crate::drive::selection::read(&crate::paths::get().settings_file);
-    let language = crate::ffi::interface_language();
-    let note = crate::drive::selection::onboarding::note(&selection, refusal, language);
-    crate::window::screen_layout::onboarding(
-        width,
-        height,
-        note,
-        language,
-        &mut crate::text::typeset::width,
-    )
-}
-
-/// Confirm-button label for the native folder picker opened from onboarding and Settings.
+/// Confirm-button label for the native folder picker opened from the first run and Settings.
 #[no_mangle]
 pub extern "C" fn nr_folder_picker_button() -> NrText {
     lend(

@@ -22,6 +22,7 @@ mod digest;
 pub mod drive;
 pub mod ffi;
 pub mod filmtitle;
+pub mod first_run;
 pub mod fontname;
 pub mod geometry;
 pub mod glyph;
@@ -110,9 +111,9 @@ pub(crate) struct App {
     pub files: Mutex<ffi::NrFileSystem>,
     /// Shell callback for changes made off its thread.
     pub changed: Mutex<Option<extern "C" fn()>>,
-    /// The known agents installed on this computer (`sessions::start::installed_in`), found
-    /// once the person's shell has said where it looks for programs.
-    pub installed_agents: Mutex<Vec<terminal::agent::Agent>>,
+    /// The known agents installed on this computer and where they were looked for, once the
+    /// person's shell has said where it looks for programs.
+    pub found_agents: Mutex<Option<sessions::start::Found>>,
     /// The app support folder and the open drive folder.
     pub support: Mutex<Option<(std::path::PathBuf, std::path::PathBuf)>>,
     /// Goes up when something the shell draws changed outside the open drive
@@ -200,7 +201,7 @@ pub(crate) fn start() {
         watcher: Mutex::new(None),
         files: Mutex::new(ffi::NrFileSystem::NONE),
         changed: Mutex::new(None),
-        installed_agents: Mutex::new(Vec::new()),
+        found_agents: Mutex::new(None),
         support: Mutex::new(None),
         redraws: Mutex::new(0),
         appearance: Mutex::new((settings::appearance::Settings::default(), true)),

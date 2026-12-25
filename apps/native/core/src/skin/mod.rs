@@ -21,6 +21,7 @@ mod place;
 pub mod scene;
 pub mod share;
 pub mod shipped;
+pub mod title;
 
 use crate::settings::appearance::PRESETS;
 use crate::theme::Mode;
@@ -263,6 +264,9 @@ pub struct Described {
     pub dark: Colors,
     #[serde(skip_serializing_if = "Fonts::is_empty")]
     pub fonts: Fonts,
+    /// How its name stands in its painting as a person picks a theme for the first time.
+    #[serde(skip_serializing_if = "title::Title::is_default")]
+    pub title: title::Title,
     #[serde(skip_serializing_if = "Sounds::is_empty")]
     pub sounds: Sounds,
     /// A skin the app ships (`shipped::ids`) whose materials, frames, glyphs, marks, faces and

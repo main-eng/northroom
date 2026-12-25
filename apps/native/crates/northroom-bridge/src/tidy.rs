@@ -13,7 +13,7 @@
 //! read; a bridge tidies the versions of its agent as it fetches a new one (`before_fetching`),
 //! so the one replaced goes before its successor comes, which a nearly full disk needs.
 
-use crate::{log, registry, run, start};
+use crate::{log, node, registry, run, start};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
@@ -87,7 +87,12 @@ pub fn tidy(keeps_in: &Path, named: &HashSet<String>) -> Result<Tidied, Untidied
     // after the registry that lists it is kept.
     let logs = logs_in(&keeps_in);
     let mut programs = programs_in(&keeps_in, None);
-    let listed = start::kept_registry(&keeps_in).map(|kept| registry::versions(&kept));
+    let listed = start::kept_registry(&keeps_in).map(|kept| {
+        let mut listed = registry::versions(&kept);
+        // The app's own Node is no agent of the registry's: this version of the app lists it.
+        listed.push((node::ID.to_owned(), node::VERSION.to_owned()));
+        listed
+    });
     keep_until_replaced(&mut programs, listed.as_deref().unwrap_or_default());
     let found = Found {
         logs,

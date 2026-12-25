@@ -8,6 +8,15 @@
   "fonts": {
     "heading": "fonts/Bangers.ttf"
   },
+  "title": {
+    "words": "KAIJU",
+    "from": 0.04,
+    "to": 0.62,
+    "middle": 0.37,
+    "tall": 0.56,
+    "depth": 0.3,
+    "weight": 400
+  },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"

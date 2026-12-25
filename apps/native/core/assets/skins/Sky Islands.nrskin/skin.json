@@ -8,6 +8,16 @@
   "fonts": {
     "heading": "fonts/KiwiMaru-Medium.ttf"
   },
+  "title": {
+    "words": "Sky\nIslands",
+    "from": 0.05,
+    "to": 0.51,
+    "middle": 0.38,
+    "tall": 0.52,
+    "depth": 0.26,
+    "weight": 500,
+    "light": "#2F4A5C"
+  },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"

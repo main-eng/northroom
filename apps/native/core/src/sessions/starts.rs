@@ -67,10 +67,10 @@ impl Starts {
     }
 }
 
-/// What `here` is read from: the agents that are installed, and when each file last changed.
+/// What `here` is read from: the agents that were found, and when each file last changed.
 #[derive(PartialEq)]
 struct From {
-    installed: Vec<Agent>,
+    found: Option<start::Found>,
     changed: [Option<SystemTime>; 3],
 }
 
@@ -78,7 +78,7 @@ impl From {
     fn now(settings: &Path, bridge: &Path, support: &Path) -> Self {
         let changed = |path: PathBuf| path.metadata().and_then(|about| about.modified()).ok();
         Self {
-            installed: crate::app().installed_agents.relock().clone(),
+            found: crate::app().found_agents.relock().clone(),
             changed: [
                 changed(settings.to_owned()),
                 changed(next::folder(bridge)),

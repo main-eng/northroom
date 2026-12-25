@@ -1308,6 +1308,41 @@ fn an_agent_that_opens_nothing_signed_out_runs_its_only_program_way_at_once() {
 }
 
 #[test]
+fn a_sign_in_program_named_the_older_way_is_run_as_the_agent_names_it() {
+    // GitHub Copilot's, 1.0.129.
+    let only = json!([{ "id": "copilot-login", "name": "Log in with Copilot CLI",
+        "description": "Run `copilot login` in the terminal",
+        "_meta": { "terminal-auth": { "command": "/its/copilot", "args": ["login"],
+            "label": "Copilot Login" } } }]);
+    let (_, outs) = not_signed_in(only, None);
+    let runs = Runs {
+        program: Some("/its/copilot".to_owned()),
+        arguments: vec!["login".to_owned()],
+        environment: Vec::new(),
+    };
+    assert!(outs.contains(&Out::SignIn(runs)), "{outs:?}");
+}
+
+#[test]
+fn the_first_way_to_press_is_an_account_and_not_a_key() {
+    // Codex's adapter, 2.18.0, lists the key first.
+    let ways = json!([
+        { "id": "api-key", "name": "API Key", "description": "Use an API key to authenticate",
+          "_meta": { "api-key": { "provider": "openai" } } },
+        { "id": "set", "name": "A key set here", "type": "env_var" },
+        { "id": "chat-gpt", "name": "ChatGPT" },
+    ]);
+    let (client, _) = not_signed_in(ways, None);
+    assert_eq!(client.first_way(), Some("chat-gpt"));
+    let (client, _) = not_signed_in(
+        json!([{ "id": "set", "type": "env_var" }, { "id": "also",
+        "type": "env_var" }]),
+        None,
+    );
+    assert_eq!(client.first_way(), None);
+}
+
+#[test]
 fn an_agent_with_no_way_of_signing_in_is_signed_in_to_in_its_own_program() {
     let (client, outs) = not_signed_in(json!([]), Some("earlier"));
     let [Out::Note(note)] = outs.as_slice() else {

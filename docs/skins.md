@@ -233,6 +233,25 @@ The glass thickens until body text keeps 7:1 against the brightest and the darke
 picture holds. A picture without blown-out whites in the light theme, or deep blacks in it, keeps
 the glass clearer.
 
+### Its name in the painting
+
+A person who opens Northroom for the first time picks a theme from full-window paintings, each with
+its name standing in it. `title` in `skin.json` says where. Only the themes that come with Northroom
+are offered there, so one of your own needs none.
+
+```
+"title": { "words": "AURORA\nBAY", "from": 0.04, "to": 0.8, "middle": 0.34, "tall": 0.5,
+           "depth": 0.7, "weight": 800, "light": "#1E3A4C", "dark": "#FCF8E8" }
+```
+
+- **`words`** is what it says, a line each, when that is not the theme's `name` as written.
+- **`from`** and **`to`** are where it begins and ends across the picture, and **`middle`** how far
+  down it is, all from 0 to 1. It is as large as fits, up to **`tall`** of the window's height.
+- **`depth`** is how near it stands: what the picture's `depth` shows as nearer covers it. More
+  than 1 is in front of everything.
+- **`weight`** is the weight of the heading face. **`light`** and **`dark`** are its colours, where
+  the theme's own do not read well there.
+
 ## GIFs and borders
 
 Choose **From a picture…** and select a GIF to make a looping wallpaper. Turn **Motion** off to

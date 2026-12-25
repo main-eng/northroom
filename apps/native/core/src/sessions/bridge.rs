@@ -127,9 +127,12 @@ fn adds(agent: Agent) -> Adds {
     match agent {
         Agent::Claude => Adds::Several("--add-dir"),
         Agent::Codex => Adds::One("--add-dir"),
-        Agent::Cursor | Agent::Antigravity | Agent::OpenCode | Agent::Gemini | Agent::Grok => {
-            Adds::Nothing
-        }
+        Agent::Cursor
+        | Agent::Antigravity
+        | Agent::OpenCode
+        | Agent::Gemini
+        | Agent::Grok
+        | Agent::Copilot => Adds::Nothing,
     }
 }
 
@@ -251,7 +254,12 @@ fn chooses(agent: Agent) -> &'static [Chooses] {
     match agent {
         Agent::Claude => CLAUDE,
         Agent::Codex => CODEX,
-        Agent::Cursor | Agent::Antigravity | Agent::OpenCode | Agent::Gemini | Agent::Grok => &[],
+        Agent::Cursor
+        | Agent::Antigravity
+        | Agent::OpenCode
+        | Agent::Gemini
+        | Agent::Grok
+        | Agent::Copilot => &[],
     }
 }
 

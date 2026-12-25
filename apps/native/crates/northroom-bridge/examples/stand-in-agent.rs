@@ -43,7 +43,8 @@
 //! (`.stand-in-signed-in`), and with `--console` it fails. A conversation opened before the
 //! sign-in stays signed out, as Claude's does for a while: only one opened after it is signed
 //! in. With `STAND_IN_SIGN_IN_WAITS` set, the sign-in waits until it is ended, as one waits on
-//! a browser, with its process's number in `.stand-in-signing-in`.
+//! a browser, with its process's number in `.stand-in-signing-in`. Run with `--cli auth status` it
+//! says whether the person is signed in, as Claude's does.
 //! To an app that takes them it names the place before each thing said after the first
 //! (`cursor_update`), and goes back to one when asked (`session/rewind`, as Claude's adapter
 //! does): it forgets what was said from there on, which `recall` has it say back. It does not
@@ -238,8 +239,19 @@ fn sign_in_by_program(arguments: &[String]) -> i32 {
     }
 }
 
+/// Says whether the person is signed in, as Claude's program does, and the status it ends with.
+fn says_account() -> i32 {
+    let by_program = std::env::var(SIGNS_IN).is_ok_and(|set| set == BY_PROGRAM);
+    let signed_in = !by_program || std::path::Path::new(SIGNED_IN_FILE).exists();
+    println!("{}", json!({ "loggedIn": signed_in }));
+    i32::from(!signed_in)
+}
+
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments == [SIGNS_IN_BY, "auth", "status"] {
+        std::process::exit(says_account());
+    }
     if arguments.first().map(String::as_str) == Some(SIGNS_IN_BY) {
         std::process::exit(sign_in_by_program(&arguments));
     }

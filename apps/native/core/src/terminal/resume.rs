@@ -112,6 +112,21 @@ fn way(agent: Agent) -> Way {
                 Valued("--sandbox"),
             ],
         },
+        Agent::Copilot => Way {
+            by_id: &["--resume"],
+            latest: &["--continue"],
+            flags: &[
+                Valued("--model"),
+                Valued("--mode"),
+                Valued("--reasoning-effort"),
+                Valued("--agent"),
+                Valued("--add-dir"),
+                Switch("--plan"),
+                Switch("--yolo"),
+                Switch("--allow-all"),
+                Switch("--allow-all-tools"),
+            ],
+        },
         Agent::Antigravity => Way {
             by_id: &["--conversation"],
             latest: &["--continue"],
@@ -540,6 +555,10 @@ mod tests {
                 &["agy", "--dangerously-skip-permissions"]
             ),
             "cd '/p' && agy --continue --dangerously-skip-permissions"
+        );
+        assert_eq!(
+            latest(Agent::Copilot, &["copilot", "--yolo", "--model=auto"]),
+            "cd '/p' && copilot --continue --yolo --model 'auto'"
         );
         // Without a folder there is no latest to take.
         assert_eq!(command(Agent::Codex, None, None, &[]), None);

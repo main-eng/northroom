@@ -67,6 +67,17 @@ impl Program {
         runs: &Runs,
         ended: impl FnOnce(Option<String>) + Send + 'static,
     ) {
+        self.start_heard(runs, |_| (), ended);
+    }
+
+    /// `start`, with `hears` told each line the program says while it runs, such as a code the
+    /// person is to type in their browser.
+    pub(crate) fn start_heard(
+        &mut self,
+        runs: &Runs,
+        hears: impl Fn(&str) + Send + 'static,
+        ended: impl FnOnce(Option<String>) + Send + 'static,
+    ) {
         self.end();
         let (child, output) = match start::sign_in(&self.listed, &self.keeps_in, &self.folder, runs)
         {
@@ -80,7 +91,7 @@ impl Program {
             stopped: Arc::default(),
         };
         self.running = Some(running.clone());
-        thread::spawn(move || ended(running.wait(&said)));
+        thread::spawn(move || ended(running.wait(&said, &hears)));
     }
 
     /// Ends the program, when it is running, as a terminal's Control-C would: it is asked
@@ -101,9 +112,9 @@ impl Drop for Program {
 impl Running {
     /// Waits for the program to end, keeping what it `said` last. What went wrong when it
     /// did not end well.
-    fn wait(&self, said: &Receiver<String>) -> Option<String> {
+    fn wait(&self, said: &Receiver<String>, hears: &impl Fn(&str)) -> Option<String> {
         let mut last = String::new();
-        let ended_well = self.ended_well(said, &mut last);
+        let ended_well = self.ended_well(said, hears, &mut last);
         // What it said as it ended may arrive a moment after it has, and later while a program
         // it left still holds what it speaks through.
         let until = Instant::now() + LAST_WORDS;
@@ -118,13 +129,21 @@ impl Running {
         }
     }
 
-    /// Looks at the program until it has ended, keeping the `last` thing it `said`
-    /// meanwhile. Whether it ended well.
-    fn ended_well(&self, said: &Receiver<String>, last: &mut String) -> bool {
+    /// Looks at the program until it has ended, keeping the `last` thing it `said` meanwhile,
+    /// each of which it `hears`. Whether it ended well.
+    fn ended_well(
+        &self,
+        said: &Receiver<String>,
+        hears: &impl Fn(&str),
+        last: &mut String,
+    ) -> bool {
         let mut asked = None;
         loop {
             match said.recv_timeout(LOOKS_EVERY) {
-                Ok(line) => *last = line,
+                Ok(line) => {
+                    hears(&line);
+                    *last = line;
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 // It closed what it says and has not ended yet: nothing more comes.
                 Err(RecvTimeoutError::Disconnected) => thread::sleep(LOOKS_EVERY),
@@ -255,6 +274,7 @@ mod tests {
         let script = r#"read -r typed; echo "$* $WAY_SET typed=$typed" > said; exit 0"#;
         let mut program = program(kept.path(), script);
         let runs = Runs {
+            program: None,
             arguments: vec!["auth".to_owned(), "login".to_owned()],
             environment: vec![("WAY_SET".to_owned(), "yes".to_owned())],
         };
@@ -262,6 +282,24 @@ mod tests {
         assert_eq!(how.recv_timeout(PATIENCE), Ok(None));
         let said = fs::read_to_string(kept.path().join("said")).expect("it ran in the folder");
         assert_eq!(said.trim(), "--its-own auth login yes typed=");
+    }
+
+    #[test]
+    fn a_way_that_names_its_program_is_run_as_that_with_nothing_of_the_agent_s_before_it() {
+        let kept = tempfile::tempdir().expect("folder");
+        let mut program = program(kept.path(), "exit 1");
+        let named = kept.path().join("named");
+        fs::write(&named, "#!/bin/sh\necho \"$*\" > said\n").expect("written");
+        fs::set_permissions(&named, fs::Permissions::from_mode(0o755)).expect("allowed");
+        let runs = Runs {
+            program: Some(named.to_string_lossy().into_owned()),
+            arguments: vec!["login".to_owned()],
+            environment: Vec::new(),
+        };
+        let how = ended(&mut program, &runs);
+        assert_eq!(how.recv_timeout(PATIENCE), Ok(None));
+        let said = fs::read_to_string(kept.path().join("said")).expect("it ran in the folder");
+        assert_eq!(said.trim(), "login");
     }
 
     #[test]

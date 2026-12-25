@@ -22,6 +22,9 @@ pub struct Probe {
     /// The selection as one line, the overlays above the window, and the focused view.
     pub said: String,
     pub over: String,
+    /// The first run's step, the theme that is on, and what it says.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub first_run: Vec<String>,
 }
 
 impl Probe {

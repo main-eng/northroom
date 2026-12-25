@@ -8,6 +8,15 @@
   "fonts": {
     "heading": "fonts/Oswald.ttf"
   },
+  "title": {
+    "words": "MATCH\nDAY",
+    "from": 0.04,
+    "to": 0.7,
+    "middle": 0.42,
+    "tall": 0.6,
+    "depth": 0.75,
+    "weight": 700
+  },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"

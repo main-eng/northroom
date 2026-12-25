@@ -256,7 +256,10 @@ fn does(by: &Asker, tool: &str) {
     }
     let done = match does {
         Does::OpenFile { path } => in_drive(|columns| open(columns, &path)),
-        Does::PinWidget { path, place } => in_drive(|columns| pin(columns, &path, place)),
+        Does::PinWidget { path, place } => {
+            let asker = crate::ffi::session_in(&by.terminal);
+            in_drive(|columns| pin_first(columns, &path, place, asker.as_deref()))
+        }
         Does::UnpinWidget { path } => in_drive(|columns| unpin(columns, &path)),
         Does::ArrangeWidgets(to) => in_drive(|columns| arrange(columns, to)),
         Does::SeeWidget { path } => match in_drive(|columns| seen_at(columns, &path)) {
@@ -363,6 +366,24 @@ fn pin(columns: &mut Columns, path: &Path, place: Option<Cells>) -> Result<Value
         true => Ok(pinned(columns)),
         false => Err(format!("{NO_ROOM}{}", pinned(columns))),
     }
+}
+
+/// As `pin`. A person with no widgets has not seen where one goes, so the first shows itself:
+/// Home comes in place of the conversation of the session `asker` that made it, while that is
+/// what they look at. Anything else they went on to stays in front of them.
+fn pin_first(
+    columns: &mut Columns,
+    path: &Path,
+    place: Option<Cells>,
+    asker: Option<&str>,
+) -> Result<Value, String> {
+    let first = columns.widgets().is_empty();
+    let done = pin(columns, path, place)?;
+    let shown = columns.opened().map(|opened| opened.id.as_str());
+    if first && !columns.at_home() && shown.is_some() && shown == asker {
+        columns.open_home();
+    }
+    Ok(done)
 }
 
 fn unpin(columns: &mut Columns, path: &Path) -> Result<Value, String> {
@@ -643,6 +664,24 @@ mod tests {
         let now = unpin(&mut columns, &at(2)).expect("taken out");
         assert_eq!(now["widgets"].as_array().map(Vec::len), Some(most - 1));
         assert!(at(2).exists());
+    }
+
+    #[test]
+    fn the_first_widget_shows_home_in_place_of_the_conversation_that_made_it() {
+        let (root, _metadata, mut columns) = drive(&["a.html", "b.html", "Notes.md"]);
+        let at = |name: &str| root.path().join(name);
+        let session = columns.start_terminal("en").expect("a session");
+        assert!(!columns.at_home());
+        // One another session made leaves the person where they are.
+        pin_first(&mut columns, &at("a.html"), None, Some("another")).expect("pinned");
+        assert!(!columns.at_home());
+        unpin(&mut columns, &at("a.html")).expect("taken out");
+        pin_first(&mut columns, &at("a.html"), None, Some(&session)).expect("pinned");
+        assert!(columns.at_home());
+        // They know where the next one goes.
+        columns.show_session(&session);
+        pin_first(&mut columns, &at("b.html"), None, Some(&session)).expect("pinned");
+        assert!(!columns.at_home());
     }
 
     #[test]

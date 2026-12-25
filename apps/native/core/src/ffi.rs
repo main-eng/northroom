@@ -793,6 +793,14 @@ fn opened_session() -> Option<Session> {
     columns.session(&opened.id).cloned()
 }
 
+/// The id of the open session that runs in `terminal`.
+pub(crate) fn session_in(terminal: &Terminal) -> Option<String> {
+    let sessions = app().sessions.relock();
+    let mut open = sessions.iter();
+    open.find(|(_, open)| open.is(terminal))
+        .map(|(id, _)| id.clone())
+}
+
 /// What a file of the drive is.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

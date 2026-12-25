@@ -40,6 +40,14 @@ const FOLDER: &str = "next";
 /// What a note's name ends in (`note`).
 const NOTE: &str = "note";
 
+/// The free models of OpenCode's whose providers keep nothing of what they are sent and train on
+/// none of it, as its own page says (opencode.ai/docs/zen, read 2026-12-24), the one to begin with
+/// first. The others learn from it while they are free, the one it begins with among them.
+const KEEP_NOTHING: [&str; 2] = [
+    "opencode/deepseek-v4.1-flash-free",
+    "opencode/hy4-flash-free",
+];
+
 /// What the person picked, by the option's category.
 pub type Picked = BTreeMap<String, String>;
 
@@ -210,6 +218,18 @@ impl Next {
         self.picked.extend(change.picked.clone());
     }
 
+    /// Whether it begins with a model that is free because it learns from what it is sent: one of
+    /// OpenCode's, which a person with no account of theirs begins with.
+    pub fn learns(&self) -> bool {
+        let model =
+            option_of(&self.opens, MODEL).and_then(|(_, model)| text(model, "currentValue"));
+        model.is_some_and(|model| {
+            let is_free = model == "opencode/big-pickle"
+                || (model.starts_with("opencode/") && model.ends_with("-free"));
+            is_free && !KEEP_NOTHING.contains(&model)
+        })
+    }
+
     /// As the function of this name.
     pub fn pick(&mut self, id: &str, value: &str) {
         let options = self.opens.get_mut("configOptions");
@@ -304,6 +324,20 @@ pub fn pick(keeps_in: &Path, agent: &str, id: &str, value: &str) -> io::Result<(
         agent,
         &News::Pick(id.to_owned(), value.to_owned()),
     )
+}
+
+/// Has `agent`'s next conversation begin with a model that keeps nothing (`KEEP_NOTHING`) where it
+/// would begin with a free one that `learns`, and the person picked none.
+pub fn spare(keeps_in: &Path, agent: &str) -> io::Result<()> {
+    let next = read(keeps_in, agent);
+    if next.picked.contains_key(MODEL) || !next.learns() {
+        return Ok(());
+    }
+    let model = option_of(&next.opens, MODEL).and_then(|(id, model)| {
+        let kept = KEEP_NOTHING.into_iter().find(|kept| lists(model, kept))?;
+        Some((id, kept))
+    });
+    model.map_or(Ok(()), |(id, kept)| pick(keeps_in, agent, id, kept))
 }
 
 /// Something to keep.
@@ -518,6 +552,47 @@ mod tests {
         picks
             .map(|(one, other)| (one.as_str(), other.as_str()))
             .collect()
+    }
+
+    #[test]
+    fn a_free_model_that_learns_gives_way_to_one_that_keeps_nothing_unless_it_was_picked() {
+        let kept = tempfile::tempdir().expect("folder");
+        let opens = |current: &str, listed: &[&str]| {
+            let listed: Vec<Value> = listed
+                .iter()
+                .map(|value| json!({ "value": value }))
+                .collect();
+            let said = json!({ "configOptions": [{ "id": "model", "category": "model",
+                "currentValue": current, "options": listed }] });
+            opened(&said, &[]).expect("a change")
+        };
+        let begins = |agent: &str| read(kept.path(), agent).picked.get(MODEL).cloned();
+        let (learns, other) = ("opencode/big-pickle", "opencode/iceman-free");
+        let [first, second] = KEEP_NOTHING;
+        for (agent, current, listed, then) in [
+            ("one", learns, vec![learns, second, first], Some(first)),
+            ("two", other, vec![learns, second, other], Some(second)),
+            // None that keeps nothing is there, one is what it begins with, and a model of an
+            // account of theirs: each is left as it is.
+            ("three", learns, vec![learns, other], None),
+            ("four", second, vec![first, second], None),
+            (
+                "five",
+                "anthropic/claude",
+                vec!["anthropic/claude", first],
+                None,
+            ),
+        ] {
+            keep(kept.path(), agent, &opens(current, &listed)).expect("kept");
+            spare(kept.path(), agent).expect("kept");
+            assert_eq!(begins(agent).as_deref(), then, "{agent}");
+        }
+        assert!(read(kept.path(), "three").learns() && !read(kept.path(), "one").learns());
+        // The person's own pick stands.
+        pick(kept.path(), "three", "model", learns).expect("kept");
+        keep(kept.path(), "three", &opens(learns, &[learns, first])).expect("kept");
+        spare(kept.path(), "three").expect("kept");
+        assert_eq!(begins("three").as_deref(), Some(learns));
     }
 
     #[test]

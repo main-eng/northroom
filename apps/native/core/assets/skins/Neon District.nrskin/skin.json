@@ -8,6 +8,15 @@
   "fonts": {
     "heading": "fonts/Orbitron.ttf"
   },
+  "title": {
+    "words": "NEON\nDISTRICT",
+    "from": 0.04,
+    "to": 0.74,
+    "middle": 0.38,
+    "tall": 0.44,
+    "depth": 0.8,
+    "weight": 900
+  },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"

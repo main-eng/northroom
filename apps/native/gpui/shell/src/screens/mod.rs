@@ -1,5 +1,5 @@
 //! The window's screens. Each is its own GPUI view, placed at the frame the core lays out for it
-//! (`nr_window_layout`): the title bar, the sidebar, settings, the welcome screen when no folder
+//! (`nr_window_layout`): the title bar, the sidebar, settings, the first run while no folder
 //! is chosen, and the open file in its view (`nr_opened_view`).
 //!
 //! A screen implements `Screen`. It reads its content from the core (`reload`), takes a frame
@@ -20,6 +20,7 @@ pub mod details;
 pub mod drag_edge;
 pub mod fault_notice;
 pub mod fields;
+pub mod first_run;
 pub mod html;
 pub mod kept_scroll;
 pub mod long_text;
@@ -28,7 +29,6 @@ pub mod looks;
 pub mod microphone;
 pub mod model;
 pub mod note;
-pub mod onboarding;
 pub mod options;
 pub mod page;
 pub mod page_players;

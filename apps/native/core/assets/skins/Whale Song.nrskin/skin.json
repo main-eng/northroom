@@ -8,6 +8,15 @@
   "fonts": {
     "heading": "fonts/Lora.ttf"
   },
+  "title": {
+    "words": "Whale\nSong",
+    "from": 0.05,
+    "to": 0.62,
+    "middle": 0.38,
+    "tall": 0.56,
+    "depth": 0.3,
+    "weight": 600
+  },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"

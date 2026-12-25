@@ -882,7 +882,7 @@ fn open(window: &Window, cx: &App) -> Option<Entity<Html>> {
 pub fn viewports(window: &Window, cx: &App) -> Vec<(Rc<HtmlPage>, Bounds<Pixels>)> {
     let space = workspace(window).read(cx);
     if space.settings.is_some()
-        || space.onboarding.is_some()
+        || space.first_run.is_some()
         || super::preview::filling_screen(cx).is_some()
     {
         return Vec::new();

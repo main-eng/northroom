@@ -8,6 +8,16 @@
   "fonts": {
     "heading": "fonts/Mali-SemiBold.ttf"
   },
+  "title": {
+    "words": "Lo-fi\nStudy",
+    "from": 0.05,
+    "to": 0.52,
+    "middle": 0.38,
+    "tall": 0.5,
+    "depth": 0.62,
+    "weight": 600,
+    "light": "#4A2A0E"
+  },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"

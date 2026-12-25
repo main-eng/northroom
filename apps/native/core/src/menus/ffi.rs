@@ -517,9 +517,15 @@ pub(crate) fn start_choices() -> Vec<Choice> {
 pub(crate) fn own_choices() -> Vec<Choice> {
     let settings =
         crate::settings::file::read(&crate::paths::get().settings_file).unwrap_or_default();
-    let installed = crate::app().installed_agents.relock().clone();
+    let listed = start::Listed::read(&settings);
+    let found = crate::app().found_agents.relock().clone();
+    // Nothing is known to be missing until they were looked for.
+    let offered = found.map_or_else(Vec::new, |found| {
+        let fetches = crate::sessions::bridge::program().is_some();
+        start::or_picked_from(found.installed, &listed, fetches)
+    });
     let terminal = crate::strings::text(language(), crate::strings::key::TERMINAL_SHELL_LABEL);
-    start::choices(&installed, &start::Listed::read(&settings), terminal)
+    start::choices(&offered, &listed, terminal)
 }
 
 /// The new-session menu (`menus::start_menu`), the row a plain press starts ticked.

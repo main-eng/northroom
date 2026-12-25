@@ -5,6 +5,7 @@
 //! (`view::View`).
 
 pub mod sent;
+pub mod title;
 mod view;
 
 pub use view::{Frame, View};
@@ -57,6 +58,8 @@ pub struct Art {
     /// The same place by night, while the day passes into it (`Air::light`).
     pub night: Option<Pixels>,
     pub air: Air,
+    /// The words that stand in it in the first run (`title`).
+    pub named: title::Named,
 }
 
 /// What is in the air of a scene, which changes as the day goes by over the same pictures.
@@ -133,6 +136,7 @@ struct Laid {
     night: Option<wgpu::TextureView>,
     size: (u32, u32),
     air: Air,
+    words: title::Set,
 }
 
 /// What a window of one size draws into on its way: the frosted copy, and what binds it.
@@ -192,37 +196,10 @@ impl Renderer {
             label: Some("scene"),
             source: wgpu::ShaderSource::Wgsl(include_str!("scene.wgsl").into()),
         });
-        let pipelines = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("scene"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = |entry_point| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("scene"),
-                layout: Some(&pipelines),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("cover"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(entry_point),
-                    targets: &[Some(SURFACE.into())],
-                    compilation_options: Default::default(),
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
+        let layouts = [Some(&layout)];
         Ok(Self {
-            frost: pipeline("frost"),
-            shade: pipeline("shade"),
+            frost: pipeline(device, &module, "frost", &layouts),
+            shade: pipeline(device, &module, "shade", &layouts),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("scene"),
                 mag_filter: wgpu::FilterMode::Linear,
@@ -255,6 +232,7 @@ impl Renderer {
                 .map(|night| self.upload(&shaped(night, picture), true)),
             size: (picture.width, picture.height),
             air: art.air.clone(),
+            words: self.set(&art.named),
         })
     }
 
@@ -390,12 +368,19 @@ impl Renderer {
         }
     }
 
-    /// The commands that draw a frame into `target`.
-    fn draw(&self, room: &Room, target: &wgpu::TextureView) -> wgpu::CommandBuffer {
+    /// The commands that draw a frame into `target`: as the first run has it with `titled`
+    /// (`title::Stage`).
+    fn draw(
+        &self,
+        room: &Room,
+        titled: Option<(&wgpu::RenderPipeline, &wgpu::BindGroup)>,
+        target: &wgpu::TextureView,
+    ) -> wgpu::CommandBuffer {
         let mut commands = self.gpu.device.create_command_encoder(&Default::default());
+        let last = titled.map_or(&self.shade, |(pipeline, _)| pipeline);
         for (pipeline, bind, target) in [
             (&self.frost, &room.first, &room.frosted),
-            (&self.shade, &room.second, target),
+            (last, &room.second, target),
         ] {
             let mut pass = commands.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene"),
@@ -412,10 +397,48 @@ impl Renderer {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bind, &[]);
+            if let Some((_, film)) = titled.filter(|_| std::ptr::eq(pipeline, last)) {
+                pass.set_bind_group(1, film, &[]);
+            }
             pass.draw(0..3, 0..1);
         }
         commands.finish()
     }
+}
+
+/// Draws one triangle over the whole target with `fragment` of `module`.
+fn pipeline(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    fragment: &str,
+    layouts: &[Option<&wgpu::BindGroupLayout>],
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("scene"),
+        bind_group_layouts: layouts,
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("scene"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("cover"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(fragment),
+            targets: &[Some(SURFACE.into())],
+            compilation_options: Default::default(),
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// The middle of `night` in the shape of `day`, so the two stand on each other unstretched.

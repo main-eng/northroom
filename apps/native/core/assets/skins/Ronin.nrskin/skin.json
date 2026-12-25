@@ -8,6 +8,16 @@
   "fonts": {
     "heading": "fonts/Cinzel.ttf"
   },
+  "title": {
+    "words": "RONIN",
+    "from": 0.03,
+    "to": 0.79,
+    "middle": 0.42,
+    "tall": 0.44,
+    "depth": 0.6,
+    "weight": 700,
+    "dark": "#E8705B"
+  },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"

@@ -329,7 +329,7 @@ pub extern "C" fn nr_opened_view() -> NrOpenedView {
 pub struct NrWindowLayout {
     pub widgets: NrRect,
     pub title_bar: NrRect,
-    /// Under the title bar: what settings and onboarding fill.
+    /// Under the title bar: what settings and the first run fill.
     pub content: NrRect,
     /// The sidebar, down the content's left edge.
     pub sidebar: NrRect,

@@ -2,6 +2,7 @@
 //! scene moves, at `PACE`, into the layer the shell keeps under its window; so the picture lives
 //! without the shell drawing anything again.
 
+use super::title::{self, Act, Named, Reel};
 use super::{numbers, Air, Art, Laid, Moment, Renderer, Room, Stage, SURFACE};
 use crate::Relock;
 use std::sync::{Arc, Condvar, Mutex};
@@ -40,6 +41,14 @@ struct State {
     bare: bool,
     /// Where the pointer is, from the window's middle, -1 to 1 each way.
     pointer: [f32; 2],
+    /// What the first run has the scene do, and whether the person wants it still.
+    act: (Act, bool),
+    /// Another picture was asked for, so the name in this one goes.
+    leaving: bool,
+    /// The words of the picture there is, for a window of another size.
+    named: Option<Named>,
+    /// Something in it is on its way (`Reel::moving`).
+    playing: bool,
     changed: bool,
     stop: bool,
     ready: bool,
@@ -97,6 +106,27 @@ impl View {
         self.shared.change(|state| match &mut state.art {
             Some(art) => art.air = air,
             None => state.air = Some(air),
+        });
+    }
+
+    /// Has the scene there for `act` (`title`), at once where the person wants it `calm`.
+    pub fn play(&self, act: Act, calm: bool) {
+        let same = self.shared.state.relock().act == (act, calm);
+        if !same {
+            self.shared.change(|state| state.act = (act, calm));
+        }
+    }
+
+    /// Another picture is being read, so the name in this one goes.
+    pub fn leave(&self) {
+        self.shared.change(|state| state.leaving = true);
+    }
+
+    /// The words of the picture there is, set anew for a window of another size.
+    pub fn name(&self, named: Named) {
+        self.shared.change(|state| match &mut state.art {
+            Some(art) => art.named = named,
+            None => state.named = Some(named),
         });
     }
 
@@ -161,7 +191,7 @@ impl View {
     pub fn settled(&self) -> bool {
         let state = self.shared.state.relock();
         let shown = state.bare || (state.ready && state.frame.is_some());
-        state.failed || (shown && !state.changed)
+        state.failed || (shown && !state.changed && !state.playing)
     }
 
     fn end(&mut self) {
@@ -191,6 +221,7 @@ struct Work {
     stage: Stage,
     art: Option<Art>,
     air: Option<Air>,
+    named: Option<Named>,
     bare: bool,
     moment: Moment,
 }
@@ -199,9 +230,26 @@ struct Work {
 struct Clock {
     last: Instant,
     moment: Moment,
+    /// The first run's moves, which go by the time since `began`.
+    reel: Reel,
+    began: Instant,
 }
 
 impl Clock {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            last: now,
+            moment: Moment::default(),
+            reel: Reel::default(),
+            began: now,
+        }
+    }
+
+    fn now(&self) -> f64 {
+        self.began.elapsed().as_secs_f64()
+    }
+
     /// Moves on to now, the picture part of the way to `pointer`. Whether it is still on its way.
     fn step(&mut self, pointer: [f32; 2], moves: bool) -> bool {
         let seconds = self.last.elapsed().as_secs_f32().min(0.1);
@@ -231,12 +279,9 @@ fn run(shared: &Shared) {
         Ok(renderer) => Drawing::with(renderer),
         Err(why) => return fail(shared, &why),
     };
-    let mut clock = Clock {
-        last: Instant::now(),
-        moment: Moment::default(),
-    };
+    let mut clock = Clock::new();
     while let Some(work) = next_work(shared, &mut clock) {
-        if let Err(why) = drawing.show(shared, work) {
+        if let Err(why) = drawing.show(shared, &mut clock, work) {
             return fail(shared, &why);
         }
     }
@@ -262,12 +307,13 @@ fn due(state: &State, clock: &Clock, now: Instant) -> Option<Duration> {
     if state.changed {
         return Some(Duration::ZERO);
     }
-    let pace = if clock.following(state.pointer) {
+    let pace = if clock.reel.moving() || clock.following(state.pointer) {
         FOLLOWING_PACE
     } else {
         PACE
     };
-    (state.stage.moves).then(|| pace.saturating_sub(now.saturating_duration_since(clock.last)))
+    let moves = state.stage.moves || clock.reel.moving();
+    moves.then(|| pace.saturating_sub(now.saturating_duration_since(clock.last)))
 }
 
 /// Waits for something to draw: a change now, or the next frame of a scene that moves. `None`
@@ -292,12 +338,19 @@ fn next_work(shared: &Shared, clock: &mut Clock) -> Option<Work> {
     }
     state.changed = false;
     clock.step(state.pointer, state.stage.moves);
+    let now = clock.now();
+    let (act, calm) = state.act;
+    clock.reel.play(act, calm, now);
+    if std::mem::take(&mut state.leaving) {
+        clock.reel.leave(now);
+    }
     Some(Work {
         #[cfg(target_os = "macos")]
         layer: state.layer,
         stage: state.stage.clone(),
         art: state.art.take(),
         air: state.air.take(),
+        named: state.named.take(),
         bare: state.bare,
         moment: clock.moment,
     })
@@ -309,6 +362,8 @@ pub(super) struct Drawing {
     uniforms: wgpu::Buffer,
     laid: Option<Laid>,
     room: Option<Room>,
+    /// While the first run lasts.
+    title: Option<title::Stage>,
     #[cfg(target_os = "macos")]
     screen: Option<Screen>,
 }
@@ -327,12 +382,13 @@ impl Drawing {
             renderer,
             laid: None,
             room: None,
+            title: None,
             #[cfg(target_os = "macos")]
             screen: None,
         }
     }
 
-    fn show(&mut self, shared: &Shared, work: Work) -> Result<(), String> {
+    fn show(&mut self, shared: &Shared, clock: &mut Clock, work: Work) -> Result<(), String> {
         if work.bare {
             // What it drew before is another skin's, and must not come back.
             self.laid = None;
@@ -342,25 +398,33 @@ impl Drawing {
             return Ok(());
         }
         if let Some(art) = &work.art {
+            self.keep_last(&clock.reel, &work);
             self.laid = self.renderer.lay(art);
             self.room = None;
             if self.laid.is_none() {
                 return Err("the picture is not one this GPU takes".to_owned());
             }
+            clock.reel.wear(clock.now());
         }
+        clock.reel.step(clock.now());
+        self.set_stage(&clock.reel);
         let Some(mut laid) = self.laid.take() else {
             return Ok(());
         };
         if let Some(air) = &work.air {
             laid.air.clone_from(air);
         }
-        let shown = self.show_laid(shared, &laid, &work);
+        if let Some(named) = &work.named {
+            laid.words = self.renderer.set(named);
+        }
+        let shown = self.show_laid(shared, &clock.reel, &laid, &work);
         self.laid = Some(laid);
         if !shown? {
             return Ok(());
         }
         let first = {
             let mut state = shared.state.relock();
+            state.playing = clock.reel.moving();
             !std::mem::replace(&mut state.ready, true)
         };
         if first {
@@ -369,17 +433,67 @@ impl Drawing {
         Ok(())
     }
 
+    /// What the first run draws with is there while it lasts, and the picture before this one
+    /// while this one arrives.
+    pub(super) fn set_stage(&mut self, reel: &Reel) {
+        if !reel.plays() {
+            self.title = None;
+        } else if self.title.is_none() {
+            self.title = Some(self.renderer.stage());
+        }
+        if let Some(title) = self.title.as_mut().filter(|_| !reel.arriving()) {
+            title.was = None;
+        }
+    }
+
+    /// Keeps the frame there is, for the next picture to arrive over.
+    fn keep_last(&mut self, reel: &Reel, work: &Work) {
+        let Some(laid) = self.laid.take().filter(|_| self.title.is_some()) else {
+            return;
+        };
+        self.ready(&laid, &work.stage, work.moment);
+        let last = self.renderer.canvas((work.stage.width, work.stage.height));
+        let commands = self.commands(reel, &laid, &last);
+        {
+            let _drawing = crate::drawing();
+            self.renderer.gpu.queue.submit([commands]);
+        }
+        if let Some(title) = &mut self.title {
+            title.was = Some(last);
+        }
+    }
+
+    /// What draws `laid` into `target`, after `ready`.
+    fn commands(
+        &self,
+        reel: &Reel,
+        laid: &Laid,
+        target: &wgpu::TextureView,
+    ) -> wgpu::CommandBuffer {
+        let room = self.room.as_ref().expect("made by `ready`");
+        let title = self.title.as_ref();
+        let bound = title.map(|title| title.bind(&self.renderer, reel, &laid.words));
+        let titled = title.map(|title| &title.pipeline).zip(bound.as_ref());
+        self.renderer.draw(room, titled, target)
+    }
+
     /// Draws the frame where it shows; `false` when it shows nowhere yet.
-    fn show_laid(&mut self, shared: &Shared, laid: &Laid, work: &Work) -> Result<bool, String> {
+    fn show_laid(
+        &mut self,
+        shared: &Shared,
+        reel: &Reel,
+        laid: &Laid,
+        work: &Work,
+    ) -> Result<bool, String> {
         // A check's capture shows the scene even while the window is covered and the layer takes
         // no frame, so the frame is kept before it is presented.
         let keeps = keeps_frames();
         if keeps {
-            let frame = self.frame(laid, &work.stage, work.moment)?;
+            let frame = self.film(reel, laid, &work.stage, work.moment)?;
             shared.state.relock().frame = Some(Arc::new(frame));
         }
         #[cfg(target_os = "macos")]
-        if self.present(shared, laid, work)? {
+        if self.present(shared, reel, laid, work)? {
             return Ok(true);
         }
         Ok(keeps)
@@ -399,31 +513,47 @@ impl Drawing {
         queue.write_buffer(&self.uniforms, 0, &bytes);
     }
 
-    /// The frame, read back.
+    /// The everyday frame, read back.
+    #[cfg(test)]
     pub(super) fn frame(
         &mut self,
         laid: &Laid,
         stage: &Stage,
         moment: Moment,
     ) -> Result<Frame, String> {
+        self.film(&Reel::default(), laid, stage, moment)
+    }
+
+    /// The frame as `reel` has it, read back.
+    pub(super) fn film(
+        &mut self,
+        reel: &Reel,
+        laid: &Laid,
+        stage: &Stage,
+        moment: Moment,
+    ) -> Result<Frame, String> {
         self.ready(laid, stage, moment);
-        let room = self.room.as_ref().expect("made above");
+        let size = (stage.width, stage.height);
         let gpu = &self.renderer.gpu;
-        let target = crate::model::draw::target(gpu, room.size, SURFACE);
-        let commands = self
-            .renderer
-            .draw(room, &target.create_view(&Default::default()));
-        let bgra = crate::model::draw::read_back(gpu, &target, room.size, commands)?;
+        let target = crate::model::draw::target(gpu, size, SURFACE);
+        let commands = self.commands(reel, laid, &target.create_view(&Default::default()));
+        let bgra = crate::model::draw::read_back(gpu, &target, size, commands)?;
         Ok(Frame {
-            width: room.size.0,
-            height: room.size.1,
+            width: size.0,
+            height: size.1,
             bgra,
         })
     }
 
     /// Presents the frame to the layer; `false` when the layer took none this time.
     #[cfg(target_os = "macos")]
-    fn present(&mut self, shared: &Shared, laid: &Laid, work: &Work) -> Result<bool, String> {
+    fn present(
+        &mut self,
+        shared: &Shared,
+        reel: &Reel,
+        laid: &Laid,
+        work: &Work,
+    ) -> Result<bool, String> {
         let Some(layer) = work.layer else {
             return Ok(false);
         };
@@ -471,10 +601,11 @@ impl Drawing {
             }
         };
         self.ready(laid, &work.stage, work.moment);
-        let room = self.room.as_ref().expect("made above");
-        let commands = self
-            .renderer
-            .draw(room, &texture.texture.create_view(&Default::default()));
+        let commands = self.commands(
+            reel,
+            laid,
+            &texture.texture.create_view(&Default::default()),
+        );
         {
             let _drawing = crate::drawing();
             gpu.queue.submit([commands]);
@@ -511,10 +642,7 @@ mod tests {
 
     #[test]
     fn a_scene_is_drawn_while_it_moves_and_never_while_it_is_still() {
-        let clock = Clock {
-            last: Instant::now(),
-            moment: Moment::default(),
-        };
+        let clock = Clock::new();
         let mut state = State {
             changed: true,
             ..State::default()
@@ -558,13 +686,10 @@ mod tests {
             state.ready = true;
         });
         let mut drawing = Drawing::with(renderer);
-        let mut clock = Clock {
-            last: Instant::now(),
-            moment: Moment::default(),
-        };
+        let mut clock = Clock::new();
         let mut draw = || {
             let work = next_work(&view.shared, &mut clock).expect("work");
-            drawing.show(&view.shared, work).expect("drawn");
+            drawing.show(&view.shared, &mut clock, work).expect("drawn");
             drawing.laid.is_some()
         };
         view.wear(Art {

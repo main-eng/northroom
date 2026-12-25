@@ -1,6 +1,11 @@
 //! What a new session can start with (ADR-0005): the agents Northroom knows that are installed
 //! on this computer, the person's own commands from the settings file, and a plain terminal.
 //!
+//! A known agent needs no program of its own installed to be listed: the app's bridge fetches and
+//! runs it (ADR-0021). Those a person picked as they first opened the app are plain commands in the
+//! settings file, and with none installed and none listed there are the ones to pick from
+//! (`or_picked_from`).
+//!
 //! An agent is the command that starts it, and its row shows that command as typed. Two rows
 //! are the same only when their commands are, so one agent can be listed twice with different
 //! flags. The settings file's `agents` key is the person's own, each a command, flags
@@ -43,7 +48,7 @@ fn typeable(text: &str, most: usize) -> Option<String> {
 }
 
 /// The command a known agent's row runs: its program with nothing added.
-fn plain(agent: Agent) -> &'static str {
+pub(crate) fn plain(agent: Agent) -> &'static str {
     agent.programs()[0]
 }
 
@@ -211,6 +216,18 @@ pub fn program_of(command: &str) -> &str {
     program.rsplit(['/', '\\']).next().unwrap_or(program)
 }
 
+/// The agents a new session is offered that the person listed none of (`choices`): those
+/// `installed`, or where there is none and they `listed` no command of their own, the ones to pick
+/// from, which the bridge `fetches`. A window with nothing to start a session with is one a person
+/// can do nothing in.
+pub fn or_picked_from(installed: Vec<Agent>, listed: &Listed, fetches: bool) -> Vec<Agent> {
+    if fetches && installed.is_empty() && listed.commands.is_empty() {
+        Agent::PICKED_FROM.to_vec()
+    } else {
+        installed
+    }
+}
+
 /// What a new session can start with: each of `installed` not hidden in `listed`, by its plain
 /// command, then the person's own commands, then a plain terminal called `terminal`.
 pub fn choices(installed: &[Agent], listed: &Listed, terminal: &str) -> Vec<Choice> {
@@ -228,12 +245,7 @@ pub fn choices(installed: &[Agent], listed: &Listed, terminal: &str) -> Vec<Choi
         if rows.iter().any(|row| row.command == *command) {
             continue;
         }
-        rows.push(Choice {
-            name: command.clone(),
-            command: command.clone(),
-            agent: agent_of(command),
-            source: Source::Settings,
-        });
+        rows.push(choice_of(command));
     }
     rows.push(Choice {
         name: terminal.to_owned(),
@@ -275,6 +287,30 @@ fn file_names(name: &str) -> Vec<String> {
         .iter()
         .map(|ending| format!("{name}{ending}"))
         .collect()
+}
+
+/// The known agents found on this computer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// Those with a program of their own here (`installed_in`).
+    pub installed: Vec<Agent>,
+    /// What the person's shell gives every program it starts, the folders it looks for them in
+    /// among it (`PATH`).
+    pub environment: Vec<(String, String)>,
+}
+
+impl Found {
+    pub fn of(environment: Vec<(String, String)>) -> Self {
+        let mut named = environment.iter();
+        let path = named.find(|(name, _)| name.eq_ignore_ascii_case("PATH"));
+        let folders: Vec<PathBuf> = path
+            .map(|(_, path)| std::env::split_paths(path).collect())
+            .unwrap_or_default();
+        Self {
+            installed: installed_in(&folders),
+            environment,
+        }
+    }
 }
 
 /// The known agents with a program in one of `folders`, the search path's folders, in
@@ -460,6 +496,44 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_picked_with_no_program_of_it_installed_is_listed_and_runs_without_a_question() {
+        let picked = own(&["codex", "copilot", "codex --yolo"]);
+        let rows_now = choices(&[], &picked, "Terminal");
+        assert_eq!(
+            rows(&rows_now),
+            [
+                ("codex", "codex", Source::Known),
+                ("copilot", "copilot", Source::Known),
+                // Flags are still what the file says and the person may not have seen.
+                ("codex --yolo", "codex --yolo", Source::Settings),
+                ("Terminal", "", Source::Terminal),
+            ]
+        );
+        let nothing = Approved::default();
+        let runs: Vec<bool> = rows_now.iter().map(|row| nothing.lets_run(row)).collect();
+        assert_eq!(runs, [true, true, false, true]);
+    }
+
+    #[test]
+    fn with_no_agent_at_all_the_ones_to_pick_from_are_offered() {
+        let nothing = Listed::default();
+        assert_eq!(
+            or_picked_from(Vec::new(), &nothing, true),
+            Agent::PICKED_FROM
+        );
+        // One that is there, or listed, is what the person has; and where the bridge doesn't run
+        // there is nothing to fetch them.
+        let installed = vec![Agent::Gemini];
+        assert_eq!(or_picked_from(installed.clone(), &nothing, true), installed);
+        assert!(or_picked_from(Vec::new(), &own(&["aider"]), true).is_empty());
+        assert!(or_picked_from(Vec::new(), &nothing, false).is_empty());
+        // Each is one the bridge can start, by a name of its own.
+        for agent in Agent::PICKED_FROM {
+            assert!(agent.bridged().is_some(), "{agent:?}");
+        }
+    }
+
+    #[test]
     fn one_press_starts_what_was_started_last() {
         let listed = choices(
             &[Agent::Claude, Agent::Codex],
@@ -515,6 +589,15 @@ mod tests {
             [Agent::Codex, Agent::Cursor]
         );
         assert!(installed_in(&[]).is_empty());
+        // The search path is what the shell says it is.
+        let path = std::env::join_paths([path.path().join("one")]).expect("a path");
+        let path = path.into_string().expect("text");
+        let found = Found::of(vec![
+            ("KEY".to_owned(), "a=b".to_owned()),
+            ("PATH".to_owned(), path),
+        ]);
+        assert_eq!(found.installed, [Agent::Codex]);
+        assert!(Found::of(Vec::new()).installed.is_empty());
     }
 
     #[test]

@@ -179,7 +179,7 @@ pub struct Layout {
     /// Where Home's widgets go: the empty tab over the message box.
     pub widgets: Option<Frame>,
     pub title_bar: Frame,
-    /// Under the title bar: what settings and onboarding fill.
+    /// Under the title bar: what settings and the first run fill.
     pub content: Frame,
     /// The sidebar, down the content's left edge.
     pub sidebar: Frame,

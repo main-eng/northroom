@@ -8,6 +8,15 @@
   "fonts": {
     "heading": "fonts/Cinzel.ttf"
   },
+  "title": {
+    "words": "DRAGON\nROOST",
+    "from": 0.04,
+    "to": 0.68,
+    "middle": 0.36,
+    "tall": 0.5,
+    "depth": 0.45,
+    "weight": 700
+  },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"

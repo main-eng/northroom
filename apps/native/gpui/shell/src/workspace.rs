@@ -10,7 +10,7 @@ pub(crate) use miniature::hosted;
 
 use crate::overlay::Overlay;
 use crate::screens::begin::Begin;
-use crate::screens::onboarding::Onboarding;
+use crate::screens::first_run::FirstRun;
 use crate::screens::settings::Settings;
 use crate::screens::sidebar::Sidebar;
 use crate::screens::title_bar::TitleBar;
@@ -72,12 +72,12 @@ pub struct Workspace {
     pub sidebar: Entity<Sidebar>,
     pub widgets: Entity<Widgets>,
     pub settings: Option<Entity<Settings>>,
-    pub onboarding: Option<Entity<Onboarding>>,
+    pub first_run: Option<Entity<FirstRun>>,
     /// The message box a tab that shows nothing has, where a session begins.
     pub begin: Entity<Begin>,
-    /// A folder was just chosen on the first screen: the box takes the keys once it shows,
-    /// so the person who has never started a session is shown where to type.
-    begins_typing: bool,
+    /// The first run is just over: the box takes the keys once it shows, with these words in it
+    /// for a person who has never started a session, who is shown where to type and what.
+    begins_typing: Option<&'static str>,
     /// Whether the skin's picture showed in the empty tab as it was last drawn
     /// (`empty_picture`): the dots under Home's widgets then have a ground of their own.
     pictured: Rc<Cell<bool>>,
@@ -111,9 +111,9 @@ impl Workspace {
             sidebar: sidebar.clone(),
             widgets: widgets.clone(),
             settings: None,
-            onboarding: None,
+            first_run: None,
             begin: begin.clone(),
-            begins_typing: false,
+            begins_typing: None,
             pictured,
             opened: None,
             overlay: Overlay::new(cx),
@@ -241,8 +241,8 @@ impl Workspace {
         if let Some(settings) = &self.settings {
             all.push(settings);
         }
-        if let Some(onboarding) = &self.onboarding {
-            all.push(onboarding);
+        if let Some(first_run) = &self.first_run {
+            all.push(first_run);
         }
         if let Some(opened) = &self.opened {
             all.push(opened.screen.as_ref());
@@ -255,7 +255,7 @@ impl Workspace {
         if news::take_refresh() {
             nr_columns_refresh();
         }
-        if !self.sync_onboarding(window, cx) {
+        if !self.sync_first_run(window, cx) {
             return false;
         }
         // A just-opened file the window can't show goes to its default app.
@@ -285,16 +285,24 @@ impl Workspace {
         true
     }
 
-    /// Shows onboarding over everything while no folder is open. Returns whether one is open.
-    fn sync_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let ready = nr_drive_ready();
-        if !ready && self.onboarding.is_none() {
-            self.onboarding = Some(self.made(Onboarding::new, window, cx));
-        } else if ready && self.onboarding.take().is_some() {
+    /// Shows the first run over everything while no folder is open, and until the person is
+    /// through it: a folder is open before its last step. Returns whether the window shows it.
+    fn sync_first_run(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(first_run) = &self.first_run {
+            let Some(says) = first_run.read(cx).is_over() else {
+                return false;
+            };
+            self.first_run = None;
             self.drawn_revision = 0;
-            self.begins_typing = true;
+            self.begins_typing = Some(says.unwrap_or_default());
         }
-        ready
+        if nr_drive_ready() {
+            return true;
+        }
+        self.first_run = Some(self.made(FirstRun::new, window, cx));
+        // It put a theme on.
+        cx.defer_in(window, Self::theme_changed);
+        false
     }
 
     /// Reads again what the empty tab's box starts (`Begin::reload`), while a tab shows
@@ -311,7 +319,7 @@ impl Workspace {
     fn tab_is_empty(&self, laid: &NrWindowLayout) -> bool {
         self.opened.is_none()
             && self.settings.is_none()
-            && self.onboarding.is_none()
+            && self.first_run.is_none()
             && !laid.opened_hidden
     }
 
@@ -321,18 +329,18 @@ impl Workspace {
         self.tab_is_empty(laid) && !self.widgets.read(cx).edited()
     }
 
-    /// Gives the keys to the empty tab's box the first time it shows after a folder was
-    /// chosen on the first screen. A file or session opened before then has them instead.
+    /// Gives the keys to the empty tab's box the first time it shows after the first run. A file
+    /// or session opened before then has them instead.
     fn begin_typing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.begins_typing {
+        let Some(says) = self.begins_typing else {
             return;
-        }
+        };
         if self.opened.is_some() {
-            self.begins_typing = false;
+            self.begins_typing = None;
         } else if self.begin.read(cx).shows() {
-            self.begins_typing = false;
+            self.begins_typing = None;
             let begin = self.begin.clone();
-            begin.update(cx, |begin, cx| begin.take_keys(window, cx));
+            begin.update(cx, |begin, cx| begin.offer(says, window, cx));
         }
     }
 
@@ -576,9 +584,13 @@ impl Workspace {
         probe
     }
 
-    /// The centre of the row named `title`, in window points.
+    /// The centre of the row named `title`, in window points; in the first run, of what it calls
+    /// that.
     pub fn point_of(&self, title: &str, cx: &App) -> Option<Point<Pixels>> {
-        self.sidebar.point_of(title, cx)
+        match &self.first_run {
+            Some(first_run) => first_run.point_of(title, cx),
+            None => self.sidebar.point_of(title, cx),
+        }
     }
 
     /// For the scroller a wheel at `at` would move: offset, visible height and content height.
@@ -645,10 +657,10 @@ impl Workspace {
     fn place_screens(&self, laid: &NrWindowLayout, window: &mut Window, cx: &mut Context<Self>) {
         let content = rect(&laid.content);
         self.bar.place(rect(&laid.title_bar), laid, cx);
-        // The first screen takes the whole window: with no drive there is nothing for the bar's
+        // The first run takes the whole window: until it is over there is nothing for the bar's
         // tabs and buttons to act on, so the bar is not shown.
-        if let Some(onboarding) = &self.onboarding {
-            onboarding.place(content.union(&rect(&laid.title_bar)), laid, cx);
+        if let Some(first_run) = &self.first_run {
+            first_run.place(content.union(&rect(&laid.title_bar)), laid, cx);
         }
         if let Some(settings) = &self.settings {
             settings.place(screens::on_glass(content, laid), laid, cx);
@@ -668,7 +680,7 @@ impl Workspace {
 
     fn place_widgets(&self, laid: &NrWindowLayout, window: &mut Window, cx: &mut Context<Self>) {
         if laid.widgets.width > 0.0
-            && self.onboarding.is_none()
+            && self.first_run.is_none()
             && screens::preview::filling_screen(cx).is_none()
         {
             let mut room = rect(&laid.widgets);
@@ -800,19 +812,17 @@ impl Render for Workspace {
         let laid = self.layout(window);
         self.place_screens(&laid, window, cx);
         self.begin_typing(window, cx);
-        // Back to front: the sidebar and the shown file, settings, title bar (or the first
-        // screen in its place), then overlays.
+        // Back to front: the sidebar and the shown file, settings, title bar, then overlays.
         let shown = self.drive_views(&laid);
         let mut above: Vec<AnyView> = Vec::new();
         above.extend(self.settings.as_ref().map(|settings| settings.view()));
-        match &self.onboarding {
-            Some(onboarding) => above.push(onboarding.view()),
-            None => above.push(self.bar.view()),
-        }
-        // A full-screen video replaces everything. The player draws in window coordinates, so it
-        // sits at the window origin.
-        let filling = screens::preview::filling_screen(cx)
-            .map(|player| div().absolute().top_0().left_0().size_full().child(player));
+        above.push(self.bar.view());
+        // The first run replaces everything, and so does a full-screen video. Each draws in window
+        // coordinates, so it sits at the window origin.
+        let filling = (self.first_run.as_ref())
+            .map(|first_run| first_run.view())
+            .or_else(|| screens::preview::filling_screen(cx).map(AnyView::from))
+            .map(|alone| div().absolute().top_0().left_0().size_full().child(alone));
         let widgets = (laid.widgets.width > 0.0).then(|| self.widgets.view());
         let (shown, widgets, above) = match filling {
             Some(_) => (Vec::new(), None, Vec::new()),

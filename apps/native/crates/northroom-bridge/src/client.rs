@@ -96,6 +96,9 @@ pub enum Out {
 /// these arguments after its own, and with this in its environment besides.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Runs {
+    /// The program the agent names for it, which is run with nothing of its own before the
+    /// arguments. `None` is the agent as it was started.
+    pub program: Option<String>,
     pub arguments: Vec<String>,
     pub environment: Vec<(String, String)>,
 }
@@ -162,8 +165,12 @@ struct Way {
     /// What the agent says of it, when it says anything.
     about: String,
     /// How it is taken, when it is the agent's own program run for it (the protocol's
-    /// `terminal`): the bridge runs it. `None` for one the agent is asked for.
+    /// `terminal`, and `NAMES_PROGRAM`): the bridge runs it. `None` for one the agent is asked
+    /// for.
     runs: Option<Runs>,
+    /// It is a key the person sets where the agent starts (the protocol's `env_var`, and Codex's
+    /// `KEY`), and not a sign-in to press.
+    by_key: bool,
 }
 
 /// What a sign-in is for.
@@ -224,6 +231,8 @@ pub struct Client {
     /// The agent's only way of signing in was tried for a conversation that would not open:
     /// refused again, the conversation has failed.
     tried_only_way: bool,
+    /// The agent is only got ready (`prepares`): no sign-in begins before the person asks.
+    prepares: bool,
     /// The agent's own program is running to sign the person in.
     program: bool,
     /// The agent signs the person out when asked.
@@ -297,6 +306,7 @@ impl Client {
             ways: Vec::new(),
             signs_in: None,
             tried_only_way: false,
+            prepares: false,
             program: false,
             signs_out: false,
             holds: false,
@@ -346,6 +356,38 @@ impl Client {
         });
         let first = client.request(Asked::Begin, "initialize", hello);
         (client, vec![Out::Send(first)])
+    }
+
+    /// Has the conversation opened only to see that the agent is ready (`preparing`): the person
+    /// is asked before the one way of signing in is taken too, and may take it again when it
+    /// failed.
+    pub(crate) fn prepares(&mut self) {
+        self.prepares = true;
+    }
+
+    /// Whether a conversation is open with someone signed in, as far as the agent has said.
+    pub(crate) fn is_open(&self) -> bool {
+        self.session.is_some() && self.signs_in.is_none() && !self.signing_in()
+    }
+
+    /// The person is signed out, though the agent opened a conversation: its ways of signing in
+    /// are listed, as after a sign-out. One with none has failed for want of a sign-in.
+    pub(crate) fn found_signed_out(&mut self) -> Vec<Out> {
+        if self.ways.is_empty() {
+            return self.fail(&json!({
+                "code": wire::NOT_SIGNED_IN,
+                "message": "Authentication required",
+            }));
+        }
+        self.signs_in = Some(SignsIn::Again);
+        self.offer_ways()
+    }
+
+    /// The agent's own first way of signing in that is one to press, by its id: the one with the
+    /// account most people have, as each agent lists them.
+    pub(crate) fn first_way(&self) -> Option<&str> {
+        let pressed = self.ways.iter().find(|way| !way.by_key)?;
+        Some(&pressed.id)
     }
 
     /// Gives the agent `server` of tools with each conversation opened from now on.
@@ -731,6 +773,7 @@ impl Client {
             };
         }
         let only = match self.ways.as_slice() {
+            [_] if self.prepares => None,
             [only] if !self.tried_only_way => Some(only.clone()),
             // A missing sign-in says nothing about whether the old session exists.
             // Keep it available for the next start instead of opening a fresh one.
@@ -879,7 +922,9 @@ impl Client {
             (Ok(_), Some(SignsIn::ToSay)) => self.say_again(by_program),
             (Ok(_), Some(SignsIn::ToOpen(way))) => vec![self.open(way)],
             (Ok(_), None) => vec![self.open(Asked::New)],
-            (Err(error), Some(SignsIn::ToOpen(_))) if self.ways.len() < 2 => self.fail(error),
+            (Err(error), Some(SignsIn::ToOpen(_))) if self.ways.len() < 2 && !self.prepares => {
+                self.fail(error)
+            }
             (Err(error), None) => self.fail(error),
             (Err(error), Some(was_for)) => {
                 self.signs_in = Some(was_for);
@@ -1486,9 +1531,17 @@ fn filled(content: Option<&Value>) -> Value {
     }
 }
 
+/// What a way of signing in has in its `_meta` when it is a program the agent names itself, as
+/// before the protocol had `terminal`: GitHub Copilot's (1.0.129), which asked for it only says
+/// that the person isn't signed in.
+const NAMES_PROGRAM: &str = "/_meta/terminal-auth";
+/// What a way of signing in has in its `_meta` when it is a key of the person's: Codex's adapter
+/// (2.18.0) lists it before the ChatGPT account, and takes the key from its environment.
+const KEY: &str = "/_meta/api-key";
+
 /// The ways of signing in to an agent that says what it `can` do, in its order. One with no
-/// name goes by its id. One that is its own program to run (`"type":"terminal"`) is run with
-/// the arguments and the environment it gives.
+/// name goes by its id. One that is its own program to run (`"type":"terminal"`, or
+/// `NAMES_PROGRAM`) is run with the arguments and the environment it gives.
 fn ways_of_signing_in(can: &Value) -> Vec<Way> {
     let ways = can.get("authMethods").and_then(Value::as_array);
     let way = |way: &Value| {
@@ -1498,19 +1551,30 @@ fn ways_of_signing_in(can: &Value) -> Vec<Way> {
             id: id.to_owned(),
             name: said("name").unwrap_or(id).to_owned(),
             about: said("description").unwrap_or("").trim().to_owned(),
-            runs: (said("type") == Some("terminal")).then(|| runs(way)),
+            runs: match way.pointer(NAMES_PROGRAM) {
+                Some(named) if said("type") != Some("terminal") => Some(runs(named)),
+                _ => (said("type") == Some("terminal")).then(|| Runs {
+                    program: None,
+                    ..runs(way)
+                }),
+            },
+            by_key: said("type") == Some("env_var") || way.pointer(KEY).is_some(),
         })
     };
     ways.into_iter().flatten().filter_map(way).collect()
 }
 
-/// How the `way` of signing in that is the agent's program is run.
+/// How a program that signs the person in is run, as the `way` that is one describes it.
 fn runs(way: &Value) -> Runs {
     let arguments = way.get("args").and_then(Value::as_array);
     let arguments = arguments.into_iter().flatten().filter_map(Value::as_str);
     let environment = way.get("env").and_then(Value::as_object);
     let set = |(name, value): (&String, &Value)| Some((name.clone(), value.as_str()?.to_owned()));
     Runs {
+        program: way
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         arguments: arguments.map(str::to_owned).collect(),
         environment: environment.into_iter().flatten().filter_map(set).collect(),
     }

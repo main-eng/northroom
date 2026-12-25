@@ -8,6 +8,15 @@
   "fonts": {
     "heading": "fonts/Exo2.ttf"
   },
+  "title": {
+    "words": "EVENT\nHORIZON",
+    "from": 0.05,
+    "to": 0.575,
+    "middle": 0.4,
+    "tall": 0.44,
+    "depth": 0.1,
+    "weight": 800
+  },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"

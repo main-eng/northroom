@@ -222,6 +222,11 @@ impl Settings {
         self.customizing
     }
 
+    /// The tile of the theme in use, for the first run to begin with.
+    pub(crate) fn worn_tile(&self) -> &str {
+        self.tile_in_use()
+    }
+
     fn worn(&self) -> Worn {
         Worn {
             skin: self.skin.clone(),

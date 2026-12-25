@@ -408,6 +408,49 @@ fn register_heading(
     built.is_some_and(|face| register(vec![Cow::Owned(face)]))
 }
 
+/// The face a theme's name is set in as a person first picks a theme (`title`), and the questions
+/// after it: the theme's heading face at a weight of its own, or Inter's.
+pub struct TitleFace {
+    pub family: &'static str,
+    /// As OpenType, for the letters drawn into the picture.
+    pub file: Vec<u8>,
+}
+
+type Titles = Vec<(Option<named::Heading>, f64, Option<&'static TitleFace>)>;
+static TITLES: Mutex<Titles> = Mutex::new(Vec::new());
+
+/// The face of the theme in use at `weight`, `register`ed with GPUI the first time. `None` for
+/// one that could not be drawn. There are as many as there are themes to pick, so each stays.
+pub fn title_face(
+    weight: f64,
+    register: impl FnOnce(Vec<Cow<'static, [u8]>>) -> bool,
+) -> Option<&'static TitleFace> {
+    let heading = named::shown_heading();
+    let mut titles = TITLES.relock();
+    let same = |known: &&(Option<named::Heading>, f64, _)| known.0 == heading && known.1 == weight;
+    if let Some((_, _, face)) = titles.iter().find(same) {
+        return *face;
+    }
+    let family = &*format!("Northroom Title {}", titles.len()).leak();
+    let bytes = match &heading {
+        Some(named::Heading::Personal(file)) => named::read(&file.path),
+        Some(named::Heading::Bundled { bytes, .. }) => Some(bytes.to_vec()),
+        None => SHIPPED.relock().map(|(inter, _)| inter.to_vec()),
+    };
+    let built = bytes.and_then(|bytes| {
+        guarded(LONGEST, move || {
+            let tables = any_tables(&bytes, 0)?;
+            let outlines = outlines::Outlines::read(&write(&tables), &tables, weight as f32)?;
+            Some(outlines.face(family, &format!("W{weight}"), 0.0))
+        })
+    });
+    let face = built
+        .filter(|file| register(vec![Cow::Owned(file.clone())]))
+        .map(|file| &*Box::leak(Box::new(TitleFace { family, file })));
+    titles.push((heading, weight, face));
+    face
+}
+
 /// The tables of face `index` of the font `file`: WOFF2's through the core's decoder, else from
 /// OpenType's table directory, that of the face's own in a collection. `None` for a directory
 /// that points outside the file, or to more bytes than a face may have: each table is copied, and

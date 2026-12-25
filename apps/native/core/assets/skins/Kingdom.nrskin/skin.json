@@ -8,6 +8,15 @@
   "fonts": {
     "heading": "fonts/Cinzel.ttf"
   },
+  "title": {
+    "words": "KINGDOM",
+    "from": 0.03,
+    "to": 0.525,
+    "middle": 0.31,
+    "tall": 0.36,
+    "depth": 0.14,
+    "weight": 700
+  },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"
