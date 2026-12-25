@@ -117,6 +117,9 @@ The Mac a review runs on never runs this code.
 - A request answered after its owner ended goes to nobody, or to another with the same number
   (1.6.1).
 - A failure that hides what was showing. A link that fails keeps the page (1.8.0).
+- A press, a file or an address that is handed on and dropped: by a handler that takes only the
+  kinds it knows, or an answer nobody waits for. Whoever hands it on hears what came of it, or
+  it is said (1.16.0: web links went nowhere while Northroom was the default browser).
 - A press lands where the thing shows, after scrolling and clipping (1.8.0).
 - A filtered or paged list must use the item shown for both selecting and sharing. Check the
   last partial page, keep the arrows in place and switch appearance while browsing another collection.

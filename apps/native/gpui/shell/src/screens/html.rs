@@ -13,23 +13,26 @@
 //! snapshots and forwards input (`drawn`). Switching files keeps the last visible page in place
 //! until the new one has loaded and restored its scroll position.
 
+use super::fault_notice::{Answer as Told, FaultNotice};
 #[cfg(target_os = "macos")]
 use super::on_bubble;
 use super::{Ask, Screen};
 use crate::script::probe::Probe;
 use crate::script::{Answer, Pointer, Route, Step, Table, workspace};
 use gpui::{
-    App, Bounds, Context, Entity, EventEmitter, FocusHandle, Hitbox, HitboxBehavior,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Styled, Task, Window, canvas,
+    App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Hitbox, HitboxBehavior,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Styled, Subscription, Task,
+    Window, canvas,
 };
 #[cfg(target_os = "macos")]
 use gpui::{MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollEvent};
-use kit::controls::placed;
+use kit::controls::{at_window_frames, placed};
 use kit::core::c;
 #[cfg(target_os = "macos")]
 use kit::hosted_input::Forward;
 use kit::nr::*;
 use northroom_core::columns::PageIn;
+use northroom_core::page::faults::{self, Faults};
 use northroom_core::window::widgets::Background;
 use std::cell::Cell;
 #[cfg(target_os = "macos")]
@@ -74,6 +77,9 @@ pub struct Html {
     acted: Rc<Cell<Option<Instant>>>,
     opening: Option<Task<()>>,
     failed: Option<String>,
+    /// What went wrong in the page, and the notice of it while there is anything to say.
+    faults: Faults,
+    notice: Option<(Entity<FaultNotice>, Subscription)>,
     #[cfg(target_os = "macos")]
     stack: Stack,
     #[cfg(not(target_os = "macos"))]
@@ -170,6 +176,7 @@ impl Html {
         let acted = Rc::<Cell<Option<Instant>>>::default();
         let (did, holds, shown_in) = (acted.clone(), focus.clone(), window.window_handle());
         page.on_said(move |message| {
+            let _ = woken.update(&mut async_cx.clone(), |html, cx| html.hear(message, cx));
             if northroom_core::page::host::asks_to_open(message).is_none() {
                 return;
             }
@@ -218,6 +225,8 @@ impl Html {
                 });
             })),
             failed: None,
+            faults: Faults::default(),
+            notice: None,
             #[cfg(target_os = "macos")]
             forward: Forward::default(),
         }
@@ -258,6 +267,63 @@ impl Html {
             }));
         }
         cx.notify();
+    }
+
+    /// Takes in what the page posted of what went wrong in it.
+    fn hear(&mut self, message: &str, cx: &mut Context<Self>) {
+        let shown = match self.showing {
+            Showing::Tab { .. } => PageIn::Tab,
+            Showing::Widget { .. } => PageIn::Widget,
+        };
+        if self.faults.hear(message, shown) {
+            self.say_fault(cx);
+        }
+    }
+
+    /// Shows the notice of what went wrong, or takes it away once there is nothing to say.
+    fn say_fault(&mut self, cx: &mut Context<Self>) {
+        self.notice = self.faults.first().map(|fault| {
+            let notice = cx.new(|cx| FaultNotice::new(faults::words(), fault, cx));
+            let heard = cx.subscribe(&notice, |html, _, said, cx| html.answered(said, cx));
+            (notice, heard)
+        });
+        if self.notice.is_none() {
+            // Its own hint would stay where it was.
+            cx.emit(Ask::Tooltip(None));
+        }
+        cx.notify();
+    }
+
+    fn answered(&mut self, said: &Told, cx: &mut Context<Self>) {
+        match said {
+            Told::Rests(rest) => return cx.emit(Ask::Tooltip(rest.clone())),
+            Told::PutAway => self.faults.put_away(),
+            Told::Fix => {
+                if !self.faults.fix(&self.page.file) {
+                    return;
+                }
+                // The session it began is the tab in use.
+                cx.emit(Ask::Changed);
+            }
+        }
+        self.say_fault(cx);
+    }
+
+    /// The notice at the page's foot, where the page stands still and shows.
+    fn notice(&self, window: &Window, cx: &mut App) -> Option<Entity<FaultNotice>> {
+        let (notice, _) = self.notice.as_ref()?;
+        if self.failed.is_some() || self.carried != Carried::REST {
+            return None;
+        }
+        #[cfg(target_os = "macos")]
+        let frame = self.stands(window);
+        #[cfg(not(target_os = "macos"))]
+        let frame = {
+            let _ = window;
+            self.frame
+        };
+        notice.update(cx, |notice, cx| notice.place(frame, cx));
+        Some(notice.clone())
     }
 
     /// Each new document, including a followed local link, gets the active skin. A theme
@@ -709,8 +775,10 @@ impl Screen for Html {
 }
 
 impl Render for Html {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let html = cx.entity();
+        let notice = self.notice(window, cx);
+        let notice = notice.map(|notice| at_window_frames(self.frame).child(notice));
         let placed = placed("html", cx.entity_id(), self.frame).track_focus(&self.focus);
         // VoiceOver reads the page's web view where this element stands.
         #[cfg(target_os = "macos")]
@@ -739,24 +807,26 @@ impl Render for Html {
         let live = self.failed.is_none();
         let moves = self.carried.stance != kit::hosted::Stance::REST || self.carried.lifted;
         let shows = self.shows(self.frame);
-        placed.child(
-            canvas(
-                move |bounds, window, _| {
-                    let bounds = bounds.intersect(&shows);
-                    // The page shows through the window here.
-                    if live && cfg!(target_os = "macos") {
-                        // One that is turned or lifted reaches a little past its frame.
-                        let past = if moves { -CARRIED_PAST } else { 0.0 };
-                        kit::hosted::cut_used(kit::core::inset(bounds, past, past), None);
-                    }
-                    window.insert_hitbox(bounds, HitboxBehavior::Normal)
-                },
-                move |_, hitbox, window, cx| {
-                    html.update(cx, |html, cx| html.paint(&hitbox, window, cx))
-                },
+        placed
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        let bounds = bounds.intersect(&shows);
+                        // The page shows through the window here.
+                        if live && cfg!(target_os = "macos") {
+                            // One that is turned or lifted reaches a little past its frame.
+                            let past = if moves { -CARRIED_PAST } else { 0.0 };
+                            kit::hosted::cut_used(kit::core::inset(bounds, past, past), None);
+                        }
+                        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+                    },
+                    move |_, hitbox, window, cx| {
+                        html.update(cx, |html, cx| html.paint(&hitbox, window, cx))
+                    },
+                )
+                .size_full(),
             )
-            .size_full(),
-        )
+            .children(notice)
     }
 }
 

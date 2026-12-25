@@ -87,6 +87,22 @@ their folder, or without the slash from the widget's own. Call it only from a pr
 Save as they go, with no Save button. See_widget runs the page for real: do not fill it with
 made-up entries. Start empty, with a line that says what to do.
 
+## When something fails
+A script's error the page does not catch shows the person a small notice on the widget, with a
+button that asks an agent to fix it. So don't hide an error in an empty `catch`: say in the widget
+what failed, in plain words, and hand it on with `reportError(error)`.
+
+A press that asks something else to act (a job that watches a database, a program, a service) is
+not done when the request is written. Show it as under way, have the other side write its answer
+where the widget reads it, and take no answer in time as a failure:
+
+```js
+const failed = (why) => { note.textContent = why; reportError(new Error(why)); };
+```
+
+A press never ends in nothing. Try each button before you say the widget works, with the other side
+stopped too.
+
 ## Time
 A page out of sight has its timers slowed. Keep the time a countdown ends and work out what is
 left from `Date.now()`.

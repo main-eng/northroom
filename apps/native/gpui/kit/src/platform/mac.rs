@@ -7,6 +7,7 @@ use std::ffi::{CStr, c_char, c_void};
 mod accessibility;
 mod alert;
 mod appkit;
+mod browser;
 mod drag;
 mod files;
 mod menu_items;
@@ -22,6 +23,7 @@ pub use accessibility::{
     forget_hosted, hosted_element, report_accessibility_focus, show_hosted, show_placeholder,
 };
 pub use alert::{Alert, AlertStyle, run_alert};
+pub use browser::open_in_another_browser;
 pub use drag::drag_files_out;
 pub use files::{reveal, share};
 pub use menu_items::{added_items, hide_items, paste_items};

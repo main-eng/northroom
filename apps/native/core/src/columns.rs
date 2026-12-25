@@ -16,7 +16,7 @@ mod arrivals;
 mod look;
 mod web;
 mod widgets;
-pub use arrivals::Arrivals;
+pub use arrivals::{Arrival, Arrivals};
 pub use look::DriveLook;
 pub use web::{WebAsk, WebShown};
 pub use widgets::{Arrangement, KeptDock, Widget, WidgetAction};

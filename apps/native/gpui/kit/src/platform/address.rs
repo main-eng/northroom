@@ -21,11 +21,17 @@ pub fn follow_address(address: &str, elsewhere: bool, cx: &mut App) -> bool {
     }
 }
 
-/// Opens `address` in the browser.
+/// Opens `address` in the browser, or in the app its kind belongs to. Where Northroom is itself
+/// the default browser the system would hand it straight back, so it goes to another
+/// (`open_in_another_browser`).
 pub fn open_address(address: &str, cx: &mut App) {
     if nr_launch().unattended {
         eprintln!("address\t{address}");
-    } else {
-        cx.open_url(address);
+        return;
     }
+    #[cfg(target_os = "macos")]
+    if super::mac::open_in_another_browser(address) {
+        return;
+    }
+    cx.open_url(address);
 }

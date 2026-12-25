@@ -4,7 +4,7 @@
 //! Strings the core hands out are borrowed UTF-8, not NUL-terminated, valid until the call that
 //! documents otherwise.
 
-use crate::columns::{Arrivals, Columns, Opening};
+use crate::columns::{Arrival, Arrivals, Columns, Opening};
 use crate::places;
 use crate::preview::Preview;
 use crate::sessions::open::Session;
@@ -1327,7 +1327,7 @@ fn open_selected(support: &Path, directory: &Path) -> bool {
             // The sessions open at the last quit come back.
             start_kept_sessions();
             crate::sessions::ffi::find_installed_agents();
-            open_waiting_paths();
+            open_waiting_arrivals();
             true
         }
         Err(error) => {
@@ -1377,6 +1377,7 @@ fn open_fixed(paths: &crate::paths::Paths) -> NrDriveStart {
             *app().columns.relock() = Some(columns);
             start_kept_sessions();
             crate::sessions::ffi::find_installed_agents();
+            open_waiting_arrivals();
             NrDriveStart::Open
         }
         Err(error) => {
@@ -1491,12 +1492,12 @@ pub unsafe extern "C" fn nr_selection_choose(
     }
 }
 
-/// The paths asked for before the drive opened, as when the request launched the app, the first
+/// What was asked for before the drive opened, as when the request launched the app, the first
 /// asked for first. A theme waits only for the settings (`nr_appearance_start`).
-static WAITING_PATHS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static WAITING: std::sync::Mutex<Vec<Arrival>> = std::sync::Mutex::new(Vec::new());
 
-/// The window's coming forward and the files opened while it was away, which decide whether a
-/// file another program opens shows at once (`Arrivals`).
+/// The window's coming forward and what was opened while it was away, which decide whether what
+/// another program opens shows at once (`Arrivals`).
 static ARRIVALS: std::sync::Mutex<Arrivals> = std::sync::Mutex::new(Arrivals::new());
 
 /// Opens `path` in the drive in its own tab, as `Columns::open_from_outside` does: what another
@@ -1519,28 +1520,70 @@ pub unsafe extern "C" fn nr_open_path(path: *const c_char) -> NrText {
     if settings_are_read && crate::app_ffi::open_skin(&path) {
         return lend(String::new());
     }
+    let arrival = Arrival::File(path);
     if app().columns.relock().is_none() {
-        WAITING_PATHS.relock().push(path);
+        WAITING.relock().push(arrival);
         return lend(String::new());
     }
-    let opening = ARRIVALS.relock().opening(&path, std::time::Instant::now());
-    let refusal = refusal_of(places::open_here(&path, opening));
+    let opening = ARRIVALS
+        .relock()
+        .opening(&arrival, std::time::Instant::now());
+    let refusal = open_arrival(&arrival, opening);
     crate::notify_changed();
     refusal
 }
 
-/// The window came forward: the person is in it from now on. A file another program opened
-/// just before, which is what brought it forward, shows now.
+/// Opens the web address `address` another program handed the app in a web tab: a link pressed in
+/// Mail while Northroom is the default browser, or `open https://…` in a script. It shows at once
+/// or waits, and waits for the drive, as a file does (`nr_open_path`). False for what is no web
+/// address, and where there are no web tabs (`web::TABS`).
+pub fn open_address_here(address: &str) -> bool {
+    if crate::web::follow(address, false) != crate::web::Follow::Tab {
+        return false;
+    }
+    let arrival = Arrival::Page(address.to_owned());
+    if app().columns.relock().is_none() {
+        WAITING.relock().push(arrival);
+        return true;
+    }
+    let opening = ARRIVALS
+        .relock()
+        .opening(&arrival, std::time::Instant::now());
+    let _ = open_arrival(&arrival, opening);
+    crate::notify_changed();
+    true
+}
+
+/// Opens `arrival` in its own tab. Returns why not, or an empty text.
+fn open_arrival(arrival: &Arrival, opening: Opening) -> NrText {
+    match arrival {
+        Arrival::File(path) => refusal_of(places::open_here(path, opening)),
+        Arrival::Page(address) => {
+            with_columns(|columns| columns.open_web_from_outside(address, opening));
+            refusal_of(Ok(()))
+        }
+    }
+}
+
+/// The window came forward: the person is in it from now on. What another program opened just
+/// before, which is what brought it forward, shows now.
 #[no_mangle]
 pub extern "C" fn nr_window_came_forward() {
     look_at_the_day();
     if crate::skin::library::is_open() && with_appearance(|settings| settings.has_received()) {
         crate::skin::library::look();
     }
-    let Some(path) = ARRIVALS.relock().came_forward(std::time::Instant::now()) else {
-        return;
-    };
-    let _ = refusal_of(places::open_here(&path, Opening::Front));
+    match ARRIVALS.relock().came_forward(std::time::Instant::now()) {
+        // Its tab, which waits, is found by its path.
+        Some(Arrival::File(path)) => {
+            let _ = refusal_of(places::open_here(&path, Opening::Front));
+        }
+        Some(Arrival::Page(address)) => {
+            with_columns(|columns| columns.show_waiting_page(&address));
+            watch_open_columns();
+        }
+        None => {}
+    }
 }
 
 /// The window went back: another app, or none, is in use.
@@ -1549,22 +1592,23 @@ pub extern "C" fn nr_window_went_back() {
     ARRIVALS.relock().went_back();
 }
 
-/// Puts on the themes that waited for the settings, now that they are read. Any other path waits
+/// Puts on the themes that waited for the settings, now that they are read. Anything else waits
 /// on for the drive.
 fn open_waiting_themes() {
-    let waiting = std::mem::take(&mut *WAITING_PATHS.relock());
-    let others = waiting
-        .into_iter()
-        .filter(|path| !crate::app_ffi::open_skin(path));
-    let others: Vec<PathBuf> = others.collect();
-    WAITING_PATHS.relock().extend(others);
+    let waiting = std::mem::take(&mut *WAITING.relock());
+    let others = waiting.into_iter().filter(|arrival| match arrival {
+        Arrival::File(path) => !crate::app_ffi::open_skin(path),
+        Arrival::Page(_) => true,
+    });
+    let others: Vec<Arrival> = others.collect();
+    WAITING.relock().extend(others);
 }
 
-/// Opens the paths that waited for the drive, now that it is open: in front, since nothing
-/// was being said before there was a window to say it in. The last asked for stays there.
-fn open_waiting_paths() {
-    for path in std::mem::take(&mut *WAITING_PATHS.relock()) {
-        let _ = refusal_of(places::open_here(&path, Opening::Front));
+/// Opens what waited for the drive, now that it is open: in front, since nothing was being said
+/// before there was a window to say it in. The last asked for stays there.
+fn open_waiting_arrivals() {
+    for arrival in std::mem::take(&mut *WAITING.relock()) {
+        let _ = open_arrival(&arrival, Opening::Front);
     }
 }
 

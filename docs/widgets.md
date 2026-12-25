@@ -142,6 +142,22 @@ kept but not shown. When you delete the file, the tabs follow Home again.
   each one a fallback: `var(--nr-foreground, light-dark(#202722, #f0f4f1))`.
 - To tell a phone from a computer, ask `matchMedia("(hover: none)").matches`.
 
+## When a widget breaks
+
+A widget whose script fails says **Something went wrong** at its foot. Rest the pointer on that to
+read what the page said.
+
+- **Fix** starts a session that asks your agent to put it right. It is told which page it is, what
+  went wrong and what you had pressed. Nothing is sent until you press it.
+- **×** puts it away. The same error is not shown again until you reopen Northroom.
+
+An HTML file open in a tab says so too, but only when the error follows something you pressed or
+typed in it.
+
+If you write a widget yourself, hand on what you catch with `reportError(error)`, and it is shown the
+same way. Do that when a button asks another program for something and no answer comes: otherwise the
+press ends in nothing and nobody is told.
+
 ## Make a page work in a small space
 
 Start with a normal HTML file. A widget uses the same local page host, folder access

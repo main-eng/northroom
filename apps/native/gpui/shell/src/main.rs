@@ -48,20 +48,27 @@ fn main() {
     open_app_folders();
     start_log();
     let attendance = Attendance::of(&nr_launch());
-    // A launch path (`northroom <path>`) opens once the drive is ready.
-    if let Some(path) = std::env::args_os().nth(1) {
-        open_path(&path.to_string_lossy());
+    // What the app is launched with (`northroom <path>`) opens once the drive is ready.
+    if let Some(said) = std::env::args_os().nth(1) {
+        let said = said.to_string_lossy();
+        if !northroom_core::ffi::open_address_here(&said) {
+            open_path(&said);
+        }
     }
     let app = kit::zoom::application();
-    // Paths other programs ask us to open (`open -a Northroom <path>` on a Mac).
-    app.on_open_urls(|urls| {
-        for url in urls {
-            if let Some(path) = file_path(&url) {
-                open_path(&path);
-            }
-        }
-    });
+    // What other programs ask us to open: a path (`open -a Northroom <path>` on a Mac), or a web
+    // address, which the system hands to the default browser.
+    app.on_open_urls(|urls| urls.iter().for_each(|url| open_url(url)));
     app.run(move |cx: &mut App| start(attendance, cx));
+}
+
+/// Opens the file or the web page `url` names. Nothing handed to the app is dropped unsaid.
+fn open_url(url: &str) {
+    if let Some(path) = file_path(url) {
+        open_path(&path);
+    } else if !northroom_core::ffi::open_address_here(url) {
+        eprintln!("{url} was not opened: it is neither a file nor a web page");
+    }
 }
 
 /// Opens `path` in the drive (`nr_open_path`), printing any refusal to stderr.

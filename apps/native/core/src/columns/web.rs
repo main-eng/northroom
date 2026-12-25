@@ -102,18 +102,52 @@ impl Columns {
             self.show_opened(opened);
             return id;
         }
-        let mut tab = self.new_tab();
-        tab.opened = Some(opened);
         match place {
-            Opening::Front => self.add_tab(tab),
-            Opening::Behind => {
-                tab.unseen = true;
-                self.tabs.insert(self.beside(), tab);
-                self.revision += 1;
+            Opening::Front => {
+                let mut tab = self.new_tab();
+                tab.opened = Some(opened);
+                self.add_tab(tab);
             }
+            Opening::Behind => self.wait_beside(opened),
         }
         self.choose_opened();
         id
+    }
+
+    /// Opens `address` for another program (a link pressed in Mail, `open https://…`) in a web tab
+    /// of its own, as `open_from_outside` does a file: one that waits (`Behind`) leaves Home, or
+    /// the tab in use, and what is selected in the tree as they were.
+    pub fn open_web_from_outside(&mut self, address: &str, opening: Opening) {
+        match opening {
+            Opening::Front => {
+                self.open_web(Some(address), opening);
+            }
+            Opening::Behind => {
+                let opened = self.web_tab(address.to_owned());
+                self.wait_beside(opened);
+            }
+        }
+    }
+
+    /// Shows the page at `address` that waits in its tab, the last of them opened.
+    pub fn show_waiting_page(&mut self, address: &str) {
+        let waits = |tab: &Tab| {
+            let web = tab.opened.as_ref().and_then(|opened| opened.web.as_ref());
+            tab.unseen && web.is_some_and(|web| web.address == address)
+        };
+        // Each opens beside the tab in use, so the last is the first of them.
+        if let Some(index) = self.tabs.iter().position(waits) {
+            self.select_tab(index);
+        }
+    }
+
+    /// Puts `opened` in a new tab beside the one in use, marked as not yet seen.
+    fn wait_beside(&mut self, opened: Opened) {
+        let mut tab = self.new_tab();
+        tab.opened = Some(opened);
+        tab.unseen = true;
+        self.tabs.insert(self.beside(), tab);
+        self.revision += 1;
     }
 
     /// Open Location… (⌘L): the address field of the web page the active tab shows takes the
@@ -291,6 +325,28 @@ mod tests {
         );
         assert!(columns.tab_unseen(2));
         assert_eq!(columns.web_ids().len(), 3);
+    }
+
+    /// A link another program opens: from Home, where a page opened in front takes the window, one
+    /// that waits leaves Home as it is, and is the one shown when the window comes forward for it.
+    #[test]
+    fn a_link_from_another_program_waits_and_shows_when_it_brought_the_window_forward() {
+        let (_root, _metadata, mut columns) = columns();
+        columns.open_web_from_outside("https://example.com/", Opening::Behind);
+        assert_eq!((columns.tab_count(), columns.active_tab()), (1, None));
+        assert!(columns.tab_unseen(0));
+        columns.open_web_from_outside("https://docs.rs/", Opening::Behind);
+        columns.show_waiting_page("https://docs.rs/");
+        let shown = columns.web_shown().map(|(_, web)| web.address.clone());
+        assert_eq!(shown.as_deref(), Some("https://docs.rs/"));
+        assert_eq!(columns.tab_count(), 2, "the tab that waited, not another");
+
+        columns.open_web_from_outside("https://crates.io/", Opening::Behind);
+        let shown = columns.web_shown().map(|(_, web)| web.address.clone());
+        assert_eq!(shown.as_deref(), Some("https://docs.rs/"), "it waits");
+        columns.open_web_from_outside("https://crates.io/", Opening::Front);
+        let shown = columns.web_shown().map(|(_, web)| web.address.clone());
+        assert_eq!(shown.as_deref(), Some("https://crates.io/"));
     }
 
     #[test]

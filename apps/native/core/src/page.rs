@@ -7,6 +7,7 @@
 
 pub mod edit;
 pub mod editor;
+pub mod faults;
 pub mod host;
 pub mod inline;
 pub mod inline_edit;

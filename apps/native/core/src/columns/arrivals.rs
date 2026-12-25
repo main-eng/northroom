@@ -1,4 +1,5 @@
-//! When a file another program opens shows at once, and when it waits in its tab (`Opening`).
+//! When a file or a web address another program opens shows at once, and when it waits in its tab
+//! (`Opening`).
 //!
 //! The person decides what the window shows. A file an agent opens while they work in the window
 //! waits beside the tab in use, marked, and they go to it when they choose. A file they open
@@ -9,7 +10,7 @@
 //! where it is, so its file waits whether the person is in the window or not.
 
 use super::Opening;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// How near an open and the window's coming forward must be, either way round, for the open to
@@ -17,14 +18,22 @@ use std::time::{Duration, Instant};
 /// first.
 const BROUGHT_FORWARD: Duration = Duration::from_secs(1);
 
-/// What the window knows of its coming forward and of the files opened while it was away.
+/// What another program opened here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Arrival {
+    File(PathBuf),
+    /// A web address.
+    Page(String),
+}
+
+/// What the window knows of its coming forward and of what was opened while it was away.
 #[derive(Debug, Default)]
 pub struct Arrivals {
     /// When the window last came forward; `None` while another app is in use.
     forward_since: Option<Instant>,
-    /// The last file opened while the window was away, and when, so the window coming forward
+    /// The last thing opened while the window was away, and when, so the window coming forward
     /// right after shows it.
-    away_opened: Option<(PathBuf, Instant)>,
+    away_opened: Option<(Arrival, Instant)>,
 }
 
 impl Arrivals {
@@ -35,28 +44,28 @@ impl Arrivals {
         }
     }
 
-    /// Where `path`, opened by another program at `now`, goes among the tabs: in front when the
+    /// Where `arrival`, opened by another program at `now`, goes among the tabs: in front when the
     /// window has just come forward, behind otherwise. One opened while the window is away is
     /// kept, so the window coming forward right after can show it (`came_forward`).
-    pub fn opening(&mut self, path: &Path, now: Instant) -> Opening {
+    pub fn opening(&mut self, arrival: &Arrival, now: Instant) -> Opening {
         match self.forward_since {
             Some(since) if now.saturating_duration_since(since) <= BROUGHT_FORWARD => {
                 Opening::Front
             }
             Some(_) => Opening::Behind,
             None => {
-                self.away_opened = Some((path.to_owned(), now));
+                self.away_opened = Some((arrival.clone(), now));
                 Opening::Behind
             }
         }
     }
 
-    /// The window came forward at `now`. Returns the file opened just before, which brought it
+    /// The window came forward at `now`. Returns what was opened just before, which brought it
     /// forward and is to show now.
-    pub fn came_forward(&mut self, now: Instant) -> Option<PathBuf> {
+    pub fn came_forward(&mut self, now: Instant) -> Option<Arrival> {
         self.forward_since = Some(now);
-        let (path, at) = self.away_opened.take()?;
-        (now.saturating_duration_since(at) <= BROUGHT_FORWARD).then_some(path)
+        let (arrival, at) = self.away_opened.take()?;
+        (now.saturating_duration_since(at) <= BROUGHT_FORWARD).then_some(arrival)
     }
 
     /// Another app is in use from now on.
@@ -69,8 +78,8 @@ impl Arrivals {
 mod tests {
     use super::*;
 
-    fn plan() -> PathBuf {
-        PathBuf::from("/drive/Plans/plan.html")
+    fn plan() -> Arrival {
+        Arrival::File(PathBuf::from("/drive/Plans/plan.html"))
     }
 
     #[test]

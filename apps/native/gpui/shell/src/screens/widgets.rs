@@ -20,8 +20,8 @@ use gpui::{
     App, AppContext, Bounds, ContentMask, Context, CursorStyle, Entity, EventEmitter, FocusHandle,
     Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, KeyDownEvent, LineCap,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder,
-    PathStyle, Pixels, Point, Render, ScrollDelta, ScrollEvent, StrokeOptions, Styled, Task,
-    TouchPhase, Window, canvas, div, point, px, size,
+    PathStyle, Pixels, Point, Render, ScrollDelta, ScrollEvent, StrokeOptions, Styled,
+    Subscription, Task, TouchPhase, Window, canvas, div, point, px, size,
 };
 use kit::controls::{Frame, Rect};
 use kit::draw::{oval, rounded, stroke};
@@ -185,6 +185,8 @@ struct Pin {
     /// Where it goes, and where it is on the way there; `None` before it was first placed.
     rest: Rect,
     shown: Option<Rect>,
+    /// What the page asks of the window goes on to it (`pass_on`).
+    asks: Rc<Subscription>,
 }
 
 /// What the person does with the widget they hold.
@@ -346,6 +348,19 @@ fn shaken(at: usize, frame: Rect, now: f64) -> Stance {
     }
 }
 
+/// Passes on what a pinned page asks of the window. It asks for no menu: the widget has its own.
+fn pass_on(ask: &Ask, cx: &mut Context<Widgets>) {
+    match ask {
+        Ask::Changed => cx.emit(Ask::Changed),
+        Ask::Tooltip(rest) => cx.emit(Ask::Tooltip(rest.clone())),
+        Ask::Menu { .. }
+        | Ask::FileMenu { .. }
+        | Ask::Choices { .. }
+        | Ask::ThemeChanged
+        | Ask::Said(_) => {}
+    }
+}
+
 fn remove_button(tile: Rect) -> Rect {
     let out = REMOVE / 3.0;
     Rect::new(tile.x - out, tile.y - out, REMOVE, REMOVE)
@@ -438,22 +453,24 @@ impl Widgets {
             .pins
             .iter()
             .find(|pin| pin.file.id == file.id && pin.file.path == file.path);
-        let (html, rest, shown) = if let Some(pin) = kept {
+        let (html, rest, shown, asks) = if let Some(pin) = kept {
             pin.html.update(cx, |html, cx| html.reload(window, cx));
             pin.html
                 .update(cx, |html, cx| html.stand_on(&file.background, cx));
-            (pin.html.clone(), pin.rest, pin.shown)
+            (pin.html.clone(), pin.rest, pin.shown, pin.asks.clone())
         } else {
             let path = file.path.to_string_lossy();
             let html = cx.new(|cx| Html::new(&path, Place::Widget, window, cx));
             html.update(cx, |html, cx| html.stand_on(&file.background, cx));
-            (html, Rect::default(), None)
+            let asks = Rc::new(cx.subscribe(&html, |_, _, ask, cx| pass_on(ask, cx)));
+            (html, Rect::default(), None, asks)
         };
         Pin {
             file,
             html,
             rest,
             shown,
+            asks,
         }
     }
 
