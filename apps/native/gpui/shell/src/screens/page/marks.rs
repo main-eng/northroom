@@ -14,9 +14,12 @@ use kit::icons;
 use kit::lists::{clips, thumbs};
 use kit::nr::*;
 use kit::text::{
-    Layer, Setting, browser_baseline, draw_line, draw_word_layer, draw_word_lines, metrics, runs_of,
+    Layer, Run, SetLine, Setting, browser_baseline, draw_line, draw_set_lines, draw_word_layer,
+    kept_set, metrics, runs_of,
 };
 use kit::theme::{Face, Token, color, faded, named};
+use std::collections::HashMap;
+use std::rc::Rc;
 
 fn mark_color(mark: &NrCardMark) -> Hsla {
     faded(named(&text(&mark.color)), mark.opacity)
@@ -31,24 +34,48 @@ pub fn lent(marks: &NrCardMarks) -> &[NrCardMark] {
     unsafe { std::slice::from_raw_parts(marks.marks, marks.count) }
 }
 
-/// Draws `words` offset to `origin`, with lines shaped by `setting`.
+/// Words made ready to draw: their runs in colour, set in lines.
+struct ReadyWords {
+    runs: Vec<Run>,
+    lines: Rc<Vec<SetLine>>,
+}
+
+/// The words of lent marks made ready to draw, by where they are lent, for a frame that draws
+/// the same marks more than once: a conversation is drawn again in each step it fades in over
+/// its message box, and what a tool printed can be hundreds of runs. Let go with the frame, since
+/// the core lends other words in the same place after it.
+#[derive(Default)]
+pub struct Ready(HashMap<*const NrCardWords, ReadyWords>);
+
+impl Ready {
+    fn of(&mut self, words: &NrCardWords) -> &ReadyWords {
+        self.0.entry(std::ptr::from_ref(words)).or_insert_with(|| {
+            let runs = runs_of(words, true);
+            let lines = kept_set(&runs, words.width as f32, words.wraps);
+            ReadyWords { runs, lines }
+        })
+    }
+}
+
+/// Draws `words` offset to `origin`, with lines shaped by `setting`, made `ready` once.
 fn words(
     window: &mut Window,
     cx: &mut App,
     words: &NrCardWords,
     origin: Point<Pixels>,
     setting: Setting,
+    ready: &mut Ready,
 ) {
     let (dx, dy) = (f32::from(origin.x), f32::from(origin.y));
     let clip = words.clips.then(|| offset(rect(&words.clip), dx, dy));
-    draw_word_lines(
+    let ReadyWords { runs, lines } = ready.of(words);
+    draw_set_lines(
         window,
         cx,
-        &runs_of(words, true),
+        runs,
+        lines,
         words.x as f32 + dx,
         words.top as f32 + dy,
-        words.width as f32,
-        words.wraps,
         words.line_height as f32,
         Face::of(&words.line_font),
         setting,
@@ -100,6 +127,17 @@ fn glyph(window: &mut Window, cx: &mut App, mark: &NrCardMark, frame: Bounds<Pix
 
 /// Draws one page mark with the page's top-left at `origin`.
 pub fn paint(window: &mut Window, cx: &mut App, mark: &NrCardMark, origin: Point<Pixels>) {
+    paint_ready(window, cx, mark, origin, &mut Ready::default());
+}
+
+/// `paint`, with words made `ready` once for all the times this frame draws the mark.
+pub fn paint_ready(
+    window: &mut Window,
+    cx: &mut App,
+    mark: &NrCardMark,
+    origin: Point<Pixels>,
+    ready: &mut Ready,
+) {
     let (dx, dy) = (f32::from(origin.x), f32::from(origin.y));
     let frame = offset(rect(&mark.frame), dx, dy);
     let radius = mark.radius as f32;
@@ -117,8 +155,8 @@ pub fn paint(window: &mut Window, cx: &mut App, mark: &NrCardMark, origin: Point
             f32::from(frame.size.width),
             None,
         ),
-        NrMarkKind::Words => words(window, cx, &mark.words, origin, Setting::Browser),
-        NrMarkKind::PageWords => words(window, cx, &mark.words, origin, Setting::Page),
+        NrMarkKind::Words => words(window, cx, &mark.words, origin, Setting::Browser, ready),
+        NrMarkKind::PageWords => words(window, cx, &mark.words, origin, Setting::Page, ready),
         NrMarkKind::Fill => rounded(window, frame, mark_color(mark), radius),
         NrMarkKind::TodoBox => {
             let (ascent, descent) = metrics(Face::of(&mark.line_font));
@@ -207,4 +245,83 @@ pub fn picture(
 /// The background under a field's text: the slot's own background or the panel's.
 pub fn ground(name: Option<&str>) -> Hsla {
     name.map_or(color(Token::Panel), kit::theme::named)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lent(text: &str) -> NrText {
+        NrText {
+            bytes: text.as_ptr(),
+            length: text.len(),
+        }
+    }
+
+    fn mono() -> NrCardFont {
+        NrCardFont {
+            size: 13.0,
+            weight: 400.0,
+            mono: true,
+            slanted: false,
+            tabular: false,
+        }
+    }
+
+    fn coloured(text: &str, color: &str) -> NrCardRun {
+        NrCardRun {
+            text: lent(text),
+            font: mono(),
+            color: lent(color),
+            opacity: 1.0,
+            strike: false,
+            code: false,
+            underline: lent(""),
+            underline_opacity: 0.0,
+            space: 0.0,
+            tracking: 0.0,
+        }
+    }
+
+    fn block(runs: &[NrCardRun]) -> NrCardWords {
+        NrCardWords {
+            x: 0.0,
+            top: 0.0,
+            width: 700.0,
+            wraps: false,
+            line_height: 20.0,
+            line_font: mono(),
+            tab_spaces: 0,
+            clips: false,
+            clip: NrRect {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+            },
+            runs: runs.as_ptr(),
+            run_count: runs.len(),
+        }
+    }
+
+    #[test]
+    fn a_block_drawn_in_every_step_of_a_fade_is_made_ready_once() {
+        let runs = [
+            coloured("1 ", "#f0a050"),
+            coloured("WATCH took 978.662708ms\n", "#a0c8ff"),
+            coloured("1 ", "#f0a050"),
+        ];
+        let (block, other) = (block(&runs), block(&runs[..1]));
+        let mut ready = Ready::default();
+        let made = ready.of(&block);
+        assert_eq!((made.runs.len(), made.lines.len()), (3, 2));
+        assert_ne!(made.runs[0].color, made.runs[1].color);
+        let first = made.runs.as_ptr();
+        // Another block among them has words of its own.
+        assert_eq!(ready.of(&other).runs.len(), 1);
+        for _ in 0..24 {
+            assert_eq!(ready.of(&block).runs.as_ptr(), first);
+        }
+        assert_eq!(ready.0.len(), 2);
+    }
 }

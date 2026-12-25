@@ -79,7 +79,25 @@ mod mac {
     //! Core Graphics' sRGB to Display P3 conversions: colours as it converts a fill colour,
     //! pictures as it draws an sRGB image into a Display P3 bitmap.
 
+    use std::cell::RefCell;
+    use std::collections::HashMap;
     use std::ffi::c_void;
+
+    /// How many colours are kept converted (`color`) before they are let go: many more than the
+    /// themes of code, a page and a gradient draw at once.
+    const KEPT: usize = 4096;
+
+    thread_local! {
+        /// Colours as they were converted, by their red, green and blue. The conversion is
+        /// between two fixed spaces, so it never changes.
+        static CONVERTED: RefCell<HashMap<[u32; 3], [f32; 3]>> = RefCell::new(HashMap::new());
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// How many colours Core Graphics was asked to convert.
+        pub static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     type Ref = *const c_void;
 
@@ -167,7 +185,27 @@ mod mac {
         }
     }
 
+    /// `rgb` in Display P3, converted once: Core Graphics makes and frees three objects for it,
+    /// and a code block asks for one for each of its hundreds of runs, every time it is drawn.
     pub fn color(rgb: [f32; 3]) -> [f32; 3] {
+        let key = rgb.map(f32::to_bits);
+        CONVERTED.with(|kept| {
+            let mut kept = kept.borrow_mut();
+            if let Some(shown) = kept.get(&key) {
+                return *shown;
+            }
+            if kept.len() >= KEPT {
+                kept.clear();
+            }
+            let shown = converted(rgb);
+            kept.insert(key, shown);
+            shown
+        })
+    }
+
+    fn converted(rgb: [f32; 3]) -> [f32; 3] {
+        #[cfg(test)]
+        ASKED.set(ASKED.get() + 1);
         let [red, green, blue] = rgb.map(f64::from);
         // SAFETY: the colours and colour space are created and released here. A colour matched
         // to an RGB space has four components.
@@ -281,5 +319,24 @@ mod tests {
         assert_eq!(filled([225, 45, 45]), [207, 63, 55]);
         // The red in `scripts/drive-media/gradient.png`.
         assert_eq!(bytes([229, 57, 53]), [211, 72, 62]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_colour_is_converted_once_however_often_it_is_drawn() {
+        let orange = Rgba {
+            r: 0.94,
+            g: 0.63,
+            b: 0.31,
+            a: 1.0,
+        };
+        let first = shown(orange);
+        let asked = mac::ASKED.get();
+        assert!((0..100).all(|_| shown(orange) == first));
+        // How opaque it is has no part in the conversion.
+        assert_eq!(shown(Rgba { a: 0.5, ..orange }), first.alpha(0.5));
+        assert_eq!(mac::ASKED.get(), asked);
+        shown(Rgba { b: 0.32, ..orange });
+        assert_eq!(mac::ASKED.get(), asked + 1);
     }
 }

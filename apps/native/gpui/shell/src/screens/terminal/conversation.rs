@@ -51,7 +51,7 @@
 use crate::screens::command_list::{CommandList, PressedOn};
 use crate::screens::microphone::{self, Microphone, paint_quiet, placed};
 use crate::screens::options;
-use crate::screens::page::marks;
+use crate::screens::page::marks::{self, Ready};
 use gpui::{
     App, AppContext, Bounds, ContentMask, CursorStyle, Entity, FocusHandle, Focusable, Hitbox,
     MouseDownEvent, Pixels, Point, ScrollDelta, ScrollEvent, Window, point, px, size,
@@ -220,6 +220,8 @@ pub struct Shown {
 /// What one draw of a conversation goes on with after `paint`.
 struct Laid {
     shown: Conversation,
+    /// The words of what was said, made ready once for `paint` and every step of the fade.
+    ready: Ready,
     /// The list over the message box.
     list: Option<Commands>,
     /// The corner the parts are drawn from, in the window.
@@ -287,12 +289,15 @@ pub(in crate::screens) fn paint_part(
     window: &mut Window,
     cx: &mut App,
 ) {
-    paint_between(part, corner, (0.0, height), window, cx);
+    let ready = &mut Ready::default();
+    paint_between(part, ready, corner, (0.0, height), window, cx);
 }
 
-/// `paint_part`, for the marks that are `from` one place down the view `to` another.
+/// `paint_part`, for the marks that are `from` one place down the view `to` another, with their
+/// words made `ready` once a frame.
 fn paint_between(
     part: &PartShown,
+    ready: &mut Ready,
     corner: Point<Pixels>,
     (from, to): (f64, f64),
     window: &mut Window,
@@ -303,7 +308,7 @@ fn paint_between(
         let above = part.top + frame.y + frame.height < from;
         let below = part.top + frame.y > to;
         if !above && !below {
-            marks::paint(window, cx, mark, corner);
+            marks::paint_ready(window, cx, mark, corner, ready);
         }
     }
 }
@@ -312,6 +317,7 @@ fn paint_between(
 /// column at `corner` in the window.
 fn paint_said(
     shown: &Conversation,
+    ready: &mut Ready,
     corner: Point<Pixels>,
     (from, to): (f64, f64),
     window: &mut Window,
@@ -319,7 +325,7 @@ fn paint_said(
 ) {
     for part in &shown.parts {
         let corner = corner + point(px(0.0), px(part.top as f32));
-        paint_between(part, corner, (from, to), window, cx);
+        paint_between(part, ready, corner, (from, to), window, cx);
     }
 }
 
@@ -617,8 +623,9 @@ impl Shown {
             within.bounds.origin,
             point(within.bounds.right(), fades.top()),
         );
+        let mut ready = Ready::default();
         window.with_content_mask(Some(ContentMask { bounds: whole }), |window| {
-            paint_said(&shown, corner, (0.0, height), window, cx);
+            paint_said(&shown, &mut ready, corner, (0.0, height), window, cx);
         });
         self.scroller.set_long_extent(shown.view, shown.length);
         self.scroller.scroll_to_long(shown.offset);
@@ -630,6 +637,7 @@ impl Shown {
         self.scroller.paint_bar(window, self.sheet, moment);
         self.laid = Some(Laid {
             shown,
+            ready,
             list,
             corner,
             within: within.bounds,
@@ -646,8 +654,8 @@ impl Shown {
 
     /// Draws what was said in one `step` of where it fades (`faded`), after `paint`. The caller
     /// has the opacity: only an element can set it.
-    pub fn paint_fading(&self, step: usize, window: &mut Window, cx: &mut App) {
-        let Some(laid) = &self.laid else {
+    pub fn paint_fading(&mut self, step: usize, window: &mut Window, cx: &mut App) {
+        let Some(laid) = &mut self.laid else {
             return;
         };
         let fades = laid.fades;
@@ -662,7 +670,8 @@ impl Shown {
         let from = f64::from(f32::from(bounds.top() - laid.corner.y));
         let to = from + f64::from(f32::from(tall));
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            paint_said(&laid.shown, laid.corner, (from, to), window, cx);
+            let ready = &mut laid.ready;
+            paint_said(&laid.shown, ready, laid.corner, (from, to), window, cx);
         });
     }
 

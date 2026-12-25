@@ -96,6 +96,10 @@ The Mac a review runs on never runs this code.
 - A menu opened from a control near the window's foot: it is moved up to fit, under the pointer.
   Try it with a press held and let go, not only a click's two events in one turn (2026-12-22:
   the start box's menu closed as it opened).
+- Work done again each time something is drawn though it comes out the same: a colour converted,
+  a block's text made ready. Follow it through everything one frame draws more than once, and time
+  a scroll with a long, coloured block across it (1.16.0: a conversation fades over its box in 24
+  steps, each of which converted every colour of a tool's output again, so scrolling it stuttered).
 - Something shown that lies behind another: what a notice opens must also put away what is over it
   (1.17.0: on the phone, a tapped notice opened the inbox behind Files).
 - What the person did, counted for a page that came after it. A page's own count starts anew with
