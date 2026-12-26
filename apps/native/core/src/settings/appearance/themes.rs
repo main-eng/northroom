@@ -475,12 +475,12 @@ mod tests {
         );
         assert!(matches!(page.action, Some(Control::Theme { .. })));
         assert!(page.control(SKIN_ACTION).is_none(), "no tiles here");
+        // Only a Mac's icon is the app's to change.
         let labels: Vec<&str> = page
             .sections
             .iter()
             .map(|section| section.label.as_str())
             .collect();
-        // Only a Mac's icon is the app's to change.
         let expected: &[&str] = if cfg!(target_os = "macos") {
             &["", "Text", "", "Light theme"]
         } else {
