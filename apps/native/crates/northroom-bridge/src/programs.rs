@@ -42,9 +42,11 @@ fn folders() -> impl Iterator<Item = PathBuf> {
 /// run by name in the session's folder, as the `node` the first line of many asks for, would be
 /// that folder's own otherwise. For the program's start, while nothing else reads its variables.
 pub fn whole_path() {
-    // Each came out of a path that is put together the same way.
-    if let Ok(path) = std::env::join_paths(folders()) {
-        std::env::set_var("PATH", path);
+    // Each came out of a path that is put together the same way. One that is there and empty means
+    // that folder too, where none at all means the system's.
+    match std::env::join_paths(folders()) {
+        Ok(path) if !path.is_empty() => std::env::set_var("PATH", path),
+        _ => std::env::remove_var("PATH"),
     }
 }
 

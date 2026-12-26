@@ -1248,9 +1248,11 @@ impl Terminal {
 
     /// Orders the bridge that runs this session's agent, by the line it reads from the
     /// session's terminal (`northroom_bridge::order`). False when the session is on another
-    /// computer that can't be told now.
+    /// computer that can't be told now, and when its shell has ended: the line's end would start
+    /// the shell again.
     pub fn order(&self, order: &northroom_bridge::order::Order) -> bool {
         match &self.shared.runs {
+            Runs::Here(..) if self.shared.state.relock().awaiting => false,
             Runs::Here(..) => {
                 self.input(order.line().as_bytes());
                 true
@@ -2200,6 +2202,25 @@ done
         waits("shell", &|| {
             terminal.shared.program.relock().group().is_none()
         });
+        terminal.stop();
+    }
+
+    #[test]
+    fn an_order_to_a_session_whose_shell_ended_starts_nothing() {
+        let (terminal, _) = session_answering(b"echo is-ready\r", "is-ready");
+        terminal.input(b"exit\r");
+        let awaiting = || terminal.shared.state.relock().awaiting;
+        let until = Instant::now() + Duration::from_secs(20);
+        while !awaiting() {
+            assert!(
+                Instant::now() < until,
+                "it goes on: {}",
+                terminal.transcript()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!terminal.order(&northroom_bridge::order::Order::Stop));
+        assert!(awaiting());
         terminal.stop();
     }
 

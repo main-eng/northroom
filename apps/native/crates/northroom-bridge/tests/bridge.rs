@@ -1335,6 +1335,26 @@ fn a_program_a_folder_holds_is_not_run_as_the_agent_s_runner() {
     assert!(!ran.exists());
 }
 
+/// A search path with no whole path in it leaves the system's own programs, and never the folder's.
+#[cfg(unix)]
+#[test]
+fn a_program_a_folder_holds_is_not_run_by_an_agent_started_with_no_search_path() {
+    let kept = kept_as_program();
+    let ran = kept.path().join("ran");
+    let theirs = format!("#!/bin/sh\ntouch '{}'\n", ran.display());
+    write_runnable(&kept.path().join("sh"), &theirs);
+    let program = fetched(kept.path(), "1.0.0");
+    fs::remove_file(&program).expect("removed");
+    let by_name = format!("#!/usr/bin/env sh\nexec '{}'\n", stand_in().display());
+    write_runnable(&program, &by_name);
+    for path in ["", "."] {
+        let bridge = Running::start_on(kept.path(), &[PROGRAM_ID], path.as_ref());
+        bridge.reported("activity=idle");
+        assert_eq!(bridge.end(), 0);
+        assert!(!ran.exists(), "{path:?}");
+    }
+}
+
 /// The agents a person can pick as they first open the app, by the registry's ids.
 const REAL: [&str; 7] = [
     "claude-acp",
