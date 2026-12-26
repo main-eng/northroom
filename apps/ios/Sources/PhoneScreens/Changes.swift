@@ -282,7 +282,7 @@ extension Phone {
     }
 
     /// Asks again for everything shown of `file`, which has changed.
-    private func refresh(_ file: String) {
+    func refresh(_ file: String) {
         if tabled[file] != nil {
             send(.table(file: file))
             for (key, windows) in rowsAsked where key.file == file {

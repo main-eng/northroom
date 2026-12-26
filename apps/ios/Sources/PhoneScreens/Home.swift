@@ -35,7 +35,7 @@ struct HomeScreen: View {
                     VStack(spacing: Stack.space) {
                         cards(stack, in: room)
                             // What was last shown must not pass for what is there now.
-                            .opacity(phone.state == .connected ? 1 : 0.35)
+                            .opacity(phone.lags ? 0.35 : 1)
                             .allowsHitTesting(phone.state == .connected)
                             .zIndex(1)
                         if isHome { foot.opacity(moving == nil ? 1 : 0) }
@@ -208,7 +208,7 @@ struct HomeScreen: View {
         if phone.state != .connected {
             if widgets.isEmpty {
                 Reaching()
-            } else {
+            } else if phone.lags {
                 // Over what was last shown, whose words it would else run into.
                 Reaching().fixedSize(horizontal: false, vertical: true).padding(24)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -425,7 +425,10 @@ extension Phone {
         widgetsNear = widgetsNear.filter { pinned.contains($0.key) }
         holds = holds.filter { pinned.contains($0.key) }
         for path in widgetsRun where !pinned.contains(path) { closeLive(path) }
-        home = widgets
+        if home != widgets {
+            home = widgets
+            keep.home = widgets
+        }
         var now = bar
         now.take(widgets)
         if now != bar { bar = now }

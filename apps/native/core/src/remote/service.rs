@@ -33,7 +33,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The smallest and largest grid a device may fit a terminal to.
 const GRID_LEAST: GridSize = GridSize {
@@ -341,6 +341,57 @@ pub struct Said {
     pub parts: Vec<Part>,
 }
 
+/// The conversation a device has on screen (`Ask::Hear`), and how far it was told of it.
+struct Hearing {
+    session: String,
+    from: Option<usize>,
+    count: usize,
+    grounds: Option<Grounds>,
+    /// Where what it was told last ends; inside, `None` when there was nothing to read.
+    told: Option<Option<Reached>>,
+}
+
+/// How far a device was told of a conversation: its name, the number after the last part told, and
+/// that part, which may grow.
+#[derive(PartialEq)]
+struct Reached {
+    conversation: String,
+    end: usize,
+    last: Option<Part>,
+}
+
+impl Hearing {
+    /// What the device was not told yet, once there is any.
+    fn news(&mut self, desk: &dyn Desk) -> Option<Tell> {
+        let window = |from| Which {
+            before: None,
+            from,
+            count: self.count,
+        };
+        let told = self.told.as_ref().and_then(Option::as_ref);
+        let from = told.map_or(self.from, |told| Some(told.end.saturating_sub(1)));
+        let mut said = desk.history(&self.session, window(from));
+        // Another conversation, or one cut short, is told from its own end.
+        let goes_on = said.as_ref().is_none_or(|said| {
+            from.is_none_or(|from| from == said.from)
+                && told.is_none_or(|told| told.conversation == said.conversation)
+        });
+        if !goes_on {
+            said = desk.history(&self.session, window(None));
+        }
+        let reached = said.as_ref().map(|said| Reached {
+            conversation: said.conversation.clone(),
+            end: said.from + said.parts.len(),
+            last: said.parts.last().cloned(),
+        });
+        if self.told.as_ref() == Some(&reached) {
+            return None;
+        }
+        self.told = Some(reached);
+        Some(said_told(self.session.clone(), said, self.grounds.as_ref()))
+    }
+}
+
 /// The last piece of a write: what the file was when the device last saw it, if it says, and
 /// whether the file is one that is not to be there yet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -547,8 +598,22 @@ struct Linked {
     search: Option<Searching>,
     upload: Upload,
     screen_told: Option<Screen>,
+    /// When it last typed into a session.
+    typed: Option<Instant>,
+    /// The conversation it has on screen.
+    hears: Option<Hearing>,
     /// The HTML files it runs as live pages.
     live: Live,
+}
+
+/// How long after a key a program is given to show what it did (`Service::awaits_echo`).
+const ECHO_WITHIN: Duration = Duration::from_millis(200);
+
+impl Linked {
+    fn awaits_echo(&self, now: Instant) -> bool {
+        let typed = self.typed.filter(|_| self.watching.is_some());
+        typed.is_some_and(|typed| now.duration_since(typed) < ECHO_WITHIN)
+    }
 }
 
 /// This computer's side of every link.
@@ -780,7 +845,13 @@ fn history(
     if agent.is_some() {
         return Tell::NoHistory { session, agent };
     }
-    match desk.history(&session, window) {
+    let said = desk.history(&session, window);
+    said_told(session, said, grounds.as_ref())
+}
+
+/// What was read of what was said in `session`, as a device is told it.
+fn said_told(session: String, said: Option<Said>, grounds: Option<&Grounds>) -> Tell {
+    match said {
         Some(Said {
             conversation,
             from,
@@ -791,7 +862,7 @@ fn history(
             conversation,
             from,
             total,
-            parts: told(parts, grounds.as_ref()),
+            parts: told(parts, grounds),
         },
         None => Tell::NoHistory {
             session,
@@ -1056,6 +1127,8 @@ impl Service {
                 search: None,
                 upload: Upload::default(),
                 screen_told: None,
+                typed: None,
+                hears: None,
                 live: Live::default(),
             },
         );
@@ -1085,6 +1158,8 @@ impl Service {
                 search: None,
                 upload: Upload::default(),
                 screen_told: None,
+                typed: None,
+                hears: None,
                 live: Live::default(),
             },
         );
@@ -1143,7 +1218,14 @@ impl Service {
             (None, _) => refused(link, Refusal::NotUnderstood),
             (Some(Ask::Pair { code, name }), _) => self.pair(link, &code, &name, now),
             (Some(_), false) => refused(link, Refusal::NotPaired),
-            (Some(ask), true) => self.answer(link, ask, desk),
+            (Some(ask), true) => {
+                if matches!(ask, Ask::Type { .. } | Ask::Keys { .. } | Ask::Press { .. }) {
+                    if let Some(linked) = self.links.get_mut(&link) {
+                        linked.typed = Some(now);
+                    }
+                }
+                self.answer(link, ask, desk)
+            }
         }
     }
 
@@ -1437,6 +1519,25 @@ impl Service {
                 };
                 let told = history(session, (agent, grounds), window, desk);
                 vec![Out::Tell(link, told)]
+            }
+            Ask::Hear {
+                session,
+                from,
+                count,
+                grounds,
+            } => {
+                let linked = self.links.get_mut(&link);
+                let told = linked.and_then(|linked| {
+                    linked.hears = session.map(|session| Hearing {
+                        session,
+                        from,
+                        count,
+                        grounds,
+                        told: None,
+                    });
+                    linked.hears.as_mut()?.news(desk)
+                });
+                told.map(|told| Out::Tell(link, told)).into_iter().collect()
             }
             Ask::Colours { file, grounds } => vec![Out::Tell(link, coloured(file, &grounds, desk))],
             Ask::Chart {
@@ -2023,6 +2124,33 @@ impl Service {
         vec![Out::Tell(link, Tell::Screen { session, screen })]
     }
 
+    /// What was said since in the conversation `link`'s device has on screen. While much is still on
+    /// its way there, what is said meanwhile waits, and goes in one.
+    fn tell_heard(&mut self, link: u64, desk: &dyn Desk) -> Option<Out> {
+        let hearing = self.links.get_mut(&link)?.hears.as_mut()?;
+        if (self.waits)(link) > BACKLOG_LEFT_BYTES {
+            return None;
+        }
+        hearing.news(desk).map(|told| Out::Tell(link, told))
+    }
+
+    /// Whether a device typed just now into the session it watches: what that does shows in a few
+    /// thousandths of a second, and the person waits for it.
+    pub fn awaits_echo(&self, now: Instant) -> bool {
+        self.links.values().any(|linked| linked.awaits_echo(now))
+    }
+
+    /// The watched screens of the devices that `awaits_echo`, where they changed.
+    pub fn echoes(&mut self, desk: &dyn Desk, now: Instant) -> Vec<Out> {
+        let typed = |(link, linked): (&u64, &Linked)| linked.awaits_echo(now).then_some(*link);
+        let typed: Vec<u64> = self.links.iter().filter_map(typed).collect();
+        let mut out = Vec::new();
+        for link in typed {
+            out.extend(self.tell_screen(link, desk));
+        }
+        out
+    }
+
     /// What has changed for each paired device since it was last told. Call a few times a
     /// second while any device is connected.
     pub fn changes(&mut self, desk: &dyn Desk) -> Vec<Out> {
@@ -2039,6 +2167,7 @@ impl Service {
             out.extend(self.show_drive(link, desk));
             out.extend(self.tell_drive(link, desk));
             out.extend(self.tell_screen(link, desk));
+            out.extend(self.tell_heard(link, desk));
             out.extend(self.tell_gone(link, desk));
             self.catch_up(link, desk);
             out.extend(self.tell_live(link));

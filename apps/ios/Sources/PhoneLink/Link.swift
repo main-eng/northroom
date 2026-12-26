@@ -87,14 +87,22 @@ public actor Link {
         }
     }
 
+    /// The computer's addresses on the direct ways there, the one in use first.
+    public var reachedAt: [String] {
+        let direct = connection.paths().filter(\.isIp)
+        return (direct.filter(\.isSelected) + direct.filter { !$0.isSelected }).map(\.remoteAddr)
+    }
+
     /// Pairs with the code from the pairing link, or as an already paired device says hello.
-    /// Returns the computer's name. Throws `LinkError.refused` when turned away.
-    public func greet(code: String?, deviceName: String) async throws -> String {
+    /// Returns the computer's name. Throws `LinkError.refused` when turned away. `asks` go with
+    /// the greeting, so what is wanted first does not wait for its answer to come back.
+    public func greet(code: String?, deviceName: String, with asks: [Ask] = []) async throws -> String {
         if let code {
             try await ask(.pair(code: code, name: deviceName))
             _ = try await welcomed()
         }
         try await ask(.hello)
+        for one in asks { try await ask(one) }
         return try await welcomed()
     }
 

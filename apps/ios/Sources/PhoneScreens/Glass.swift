@@ -66,25 +66,26 @@ struct Rim: ViewModifier {
     var on = true
     @Environment(\.skin) private var skin
 
+    // One view whatever the theme brings: another in its place would make the card's page anew, as
+    // when the painting is ready after it.
     func body(content: Content) -> some View {
-        if !on {
-            content
-        } else if let edge = skin.painting?.pictured.edge {
-            content
-                .overlay {
+        let edge = on ? skin.painting?.pictured.edge : nil
+        content
+            .overlay {
+                if let edge {
                     shape.strokeBorder(
                         LinearGradient(
                             colors: [edge, edge.opacity(0.28)], startPoint: .top, endPoint: .bottom),
                         lineWidth: 1
                     )
                     .allowsHitTesting(false)
+                } else if on, let line = skin.line {
+                    shape.strokeBorder(line, lineWidth: 1).allowsHitTesting(false)
                 }
-                .background { shape.fill(.black.opacity(0.3)).blur(radius: 8).offset(y: 1) }
-        } else if let line = skin.line {
-            content.overlay { shape.strokeBorder(line, lineWidth: 1).allowsHitTesting(false) }
-        } else {
-            content
-        }
+            }
+            .background {
+                if edge != nil { shape.fill(.black.opacity(0.3)).blur(radius: 8).offset(y: 1) }
+            }
     }
 }
 

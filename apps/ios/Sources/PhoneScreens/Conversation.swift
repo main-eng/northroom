@@ -128,14 +128,16 @@ struct ConversationScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .tabBar)
         #endif
-        // Read again as the session works, and once more as it comes to rest.
+        // Read as it comes on screen, and once more as the session comes to rest. A computer that
+        // does not say what is new by itself is asked while the session works.
         .task(id: activity) {
-            await phone.readHistory(of: session)
-            while !Task.isCancelled, activity == .working || activity == .needsYou {
+            await phone.hear(session)
+            while !Task.isCancelled, !phone.tellsOfTheSaid, activity == .working || activity == .needsYou {
                 try? await Task.sleep(for: .seconds(2))
                 await phone.readHistory(of: session)
             }
         }
+        .onDisappear { phone.leaveHearing(session) }
     }
 
     private var said: Conversation {

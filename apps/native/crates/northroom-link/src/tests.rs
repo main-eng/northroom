@@ -57,6 +57,29 @@ fn messages_cross_both_ways_and_the_host_learns_who_dialled() {
     assert_eq!(happened.recv_timeout(WAIT), Ok(Event::Closed { link }));
 }
 
+/// A device that reached a host before dials the address it had, so a host that starts again must
+/// be there: else every way to it goes through a relay first.
+#[test]
+fn a_host_that_starts_again_is_where_it_was() {
+    let secret = Secret::generate();
+    let start = || {
+        let (events, _) = channel();
+        Host::start(secret.clone(), Relays::None, events).expect("the host starts")
+    };
+    let ports = |host: &Host| -> Vec<u16> {
+        let sockets = host.endpoint.bound_sockets();
+        sockets.iter().map(SocketAddr::port).collect()
+    };
+    let before = start();
+    let was = ports(&before);
+    assert!(was.contains(&port_of(&secret.public())), "{was:?}");
+    // With its port taken, as by another copy of the program, a host still starts.
+    let other = start();
+    assert!(ports(&other).iter().all(|port| !was.contains(port)));
+    drop((before, other));
+    assert_eq!(ports(&start()), was);
+}
+
 #[test]
 fn a_closed_link_ends_for_the_device() {
     let (host, happened, address, _) = local_host();

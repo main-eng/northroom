@@ -98,6 +98,13 @@ struct FileScreen: View {
         .onChange(of: phone.typedPages[item.id]?.refused) { _, refused in
             if refused == true { phone.fetch(item) }
         }
+        // It may be another by now. A film is left where it was, and what was typed is not lost.
+        .onChange(of: phone.returns) {
+            guard case .ready = phone.fetches[item.id], phone.saves[item.id] == nil,
+                !["video", "audio"].contains(item.kind)
+            else { return }
+            phone.fetch(item)
+        }
         .onDisappear {
             phone.closeLive(item.id)
             phone.discardChanges(of: item.id)

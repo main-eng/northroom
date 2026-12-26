@@ -18,8 +18,6 @@ public struct Root: View {
         Group {
             if phone.computer == nil {
                 ScanScreen()
-            } else if !lock.open {
-                LockedScreen(lock: lock)
             } else {
                 TabView(selection: $tab) {
                     ForEach(phone.bar.tabs) { tab in
@@ -32,6 +30,8 @@ public struct Root: View {
                 .onChange(of: phone.bar.tabs.map(\.id)) { _, ids in
                     if !ids.contains(tab) { tab = BarTab.home.id }
                 }
+                // The lock's window is over this, from a moment after the app starts.
+                .opacity(lock.open ? 1 : 0)
                 #if os(iOS)
                     .fullScreenCover(isPresented: $files) { FilesScreen(closes: true) }
                 #else
@@ -42,6 +42,7 @@ public struct Root: View {
         .modifier(Skinned(phone: phone))
         .environment(phone)
         .preferredColorScheme(phone.looks?.mode.flatMap { ["light": .light, "dark": .dark][$0] })
+        .onChange(of: phone.looks, initial: true) { _, looks in lock.looks = looks }
         .onChange(of: Notices.shared.tapped, initial: true) { _, session in
             guard session != nil else { return }
             // Files may be open over the tabs.
@@ -52,17 +53,22 @@ public struct Root: View {
         .task(id: phase) {
             switch phase {
             case .active:
-                // The system's own prompt makes the app inactive and active again, so the
-                // connection waits on the lock opening, below, not on this running to its end.
                 if phone.computer == nil { lock.pass() }
                 Task { await Notices.shared.seen() }
-                if lock.open { await phone.wake() } else { await lock.ask() }
-            case .background:
-                lock.close()
-                await phone.rest()
+                // The computer is reached while the system looks for the owner's face, so what waits
+                // under the lock is there as it opens. The system's own prompt makes the app inactive
+                // and active again, which ends this but not that.
+                Task { await phone.wake() }
+                if await !lock.ask() { await phone.rest() }
+            case .background: await phone.rest()
             default: break
             }
         }
+        #if canImport(UIKit)
+            .onReceive(
+                NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+            ) { _ in if phone.computer != nil { lock.close() } }
+        #endif
         .onChange(of: lock.open) { _, open in
             if open { Task { await phone.wake() } }
         }

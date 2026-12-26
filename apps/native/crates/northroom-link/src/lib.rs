@@ -29,9 +29,9 @@ pub use host::{Event, Host};
 pub use lanes::Lane;
 pub use network::Networks;
 
-use iroh::endpoint::presets;
+use iroh::endpoint::{presets, Builder};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, RelayUrl, SecretKey};
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
 /// The protocol both sides must name to connect. A change that an older side can't read takes
 /// the next number.
@@ -112,9 +112,36 @@ fn relay_mode(relays: &Relays) -> Result<RelayMode, Error> {
     })
 }
 
+/// The port a host with `key` listens at. It is the same after every start, so an address a
+/// device once reached it at still holds, and dialling again does not wait on a relay. It is
+/// worked out from the key, so nothing has to keep it, and is outside the ports that macOS hands
+/// to programs that name none.
+fn port_of(key: &Key) -> u16 {
+    const FIRST: u16 = 40_960;
+    const COUNT: u16 = 8_192;
+    FIRST + u16::from_be_bytes([key[0], key[1]]) % COUNT
+}
+
 /// A device's end of every link it makes or accepts. No address is published or looked up
-/// anywhere: a device is dialled by an `Address` it was handed.
+/// anywhere: a device is dialled by an `Address` it was handed. One that accepts listens at its
+/// own port (`port_of`), or at any where another program has that one.
 async fn endpoint(secret: &Secret, relays: &Relays, accepts: bool) -> Result<Endpoint, Error> {
+    if accepts {
+        let port = port_of(&secret.public());
+        let own = builder(secret, relays, accepts)?
+            .bind_addr((Ipv4Addr::UNSPECIFIED, port))
+            .and_then(|own| own.bind_addr((Ipv6Addr::UNSPECIFIED, port)))
+            .map_err(error)?;
+        if let Ok(endpoint) = own.bind().await {
+            return Ok(endpoint);
+        }
+    }
+    let builder = builder(secret, relays, accepts)?;
+    builder.bind().await.map_err(error)
+}
+
+/// What an endpoint is made from, at any port.
+fn builder(secret: &Secret, relays: &Relays, accepts: bool) -> Result<Builder, Error> {
     let mut builder = Endpoint::builder(presets::Minimal)
         .secret_key(secret.0.clone())
         .relay_mode(relay_mode(relays)?);
@@ -129,7 +156,7 @@ async fn endpoint(secret: &Secret, relays: &Relays, accepts: bool) -> Result<End
             .bind_addr(only)
             .map_err(error)?;
     }
-    builder.bind().await.map_err(error)
+    Ok(builder)
 }
 
 fn address_of(endpoint: &Endpoint) -> Address {

@@ -43,6 +43,8 @@ use std::time::{Duration, Instant};
 
 /// How often connected devices are sent what changed.
 const CHANGES_EVERY: Duration = Duration::from_millis(150);
+/// How often a watched screen is looked at just after its device typed (`Service::awaits_echo`).
+const ECHO_EVERY: Duration = Duration::from_millis(15);
 /// How often the sessions are looked at for notices: they are held for seconds anyway.
 const NOTICES_EVERY: Duration = Duration::from_secs(1);
 /// The most notices waiting to be sent, and how long one is worth sending.
@@ -1696,15 +1698,22 @@ fn serve(
     desk: &dyn Desk,
 ) {
     let posting = start_posting(service);
-    let mut looked = Instant::now();
+    let (mut looked, mut told) = (Instant::now(), Instant::now());
     // The loop's own hold on the carriers must not keep them alive: it ends when `Link` drops
     // its one.
     while Arc::strong_count(carriers) > 1 {
-        match happened.recv_timeout(CHANGES_EVERY) {
+        let echoes = service.relock().awaits_echo(Instant::now());
+        match happened.recv_timeout(if echoes { ECHO_EVERY } else { CHANGES_EVERY }) {
             Ok(event) => send(carriers, fetchers, answer(service, event, desk)),
+            Err(RecvTimeoutError::Timeout) if echoes && told.elapsed() < CHANGES_EVERY => {
+                let out = service.relock().echoes(desk, Instant::now());
+                send(carriers, fetchers, out);
+                continue;
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
+        told = Instant::now();
         send(carriers, fetchers, changes(service, desk));
         if looked.elapsed() < NOTICES_EVERY {
             continue;

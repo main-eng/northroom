@@ -372,6 +372,21 @@ pub enum Ask {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         grounds: Option<Grounds>,
     },
+    /// Say what was said in `session` as `history` does, its newest `count` parts or the ones from
+    /// part `from` on, and from then on say each time what is new: the last part once it has grown,
+    /// and those after it. For the conversation on a device's screen, one at a time: it takes the
+    /// place of the one heard before, and with no `session` none is heard any more. Only for a
+    /// computer whose `can` lists `hear`.
+    Hear {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<usize>,
+        #[serde(default)]
+        count: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grounds: Option<Grounds>,
+    },
     /// Send this device a notice, while it is not connected, when a session comes to need the
     /// person or finishes: to `token`, the address its maker gave it, sealed with `key`. With
     /// no `token` it takes none from now on. Answered with `notifying`.
@@ -592,7 +607,7 @@ impl From<Given> for GivenFields {
 pub const CAN: &[&str] = &[
     "end", "start-in", "write", "change", "notify", "history", "decide", "message", "upload",
     "live", "resolve", "answer", "blocks", "source", "colours", "charts", "models", "log", "order",
-    LANES, FOLDERS, "compose",
+    LANES, FOLDERS, "hear", "compose",
 ];
 
 /// That a computer takes a link's lanes (`northroom_link::Client::open_lanes`).

@@ -1,4 +1,5 @@
 import XCTest
+import notify
 
 /// The whole app against a running Northroom: pair, open a session, answer it.
 ///
@@ -1198,6 +1199,87 @@ final class TabsTests: XCTestCase {
         picture.lifetime = .keepAlways
         add(picture)
     }
+}
+
+/// Leaves the app and comes back: covered until the owner's face is seen, then as it was left.
+///
+/// Needs `TEST_RUNNER_NR_PAIR_LINK`, and a simulator, whose face the test shows.
+final class ComeBackTests: XCTestCase {
+    #if targetEnvironment(simulator)
+        @MainActor
+        func testWhatWasOnScreenIsUnderTheLockAndStaysAsItWasLeft() throws {
+            guard let link = ProcessInfo.processInfo.environment["NR_PAIR_LINK"], let url = URL(string: link)
+            else { throw XCTSkip("no pairing link given") }
+            continueAfterFailure = false
+            face(enrolled: true)
+            defer { face(enrolled: false) }
+            let app = XCUIApplication()
+            app.launch()
+            XCUIDevice.shared.system.open(url)
+            let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            for name in ["Open", "Allow"] {
+                let button = springboard.buttons[name]
+                if button.waitForExistence(timeout: 6) { button.tap() }
+            }
+            let inbox = app.buttons["Inbox"].firstMatch
+            XCTAssertTrue(inbox.waitForExistence(timeout: 40), "it paired")
+            inbox.tap()
+            app.buttons["Compose"].tap()
+            let message = app.descendants(matching: .any)["Message"]
+            XCTAssertTrue(message.waitForExistence(timeout: 5))
+            message.tap()
+            app.typeText("half a thought")
+
+            XCUIDevice.shared.press(.home)
+            sleep(2)
+            app.activate()
+            XCTAssertTrue(app.staticTexts["Northroom Is Locked"].waitForExistence(timeout: 5))
+            sleep(1)
+            XCTAssertFalse(message.exists, "nothing under the lock is read out")
+            keep("1 locked over a sheet")
+            // Another face opens nothing, and the owner can still show theirs after.
+            show(face: false)
+            let cancel = springboard.buttons["Cancel"].firstMatch
+            XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+            XCTAssertFalse(message.exists)
+            cancel.tap()
+            let unlock = app.buttons["Unlock"]
+            XCTAssertTrue(unlock.waitForExistence(timeout: 5))
+            unlock.tap()
+            sleep(1)
+            show(face: true)
+            XCTAssertTrue(message.waitForExistence(timeout: 5), "the sheet is still open")
+            XCTAssertEqual(message.value as? String, "half a thought")
+            keep("2 as it was left")
+            message.tap()
+            app.typeText(" more")
+            // Where the touch puts the caret is the field's own business.
+            let now = message.value as? String ?? ""
+            XCTAssertTrue(now.contains("half a thought") && now.contains(" more"), now)
+        }
+
+        /// Whether the simulator's phone knows a face, as Features > Face ID > Enrolled sets it.
+        private func face(enrolled: Bool) {
+            let name = "com.apple.BiometricKit.enrollmentChanged"
+            var token: Int32 = 0
+            notify_register_check(name, &token)
+            notify_set_state(token, enrolled ? 1 : 0)
+            notify_post(name)
+            notify_cancel(token)
+        }
+
+        private func show(face matches: Bool) {
+            notify_post("com.apple.BiometricKit_Sim.pearl.\(matches ? "match" : "nomatch")")
+        }
+
+        @MainActor
+        private func keep(_ name: String) {
+            let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            picture.name = name
+            picture.lifetime = .keepAlways
+            add(picture)
+        }
+    #endif
 }
 
 /// A widget of Home held by a finger and moved, against a running Northroom: Home begins at the

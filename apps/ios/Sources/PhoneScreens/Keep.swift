@@ -52,6 +52,23 @@ struct Keep {
         nonmutating set { keep(newValue, as: "looks") }
     }
 
+    /// The pages of the computer's Home and how tall what each holds is, so the app opens on them
+    /// where they stand and asks for them at once.
+    var home: [PinnedPage]? {
+        get { kept("home") }
+        nonmutating set { keep(newValue, as: "home") }
+    }
+    var holds: [String: CGFloat] {
+        get { kept("holds") ?? [:] }
+        nonmutating set { keep(newValue, as: "holds") }
+    }
+
+    /// The messages the computer took when it was last reached.
+    var can: Set<String> {
+        get { kept("can") ?? [] }
+        nonmutating set { keep(newValue, as: "can") }
+    }
+
     /// The inbox, in the order its rows came.
     var notes: [Note] {
         get { kept("notes") ?? [] }
@@ -98,6 +115,9 @@ struct Keep {
         bar = Bar()
         notes = []
         looks = nil
+        home = nil
+        holds = [:]
+        can = []
         // What earlier versions kept: quick chats, and folders followed for their new files.
         for old in ["chats", "followed", "told"] { UserDefaults.standard.removeObject(forKey: old) }
         SecItemDelete(Keep.secretQuery as CFDictionary)

@@ -24,6 +24,21 @@ struct PhoneLinkTests {
         #expect(invite.direct == ["192.168.1.65:4433", "[2600::1]:4433"])
     }
 
+    /// The computer's program listens at another port after it starts again, so a phone that kept
+    /// only what the pairing link said went through the relay from then on.
+    @Test func theAddressTheComputerWasReachedAtIsTheFirstToDial() throws {
+        let link = "northroom://pair?key=\(key)&code=c&at=192.168.1.65%3A4433&at=%5B2600%3A%3A1%5D%3A4433"
+        var computer = Computer(invite: try #require(Invite(link: link)))
+        computer.reached(at: "[2600::1]:5000")
+        #expect(computer.direct == ["[2600::1]:5000", "192.168.1.65:4433"])
+        computer.reached(at: "10.0.0.2:5000")
+        #expect(computer.direct == ["10.0.0.2:5000", "[2600::1]:5000", "192.168.1.65:4433"])
+        computer.reached(at: "10.0.0.2:5000")
+        #expect(computer.direct.count == 3)
+        for number in 0..<20 { computer.reached(at: "10.0.1.\(number):5000") }
+        #expect(computer.direct.count == Computer.addressesMost && computer.direct[0] == "10.0.1.19:5000")
+    }
+
     @Test func whatIsNotAPairingLinkIsRefused() {
         #expect(Invite(link: "https://example.com/?key=\(key)&code=c0de") == nil)
         #expect(Invite(link: "northroom://pair?code=c0de") == nil)
@@ -339,6 +354,13 @@ struct PhoneLinkTests {
         #expect(
             text(.history(session: "s1", from: 51, count: 40))
                 == #"{"count":40,"from":51,"session":"s1","type":"history"}"#)
+    }
+
+    @Test func theConversationOnScreenIsHeardUntilNoneIs() {
+        #expect(
+            text(.hear(session: "s1", from: 51, count: 40))
+                == #"{"count":40,"from":51,"session":"s1","type":"hear"}"#)
+        #expect(text(.hear(session: nil)) == #"{"type":"hear"}"#)
     }
 
     @Test func aSessionsHistoryIsReadAsItsParts() throws {

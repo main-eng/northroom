@@ -37,8 +37,17 @@ struct LivePageView: View {
     }
 
     var body: some View {
-        // A page the computer runs anew, after the link came back, is a new web view.
-        LiveWebView(page: page, asWidget: asWidget, open: open, phone: phone).id(page.live)
+        // A page the computer runs anew, after the link came back, stays in the web view it has.
+        LiveWebView(page: page, asWidget: asWidget, open: open, phone: phone).id(page.setting)
+    }
+}
+
+extension LivePage {
+    /// All a web view is made from: the page without its name, which is new on each link.
+    var setting: LivePage {
+        var page = self
+        page.live = ""
+        return page
     }
 }
 
@@ -139,7 +148,7 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
     /// How long after a finger's press its click may come.
     static let clicksWithin: Duration = .seconds(1)
 
-    let page: LivePage
+    private(set) var page: LivePage
     let webView: WKWebView
     /// Opens what the page asks to open.
     var open: (String) -> Void
@@ -253,6 +262,17 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
         webView.configuration.userContentController.add(list)
         guarded = true
         webView.load(URLRequest(url: entry))
+    }
+
+    /// The computer runs the page anew as `page`, after the link came back. It loads again where it
+    /// is, since any file or database it read may have changed meanwhile, and what it showed stays
+    /// until it is drawn again.
+    func run(_ page: LivePage) {
+        guard page.live != self.page.live else { return }
+        requests.failAll(.networkConnectionLost)
+        self.page = page
+        phone?.answer(page.live, to: self)
+        loadAgain()
     }
 
     /// Loads the page again: as it was, or from its entry when nothing loaded, as after its first
@@ -622,6 +642,7 @@ private final class Forwarder: NSObject, WKURLSchemeHandler, WKScriptMessageHand
         func updateUIView(_ view: WKWebView, context: Context) {
             context.coordinator.open = open
             context.coordinator.skin = asWidget?.skin
+            context.coordinator.run(page)
             context.coordinator.looks = asWidget?.looks ?? 0
         }
         static func dismantleUIView(_ view: WKWebView, coordinator: LiveWeb) { coordinator.close() }
@@ -640,6 +661,7 @@ private final class Forwarder: NSObject, WKURLSchemeHandler, WKScriptMessageHand
         func updateNSView(_ view: WKWebView, context: Context) {
             context.coordinator.open = open
             context.coordinator.skin = asWidget?.skin
+            context.coordinator.run(page)
         }
         static func dismantleNSView(_ view: WKWebView, coordinator: LiveWeb) { coordinator.close() }
     }

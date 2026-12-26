@@ -62,6 +62,10 @@ public enum Ask: Equatable, Sendable {
     /// its code blocks in their colours: only of a computer whose `can` lists `colours`.
     case history(
         session: String, before: Int? = nil, from: Int? = nil, count: Int, grounds: Grounds? = nil)
+    /// Asks what was said in `session` as `history` does, and to be told what is new in it from
+    /// then on: for the conversation on screen, one at a time. With no session none is told any
+    /// more. Only of a computer whose `can` lists `hear`.
+    case hear(session: String?, from: Int? = nil, count: Int = 0, grounds: Grounds? = nil)
     /// Runs the HTML file `file` as a live page whose web view is on this device. Only of a
     /// computer whose `can` lists `live`.
     case live(file: String)
@@ -194,6 +198,12 @@ public enum Ask: Equatable, Sendable {
             history["from"] = from
             history["grounds"] = grounds?.fields
             fields = history
+        case .hear(let session, let from, let count, let grounds):
+            var hear: [String: Any] = ["type": "hear"]
+            if let session { (hear["session"], hear["count"]) = (session, count) }
+            hear["from"] = from
+            hear["grounds"] = grounds?.fields
+            fields = hear
         case .live(let file): fields = ["type": "live", "file": file]
         case .fetch(let live, let request, let url, let range):
             var fetch: [String: Any] = ["type": "fetch", "live": live, "request": request, "url": url]
@@ -602,7 +612,7 @@ public struct Item: Codable, Hashable, Identifiable, Sendable {
 /// computer, which answers it as it answers its own web views. `told` is what it runs in the
 /// page when the computer says a database the page asked changed. The rules are all the
 /// computer's: this device holds none.
-public struct LivePage: Decodable, Equatable, Sendable {
+public struct LivePage: Decodable, Hashable, Sendable {
     /// The page's name on the computer.
     public var live: String
     public var entry: String
@@ -613,14 +623,14 @@ public struct LivePage: Decodable, Equatable, Sendable {
     public var told: String
 
     /// A block list in WebKit's content rule format, and the name its compiled copy is kept under.
-    public struct Rules: Decodable, Equatable, Sendable {
+    public struct Rules: Decodable, Hashable, Sendable {
         public var name: String
         public var list: String
     }
 
     /// What the page may do without the person: play video or sound, open windows, take the
     /// whole screen, send media to another device.
-    public struct Web: Decodable, Equatable, Sendable {
+    public struct Web: Decodable, Hashable, Sendable {
         public var video: Bool
         public var sound: Bool
         public var windows: Bool
@@ -631,7 +641,7 @@ public struct LivePage: Decodable, Equatable, Sendable {
 
 /// A page pinned to the computer's Home (docs/phone-link.md, `drive-look`): its file by its path
 /// there, and its place on Home's grid, which is 48 cells across and 32 down.
-public struct PinnedPage: Decodable, Equatable, Identifiable, Sendable {
+public struct PinnedPage: Codable, Equatable, Identifiable, Sendable {
     public var path: String
     public var cells: Cells
     /// What it stands on, when the person chose that: `glass`, `solid`, `none` or any CSS
@@ -639,7 +649,7 @@ public struct PinnedPage: Decodable, Equatable, Identifiable, Sendable {
     public var background: String?
 
     /// The page of Home it is on, its top left cell there, and how many it has across and down.
-    public struct Cells: Decodable, Equatable, Sendable {
+    public struct Cells: Codable, Equatable, Sendable {
         public var page: Int
         public var x: Int
         public var y: Int

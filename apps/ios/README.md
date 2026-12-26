@@ -40,6 +40,14 @@ What the tabs are is in `Phone tabs.json` at the top of the drive, which the pho
 The phone is for talking to agents and looking at what they made. What a computer does better is left
 to it (ADR-0016): before adding a button here, see whether the screen can do without it.
 
+## Leaving and coming back
+
+The lock is a window over the app's others (`Lock.swift`), so what was on screen stays under it as it
+was left. Keep it that way: a screen taken down as the app leaves is built again on each return. Every
+link has new names for the live pages, which their web views take without being made anew
+(`LiveWeb.run`). What is shown is marked as old when `phone.lags`, not whenever the state is not
+`connected`: reaching the computer takes a blink.
+
 ## The theme
 
 The phone wears the computer's theme ([DECISIONS.md](../../DECISIONS.md), ADR-0027). `Skin.swift` holds
@@ -138,6 +146,8 @@ of its drive. It renames, moves, removes and adds tabs, then writes `Phone tabs.
 agent does and sees the open app follow. Use a scratch drive: it deletes that file at the end.
 `MovingTests` needs a Home of three widgets or more and `TEST_RUNNER_NR_DRIVE`: it holds a widget, moves
 it down and up again, writes another order as an agent does, and deletes that file too.
+`ComeBackTests` leaves the app with words half typed and comes back to them under the lock, with a face
+it shows the simulator.
 `ThemeTests` needs `TEST_RUNNER_NR_SETTINGS`, the path of that Northroom's settings file (with
 `NR_WORKSPACE` and `NR_METADATA`, `settings.json` in the latter). It writes over it: three themes and
 both modes, each of which the open app takes on.

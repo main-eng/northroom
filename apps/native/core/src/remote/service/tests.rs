@@ -29,6 +29,8 @@ struct FakeDesk {
     look: RefCell<Option<crate::remote::protocol::Looks>>,
     /// The pages (Markdown) a device may type in, by id.
     page_files: RefCell<HashMap<String, PathBuf>>,
+    /// What was said in every session, and in which conversation, where that is not `said_parts`.
+    said: RefCell<Option<(String, Vec<Part>)>>,
 }
 
 impl FakeDesk {
@@ -152,10 +154,11 @@ impl Desk for FakeDesk {
 
     fn history(&self, session: &str, window: Which) -> Option<Said> {
         self.shows.borrow().get(session)?;
-        let all = said_parts();
+        let said = self.said.borrow().clone();
+        let (conversation, all) = said.unwrap_or_else(|| ("c1".to_owned(), said_parts()));
         let (from, parts) = crate::sessions::history::windowed(&all, window);
         Some(Said {
-            conversation: "c1".to_owned(),
+            conversation,
             from,
             total: all.len(),
             parts: parts.to_vec(),
@@ -1195,7 +1198,7 @@ fn a_welcome_says_which_newer_messages_this_computer_takes() {
     let told = String::from_utf8(welcome().encoded()).unwrap();
     assert!(told.starts_with(r#"{"type":"welcome","host":"Mac","version":""#));
     assert!(
-        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","charts","models","log","order","lanes","folders","compose"]}"#)
+        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","charts","models","log","order","lanes","folders","hear","compose"]}"#)
     );
 }
 
@@ -1429,6 +1432,112 @@ fn a_session_s_history_is_told_a_window_at_a_time_and_a_session_with_none_says_s
             r#""parts":[{"part":"did","steps":["Read money.db"]},{"part":"said","text":"Sorted 41."}]}"#
         )
     );
+}
+
+/// A phone asked every two seconds, so a reply came in lumps, up to that long after it was written.
+#[test]
+fn a_conversation_on_screen_is_told_as_it_is_said_and_only_what_is_new() {
+    let mut fixture = fixture(&[("one", Activity::Working)]);
+    let waits = Arc::<AtomicUsize>::default();
+    fixture.carried_slowly(&waits);
+    fixture.paired(1);
+    let told = |conversation: &str, from: usize, all: &[Part]| {
+        Out::Tell(
+            1,
+            Tell::History {
+                session: "one".to_owned(),
+                conversation: conversation.to_owned(),
+                from,
+                total: all.len(),
+                parts: all[from..].iter().cloned().map(SentPart::from).collect(),
+            },
+        )
+    };
+    let says = |fixture: &Fixture, conversation: &str, all: &[Part]| {
+        *fixture.desk.said.borrow_mut() = Some((conversation.to_owned(), all.to_vec()));
+    };
+    let mut all = said_parts();
+    let hear = r#"{"type":"hear","session":"one","from":2,"count":40}"#;
+    assert_eq!(fixture.ask(1, hear), [told("c1", 2, &all)]);
+    assert_eq!(fixture.service.changes(&fixture.desk), [], "nothing new");
+
+    // The last part grows, and then others follow it.
+    all[2] = Part::Said {
+        text: "Sorted 41. All of them are in order.".to_owned(),
+    };
+    says(&fixture, "c1", &all);
+    let grown = fixture.service.changes(&fixture.desk);
+    assert_eq!(grown, [told("c1", 2, &all)]);
+    all.push(Part::You {
+        text: "Thanks".to_owned(),
+    });
+    says(&fixture, "c1", &all);
+    // Behind much that is still on its way nothing is put, and none of it is lost.
+    waits.store(BACKLOG_LEFT_BYTES + 1, Ordering::Relaxed);
+    assert_eq!(fixture.service.changes(&fixture.desk), []);
+    waits.store(0, Ordering::Relaxed);
+    let followed = fixture.service.changes(&fixture.desk);
+    assert_eq!(followed, [told("c1", 2, &all)]);
+    assert_eq!(fixture.service.changes(&fixture.desk), []);
+
+    // One cut short, and another in its place, are told whole.
+    says(&fixture, "c1", &all[..1]);
+    let cut = fixture.service.changes(&fixture.desk);
+    assert_eq!(cut, [told("c1", 0, &all[..1])]);
+    says(&fixture, "c2", &all[..2]);
+    let other = fixture.service.changes(&fixture.desk);
+    assert_eq!(other, [told("c2", 0, &all[..2])]);
+
+    // Off its screen, nothing of it is told.
+    assert_eq!(fixture.ask(1, r#"{"type":"hear"}"#), []);
+    says(&fixture, "c2", &all);
+    assert_eq!(fixture.service.changes(&fixture.desk), []);
+}
+
+#[test]
+fn a_session_with_nothing_said_yet_says_so_once_and_then_what_is_said() {
+    let mut fixture = fixture(&[]);
+    fixture.paired(1);
+    let none = [Out::Tell(
+        1,
+        Tell::NoHistory {
+            session: "one".to_owned(),
+            agent: None,
+        },
+    )];
+    let hear = r#"{"type":"hear","session":"one","count":40}"#;
+    assert_eq!(fixture.ask(1, hear), none);
+    assert_eq!(fixture.service.changes(&fixture.desk), []);
+    let shown = ("one".to_owned(), String::new());
+    fixture.desk.shows.borrow_mut().extend([shown]);
+    let out = fixture.service.changes(&fixture.desk);
+    assert!(
+        matches!(&out[..], [Out::Tell(1, Tell::History { from: 0, parts, .. })] if parts.len() == 3),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn what_a_device_typed_is_looked_for_until_a_program_had_time_to_show_it() {
+    let mut fixture = fixture(&[("s1", Activity::Idle)]);
+    fixture.paired(1);
+    let typed = r#"{"type":"keys","session":"s1","text":"l"}"#;
+    fixture.ask(1, typed);
+    assert!(!fixture.service.awaits_echo(fixture.now), "nothing watched");
+    fixture.ask(1, WATCH_S1);
+    fixture.ask(1, typed);
+    assert!(fixture.service.awaits_echo(fixture.now));
+    let echoes = |fixture: &mut Fixture| fixture.service.echoes(&fixture.desk, fixture.now);
+    assert_eq!(echoes(&mut fixture), [], "it shows nothing yet");
+    let shown = ("s1".to_owned(), "$ l".to_owned());
+    fixture.desk.shows.borrow_mut().extend([shown]);
+    let screen = Tell::Screen {
+        session: "s1".to_owned(),
+        screen: screen_showing("$ l"),
+    };
+    assert_eq!(echoes(&mut fixture), [Out::Tell(1, screen)]);
+    fixture.now += ECHO_WITHIN;
+    assert!(!fixture.service.awaits_echo(fixture.now));
 }
 
 #[test]

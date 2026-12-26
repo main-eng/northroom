@@ -22,7 +22,7 @@ struct TerminalScreen: View {
             ZStack(alignment: .topLeading) {
                 ground
                 if let screen = phone.screen { TerminalText(screen: screen) }
-                if phone.state != .connected {
+                if phone.lags || phone.screen == nil && phone.state != .connected {
                     Reaching().frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(.regularMaterial)
                 }

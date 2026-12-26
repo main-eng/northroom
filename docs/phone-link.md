@@ -27,6 +27,12 @@ a message type or a field does not.
   goes, and what it asked fails there.
 - No address is published or looked up anywhere. A device dials the address its pairing link
   gave it.
+- The computer listens at the same UDP port after every start: 40960 plus the first two bytes of
+  its public key, big-endian, modulo 8192; at any other while another program has that one. A
+  device keeps the addresses it last reached the computer at and dials those first. An address
+  that no longer holds costs it the way through the relay.
+- A paired device may send what it wants first right after `hello`, without waiting for `welcome`,
+  where the computer's last `can` listed it.
 
 ### Lanes
 
@@ -106,6 +112,7 @@ northroom://pair?key=<64 hex>&code=<code>&name=<computer's name>&relay=<relay UR
 | `{"type":"turn","file":"<id>","clockwise":true}` | Turn a picture or a film a quarter turn: to the right, or to the left when `clockwise` is false. |
 | `{"type":"notify","token":"<hex>","sandbox":false,"key":"<64 hex>"}` | Send this device notices while it is not connected (see Notices). With no `token`, send none. Answered with `notifying`. Only for a computer whose `can` lists `notify`. |
 | `{"type":"history","session":"<id>","count":40}` | Ask what was said in a session (see What was said in a session): its newest `count` parts (at most 100), or with `"before":<part>` the ones just before that part, or with `"from":<part>` the ones from that part on. With `"agent":"<id>"`, the log of an agent the session's agent started, which is kept no more (ADR-0026): always answered with a `no-history` that names the same `agent`. Otherwise answered with `history` or `no-history`. Only for a computer whose `can` lists `history`. |
+| `{"type":"hear","session":"<id>","from":51,"count":40}` | Ask what was said in a session as `history` does, and be told each time more is, for the conversation on the device's screen: answered with `history` or `no-history` at once, and again with the last part once it has grown and those after it. One session at a time: it takes the place of the one before, and with no `session` none is heard any more. Takes `grounds` as `history` does. Only for a computer whose `can` lists `hear`. |
 | `{"type":"live","file":"<id>"}` | Run an HTML file a `list` gave as a live page whose web view is on the device (see Live pages). Answered with `live`, or `no-live` when it is no HTML file of the drive. Only for a computer whose `can` lists `live`. |
 | `{"type":"fetch","live":"<live>","request":3,"url":"nr://files/a.html","range":"bytes=0-99"}` | Pass a request the live page's web view made, numbered by the device. `range` is its `Range` header, absent when it has none. Answered with `fetched`. |
 | `{"type":"fetch-more","live":"<live>","request":3,"from":1048576}` | Ask for the rest of the body a `fetched` began, from byte `from`. Answered with `fetched`. |
@@ -685,8 +692,10 @@ place: what the person asked, what the agent answered, and what it did between.
   `/resume`, so its name gains `#` and a count each time the person leaves the conversation
   for another; such a conversation is answered with `history` even before anything is said
   in it, with no parts.
-- The computer does not say when a history grows. A device asks again while the session is
-  `working`, and when its `activity` changes.
+- A computer whose `can` lists `hear` says when the history a device has on its screen grows, within
+  about 150 ms. While more than 64 KiB is still on its way to the device it holds back, then says all
+  of it in one. Of one that does not, a device asks again while the session is `working`, and when its
+  `activity` changes.
 - A terminal program receives `type` and `press`. For a bridged agent, prefer `message`.
   Escape and interrupt stop the current turn. Other keys, including Return, grant no permissions.
   Use `decide` to answer a specific request.
@@ -976,7 +985,8 @@ tell of the computer itself going quiet.
   session's own scrollback has it.
 - One session is watched at a time per device. Two devices watching one session share the grid
   of whichever asked last.
-- The whole screen is sent on each change, at most about seven times a second.
+- The whole screen is sent on each change, at most about seven times a second, and for 200 ms after
+  the device typed at most every 15 ms, so what was typed shows at once.
 - Scrolling moves the terminal's one view: the computer's window scrolls with the device, and
   typing shows the newest output again. A full-screen program gets the scroll as its own wheel
   or arrow keys.

@@ -52,6 +52,23 @@ public struct Computer: Codable, Equatable, Sendable {
         relay = invite.relay
         direct = invite.direct
     }
+
+    /// The most addresses kept.
+    static let addressesMost = 8
+
+    /// The computer was reached at `address`: from now on it is dialled there first. A program that
+    /// starts again listens at another port, so what was known of the same host is let go. An address
+    /// that no longer holds costs the way through the relay, which takes far longer to answer.
+    public mutating func reached(at address: String) {
+        guard direct.first != address, let host = Computer.host(of: address) else { return }
+        direct.removeAll { Computer.host(of: $0) == host }
+        direct = Array(([address] + direct).prefix(Computer.addressesMost))
+    }
+
+    /// What is before the port of `address`.
+    private static func host(of address: String) -> Substring? {
+        address.lastIndex(of: ":").map { address[..<$0] }
+    }
 }
 
 extension Data {

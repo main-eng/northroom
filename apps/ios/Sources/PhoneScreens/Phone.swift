@@ -87,7 +87,13 @@ public final class Phone {
 
     /// The computer this device is paired with. `nil` shows the scan screen.
     public private(set) var computer: Computer?
-    public internal(set) var state = State.connecting
+    public internal(set) var state = State.connecting {
+        didSet { if state == .connected { lags = false } }
+    }
+    /// The computer is not there, and has not been for longer than reaching it takes: what the
+    /// screens last showed may be old, and they say so. Before that they stand as they were, since
+    /// a word that comes and goes in a blink is only in the way.
+    public internal(set) var lags = false
     public private(set) var sessions: [Session] = []
     /// The computer's skin for the phone's light and dark looks, once it has said (`Skin`).
     public internal(set) var looks: Looks?
@@ -135,7 +141,7 @@ public final class Phone {
     @ObservationIgnored var widgetsRun: [String] = []
     /// The web view of each live page, by the page's name on the computer: it takes the page's
     /// answers and changes.
-    @ObservationIgnored private var liveViews: [String: LiveViewHold] = [:]
+    @ObservationIgnored private(set) var liveViews: [String: LiveViewHold] = [:]
     /// Which files are shown as tables, by id.
     public private(set) var tabled: [String: Tabled] = [:]
     /// The rows that have come of each sheet, by their number.
@@ -153,6 +159,8 @@ public final class Phone {
     public internal(set) var can: Set<String> = []
     /// What has come of each session's history, by session.
     public private(set) var conversations: [String: Conversation] = [:]
+    /// The session whose conversation is on screen (`hear`).
+    private var hearing: String?
     /// The sessions the computer said have no history to read: their terminals show.
     public private(set) var unread: Set<String> = []
     /// The parts of a history one ask is for.
@@ -197,6 +205,16 @@ public final class Phone {
     /// Counts the connections begun. One that ends after a newer was begun changes nothing: an
     /// old one failing must not say the computer can't be reached while the new one holds.
     private var attempt = 0
+    /// Whether the newest of them is still being made.
+    private var dialling = false
+    /// Waits as long as reaching the computer takes, to say that it `lags`.
+    private var waitingLong: Task<Void, Never>?
+    private static let reachedWithin: Duration = .seconds(1)
+    /// When the app last left the front.
+    private var left: Date?
+    /// How many times it came back after so long that a file brought here whole is brought anew.
+    private(set) var returns = 0
+    private static let longAway: TimeInterval = 10 * 60
     private var listening: Task<Void, Never>?
     private var watching: (session: String, columns: Int, lines: Int)?
     /// Where each file on its way is being written.
@@ -233,6 +251,9 @@ public final class Phone {
         notes = keep.notes
         agent = keep.agent
         looks = keep.looks
+        home = keep.home
+        holds = keep.holds
+        can = keep.can
     }
 
     // MARK: Pairing and connecting
@@ -250,15 +271,33 @@ public final class Phone {
 
     /// Connects when the app comes to the front.
     public func wake() async {
-        guard let computer, link == nil else { return }
+        guard let computer, link == nil, !dialling else { return }
         await connect(to: computer, code: nil)
     }
 
     /// Lets the link go when the app leaves the front, so the computer's terminal takes its own
     /// size back.
     public func rest() async {
-        await drop()
+        // One still being made is let go once it is.
+        attempt += 1
+        dialling = false
+        waitingLong?.cancel()
+        lags = false
+        left = Date()
+        keep.holds = holds
+        // Before the link is let go: the app may be back, and connect anew, while that goes on.
         if computer != nil { state = .connecting }
+        await drop()
+    }
+
+    /// Keeps the addresses the computer was reached at, to dial first from now on.
+    private func learn(from link: Link) async {
+        let reached = await link.reachedAt
+        guard var known = computer else { return }
+        for at in reached.reversed() { known.reached(at: at) }
+        guard known != computer else { return }
+        keep.computer = known
+        computer = known
     }
 
     public func forget() async {
@@ -282,6 +321,7 @@ public final class Phone {
         lastActivity = [:]
         sessions = []
         home = nil
+        can = []
         bar = Bar()
         tabsFollowed = TabsFollowed()
         foldersWatched = []
@@ -317,22 +357,27 @@ public final class Phone {
         for hold in liveViews.values { hold.view?.linkEnded() }
         listening?.cancel()
         listening = nil
-        let old = link
+        guard let old = link else { return }
         link = nil
-        await old?.close()
+        await learn(from: old)
+        await old.close()
     }
 
     private func connect(to computer: Computer, code: String?) async {
         attempt += 1
         let mine = attempt
+        dialling = true
+        defer { if mine == attempt { dialling = false } }
         await drop()
         state = .connecting
+        waitLong()
         let secret = keep.secret()
         let name = Phone.deviceName
         do {
-            let (link, host) = try await within(seconds: 15) {
+            let (link, host, asked) = try await within(seconds: 15) {
                 let link = try await Link(secret: secret, computer: computer)
-                return (link, try await link.greet(code: code, deviceName: name))
+                let asked = code == nil ? await self.wantedFirst : Wanted()
+                return (link, try await link.greet(code: code, deviceName: name, with: asked.asks), asked)
             }
             // A newer connection was begun while this one was made: it is let go.
             guard mine == attempt else {
@@ -345,6 +390,8 @@ public final class Phone {
             self.computer = known
             self.link = link
             can = await link.can
+            keep.can = can
+            listing = ""
             state = .connected
             listening = Task { await self.listen(to: link) }
             if let watching {
@@ -352,11 +399,11 @@ public final class Phone {
                     .watch(session: watching.session, columns: watching.columns, lines: watching.lines))
             }
             resumeFetches()
-            resumeLive()
+            resumeLive(besides: asked.live)
             resumeChanges()
             resumeTypedPages()
-            listing = ""
-            watchFolders()
+            resumeShown()
+            if asked.folders != foldersWatched || !showsHome { watchFolders() }
             Notices.shared.phone = self
             await tellNotices()
             Task { await Notices.shared.ask() }
@@ -366,7 +413,47 @@ public final class Phone {
             guard mine == attempt else { return }
             if code != nil { notice = "Couldn't reach the computer. Try the code again." }
             state = .unreachable
+            lags = true
         }
+    }
+
+    /// Says that the computer lags once it was not reached in the time that takes.
+    private func waitLong() {
+        waitingLong?.cancel()
+        waitingLong = Task { [weak self] in
+            do { try await Task.sleep(for: Phone.reachedWithin) } catch { return }
+            guard let self, self.state != .connected else { return }
+            self.lags = true
+        }
+    }
+
+    /// What the screens want as soon as there is a link.
+    struct Wanted: Sendable {
+        /// The files to run as live pages.
+        var live: Set<String> = []
+        /// The folders to follow beside the top of the drive; `nil` when none was asked for.
+        var folders: Set<String>?
+        var asks: [Ask] = []
+    }
+
+    /// The pages of Home to run, those in sight first, and Home itself: asked for with the greeting
+    /// of a computer that took both when it was last reached.
+    var wantedFirst: Wanted {
+        guard showsHome else { return Wanted() }
+        let near = { (file: String) in self.widgetsNear[file] ?? .away }
+        let live = lived.filter { $0.value != .refused }.map(\.key)
+            .sorted { (near($1), $0) < (near($0), $1) }
+        return Wanted(
+            live: Set(live), folders: foldersWatched,
+            asks: live.map { .live(file: $0) } + [.folders([""] + foldersWatched.sorted())])
+    }
+
+    /// Asks again for what is shown of each file, which may have changed while there was no link. One
+    /// that came whole is brought again only after long (`returns`).
+    private func resumeShown() {
+        for file in Set(tabled.keys).union(paged.keys) where pending[file] == nil { refresh(file) }
+        if let left, Date().timeIntervalSince(left) > Phone.longAway { returns += 1 }
+        left = nil
     }
 
     /// Tells the computer where this phone takes notices, once Apple gave its address and if
@@ -512,19 +599,33 @@ public final class Phone {
     /// Whether the computer says what was said in a session.
     public var readsHistory: Bool { can.contains("history") }
 
+    /// Whether the computer says what is new in the conversation on screen as it is said. One from
+    /// before that is asked again and again.
+    var tellsOfTheSaid: Bool { can.contains("hear") }
+
+    /// `session`'s conversation is on screen: what was said in it is asked for, and the computer
+    /// says what is new in it until `leaveHearing`.
+    func hear(_ session: String) async {
+        hearing = session
+        await readHistory(of: session)
+    }
+
+    func leaveHearing(_ session: String) {
+        guard hearing == session else { return }
+        hearing = nil
+        if tellsOfTheSaid { send(.hear(session: nil)) }
+    }
+
     /// Asks what was said in `session`: the newest parts, or with some here already, the last
     /// of them (it may have grown) and what came since.
     public func readHistory(of session: String) async {
         guard readsHistory else { return }
-        if let known = conversations[session], !known.parts.isEmpty {
-            try? await link?.ask(
-                .history(
-                    session: session, from: known.end - 1, count: Phone.historyParts,
-                    grounds: saidGrounds))
-        } else {
-            try? await link?.ask(
-                .history(session: session, count: Phone.historyParts, grounds: saidGrounds))
-        }
+        let known = conversations[session].flatMap { $0.parts.isEmpty ? nil : $0.end - 1 }
+        let count = Phone.historyParts
+        try? await link?.ask(
+            hearing == session && tellsOfTheSaid
+                ? .hear(session: session, from: known, count: count, grounds: saidGrounds)
+                : .history(session: session, from: known, count: count, grounds: saidGrounds))
     }
 
     /// Asks for the parts before the ones here.
@@ -1071,11 +1172,12 @@ public final class Phone {
     }
 
     /// Asks again for each live page that was open or asked for when the link ended: the
-    /// computer ran them for that link only, so each comes back as a new page, whose web view
-    /// loads it again. Until then the old one stays on screen, and is told that what it asks
-    /// for is gone. A computer that runs no live pages sends the file instead.
-    private func resumeLive() {
-        for (file, lives) in lived where lives != .refused {
+    /// computer ran them for that link only, so each comes back as a new page, which the web view
+    /// of the old one loads in its place (`LiveWeb.run`). Until then what it showed stays on screen.
+    /// A computer that runs no live pages sends the file instead.
+    /// Those `asked` for with the greeting are on their way.
+    private func resumeLive(besides asked: Set<String>) {
+        for (file, lives) in lived where lives != .refused && !(runsLivePages && asked.contains(file)) {
             if runsLivePages {
                 send(.live(file: file))
             } else {
