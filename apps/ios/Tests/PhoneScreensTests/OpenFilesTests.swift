@@ -242,5 +242,61 @@
             #expect(phone.computer == nil && phone.keep.computer == nil && phone.state != .connected)
             await computer.close()
         }
+
+        @Test(arguments: [true, false])
+        func aCodeThatDoesNotWorkLeavesThePhoneWithItsComputer(_ answers: Bool) async throws {
+            let (phone, computer) = try await connected()
+            let mine = try #require(phone.computer), key = phone.keep.secret()
+            let other = try await StandInComputer(files: [:], isSpent: true)
+            let link = await other.pairing
+            if !answers { await other.close() }
+            await phone.opened(link: link)
+            await phone.answer(offered: true)
+            #expect(phone.computer == mine && phone.keep.computer == mine && phone.keep.secret() == key)
+            #expect(phone.state == .connected && !phone.pairing)
+            #expect(phone.notice?.contains("still paired with Stand-in") == true)
+            // It is the same link, or one made anew with the key the computer knows.
+            await phone.list(folder: nil)
+            #expect(await until(phone.folders[Phone.top] != nil))
+            await other.close()
+            await computer.close()
+        }
+
+        @Test func aCodeThatWorksTakesTheOtherComputersPlace() async throws {
+            let (phone, computer) = try await connected()
+            let key = phone.keep.secret()
+            let other = try await StandInComputer(files: [Self.notes: .init(name: "theirs.txt", text: "theirs")])
+            await phone.pair(link: await other.pairing)
+            #expect(phone.state == .connected && phone.notice == nil && phone.keep.computer == phone.computer)
+            #expect(phone.keep.secret() != key, "a computer does not know the phone by another's key")
+            #expect(await until(await computer.linked == 0))
+            // The key kept is the one the new computer knows.
+            await phone.rest()
+            await phone.wake()
+            await phone.list(folder: nil)
+            #expect(await until(phone.folders[Phone.top] != nil))
+            #expect(await other.asked.contains("hello"))
+            await other.close()
+            await computer.close()
+        }
+
+        @Test func aPhonePutAwayAsItPairsHoldsNoLinkAndIsPaired() async throws {
+            let (phone, computer) = try await connected()
+            let other = try await StandInComputer(files: [:])
+            await other.hold(true)
+            let link = await other.pairing
+            let pairing = Task { await phone.pair(link: link) }
+            #expect(await until(await other.linked == 1))
+            await phone.rest()
+            await other.hold(false)
+            await pairing.value
+            #expect(await until(await other.linked == 0))
+            #expect(phone.state != .connected && phone.keep.computer == phone.computer)
+            await phone.wake()
+            #expect(phone.state == .connected)
+            #expect(await other.asked.contains("hello"))
+            await other.close()
+            await computer.close()
+        }
     }
 #endif

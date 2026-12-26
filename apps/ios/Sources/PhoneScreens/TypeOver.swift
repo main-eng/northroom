@@ -49,6 +49,16 @@ struct TypeOverBar: View {
                 text = before
                 focused = true
             }
+        } else if let why = phone.notMade[file] {
+            HStack(spacing: 10) {
+                Text(why).font(.footnote).foregroundStyle(.red)
+                Spacer()
+                Button("Close", systemImage: "xmark.circle.fill") { phone.notMade[file] = nil }
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(10)
+            .onBar()
         }
     }
 }
@@ -136,12 +146,21 @@ struct TextFile: View {
             .padding(10)
             .background(.yellow.opacity(0.25))
         case .failed:
-            Text("The computer could not save this.")
-                .font(.footnote)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10)
-                .background(.red.opacity(0.2))
+            Unsaved(words: "The computer could not save this.")
         case .saving, .saved, nil: EmptyView()
         }
+    }
+}
+
+/// Says over a file that what was typed in it is not on the computer.
+struct Unsaved: View {
+    let words: String
+
+    var body: some View {
+        Text(words)
+            .font(.footnote)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(.red.opacity(0.2))
     }
 }

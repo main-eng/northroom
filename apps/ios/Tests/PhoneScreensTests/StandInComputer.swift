@@ -31,9 +31,12 @@ actor StandInComputer {
     private let secret = Link.newSecret()
     /// Whether a device that dials is made to wait for the answer to its greeting.
     private var holds = false
+    /// Whether the code of its link was used before.
+    private let isSpent: Bool
 
-    init(files: [String: File]) async throws {
+    init(files: [String: File], isSpent: Bool = false) async throws {
         self.files = files
+        self.isSpent = isSpent
         let builder = EndpointBuilder()
         builder.applyMinimal()
         try builder.secretKey(bytes: secret)
@@ -111,6 +114,7 @@ actor StandInComputer {
         let first = files.first { ($0.value.id ?? $0.key) == id }?.key ?? id
         let file = known.contains(id) ? files[first] : nil
         switch type {
+        case "pair" where isSpent: return [["type": "refused", "why": "wrong-code"]]
         case "pair", "hello":
             let shell = ["id": "s1", "name": "zsh", "folder": "Work", "doing": "", "agent": "", "activity": "idle"]
             return [

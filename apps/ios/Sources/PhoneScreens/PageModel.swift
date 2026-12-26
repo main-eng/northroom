@@ -59,6 +59,9 @@ public final class PageModel {
     /// Whether the computer said the file is no page that may be typed in: it is shown as its
     /// text instead.
     public var refused = false
+    /// Whether the computer could not save what was typed here, which is only on this device until it
+    /// can.
+    public internal(set) var unsaved = false
     /// Whether an undo is on its way: typing waits for what it brings.
     public var holding: Bool {
         outbox.contains(where: PageModel.isHistory)
@@ -357,7 +360,10 @@ public final class PageModel {
     /// The computer said what the page is. Its blocks take the place of these unless steps typed
     /// here are still to be made there.
     public func take(_ page: PageBlocks) {
-        if let batch = page.batch { sent.removeAll { $0.batch <= batch } }
+        if let batch = page.batch {
+            sent.removeAll { $0.batch <= batch }
+            unsaved = false
+        }
         canUndo = page.undo
         titled = page.titled
         guard sent.isEmpty, outbox.isEmpty else { return }

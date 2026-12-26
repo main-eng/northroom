@@ -100,7 +100,7 @@ struct PageModelTests {
         #expect(phone.typedPages[page.file] === page)
         #expect(page.unanswered().count == 1)
         phone.refusedBlocks(page.file)
-        #expect(!page.refused && phone.notice != nil)
+        #expect(!page.refused && page.unsaved)
         phone.resumeTypedPages()
         #expect(page.unanswered().count == 1)
         let answer = PageBlocks(

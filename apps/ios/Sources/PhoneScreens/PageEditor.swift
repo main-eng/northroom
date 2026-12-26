@@ -15,6 +15,11 @@ struct PageEditor: View {
         Group {
             if let page, page.revision != nil {
                 BlocksView(page: page, file: item.id)
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if page.unsaved {
+                            Unsaved(words: "The computer could not save this. Copy what you typed before you quit the app.")
+                        }
+                    }
             } else {
                 ProgressView()
             }

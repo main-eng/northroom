@@ -106,13 +106,22 @@ struct Keep {
             return kept
         }
         let fresh = Link.newSecret()
+        Keep.put(secret: fresh)
+        return fresh
+    }
+
+    /// Keeps `secret` as this device's private key, in place of the one it had.
+    mutating func take(secret: Data) {
+        if key == nil { Keep.put(secret: secret) } else { key = secret }
+    }
+
+    private static func put(secret: Data) {
         var item = Keep.secretQuery
-        item[kSecValueData as String] = fresh
+        item[kSecValueData as String] = secret
         // Never leaves this device, and is there for a reconnect before the first unlock.
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         SecItemDelete(Keep.secretQuery as CFDictionary)
         SecItemAdd(item as CFDictionary, nil)
-        return fresh
     }
 
     /// Forgets the computer and this device's key, so a later pairing is as a new device.

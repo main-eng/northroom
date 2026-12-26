@@ -68,6 +68,16 @@ public struct Root: View {
                 "A link wants this phone to connect to \(offered.name.isEmpty ? "a computer" : "“\(offered.name)”") and forget \(phone.computer?.name ?? "this one"). Connect only if you just scanned a code on your own computer."
             )
         }
+        .overlay {
+            if phone.pairing, phone.computer != nil {
+                ProgressView("Pairing").padding(24).background(.regularMaterial, in: .rect(cornerRadius: 16))
+            }
+        }
+        .alert("Couldn't connect", isPresented: notPaired) {
+            Button("OK") { phone.notice = nil }
+        } message: {
+            Text(phone.notice ?? "")
+        }
         .task(id: phase) {
             switch phase {
             case .active:
@@ -104,6 +114,11 @@ public struct Root: View {
     /// Whether the person is asked about an `offered` computer: behind the lock, not before it.
     private var asking: Binding<Bool> {
         Binding { phone.offered != nil && lock.open } set: { _ in }
+    }
+
+    /// Whether the person is told that the computer `offered` did not take this one's place.
+    private var notPaired: Binding<Bool> {
+        Binding { phone.notice != nil && phone.computer != nil && lock.open } set: { _ in }
     }
 
     @ViewBuilder private func screen(of tab: BarTab) -> some View {

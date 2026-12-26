@@ -95,7 +95,7 @@ extension Phone {
         if page.unanswered().isEmpty, !page.hasBatch(paused: true) {
             page.refused = true
         } else {
-            notice = "The computer couldn’t save this page. Your changes are still on this phone. Copy them before quitting."
+            page.unsaved = true
         }
     }
 

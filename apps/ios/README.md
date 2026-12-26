@@ -163,10 +163,12 @@ few seconds: `xcrun simctl push <simulator> com.northroom.phone <file>`, a file 
 tapped, and another computer's link opened, while sheets are open.
 `ComeBackTests` leaves the app with words half typed and comes back to them under the lock, with a face
 it shows the simulator.
+`UsedLinkTests` opens the pairing link a second time and finds the phone still paired.
+`ChangeTests` with `TEST_RUNNER_NR_DRIVE` also locks a folder, to see that an undo that is not made says why.
 `SharedPageTests` needs `TEST_RUNNER_NR_DRIVE`, the path of a scratch drive: it writes `Shared page.md`
 there as an agent does while the page is open and typed in on the phone. With `TEST_RUNNER_NR_RESTARTS`,
 the path of a file it makes to have that Northroom started again and waits to be gone, it types in an
-open text file after that too.
+open text file after that too. It also locks a folder, to see that a page says when it is not saved.
 `ReadingTests` needs `TEST_RUNNER_NR_LONG_FILES=<file>;<file>`, files at the top of the drive that are
 longer than the screen, by the names the phone lists them under: it reads each on and back, and leaves
 it with a swipe. With `TEST_RUNNER_NR_STAND_IN=1` it reads a conversation and gives a lasting choice.

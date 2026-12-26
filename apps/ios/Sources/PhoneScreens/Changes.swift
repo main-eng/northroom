@@ -140,6 +140,7 @@ extension Phone {
         if typing?.file == file { typing = nil }
         madeHere[file] = nil
         pending[file] = nil
+        notMade[file] = nil
         // A save on its way is let finish, with what was typed after it.
         guard saves[file] != .saving, saves[file] == .kept || !typedIn.contains(file) else { return }
         saves[file] = nil
@@ -281,7 +282,7 @@ extension Phone {
             typed.refused = Phone.words(for: why)
             typing = typed
         } else {
-            notice = Phone.words(for: why)
+            notMade[file] = Phone.words(for: why)
         }
     }
 

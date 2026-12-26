@@ -152,7 +152,7 @@ public final class Phone {
     public private(set) var marks: [PageKey: [Mark]] = [:]
     /// The pictures on pages that have come whole.
     public internal(set) var pictures: [PictureKey: PlatformPicture] = [:]
-    /// Why the last pairing did not work, for the scan screen.
+    /// Why the last pairing did not work: on the scan screen, or over the tabs of the computer it has.
     public internal(set) var notice: String?
     public private(set) var pairing = false
     /// The messages the computer takes beyond the first set (`welcome`'s `can`).
@@ -174,7 +174,11 @@ public final class Phone {
     /// How the last save of each text file typed in here went.
     public internal(set) var saves: [String: Save] = [:]
     /// The change each file was asked to take and has not answered, and whether it takes one back.
-    var pending: [String: (made: Made, back: Bool)] = [:]
+    var pending: [String: (made: Made, back: Bool)] = [:] {
+        didSet { for file in pending.keys where oldValue[file] == nil { notMade[file] = nil } }
+    }
+    /// Why each file did not take the last tick or undo made here, until the next change of it.
+    var notMade: [String: String] = [:]
     /// Each file as it was when what is here of it was read or written, for the next write.
     var stamps: [String: Stamp] = [:]
     /// How many times something came from outside the app, which every open sheet gives way to.
@@ -206,13 +210,15 @@ public final class Phone {
     /// The wait for typing to pause in each page, after which what was typed goes.
     @ObservationIgnored var pagePauses: [String: Task<Void, Never>] = [:]
 
-    let keep: Keep
+    @ObservationIgnored private(set) var keep: Keep
     private var link: Link?
     /// Counts the connections begun. One that ends after a newer was begun changes nothing: an
     /// old one failing must not say the computer can't be reached while the new one holds.
     private var attempt = 0
     /// Whether the newest of them is still being made.
     private var dialling = false
+    /// Whether the app is put away, or locked: it holds no link.
+    private var rests = false
     /// Waits as long as reaching the computer takes, to say that it `lags`.
     private var waitingLong: Task<Void, Never>?
     private static let reachedWithin: Duration = .seconds(1)
@@ -297,19 +303,36 @@ public final class Phone {
         if yes { await pair(link: link) }
     }
 
-    /// Pairs with the computer a scanned or opened pairing link names. A computer paired before
-    /// is forgotten first: a new code is the person choosing this one.
+    /// Pairs with the computer a scanned or opened pairing link names. One paired before is forgotten
+    /// once this one took the code, and not before: a code works once and for a few minutes, and a
+    /// person away from both computers could pair with neither again.
     public func pair(link text: String) async {
         guard !pairing, let invite = Invite(link: text) else { return }
         pairing = true
-        if computer != nil { await forget() }
+        defer { pairing = false }
         notice = nil
-        await connect(to: Computer(invite: invite), code: invite.code)
-        pairing = false
+        let new = Computer(invite: invite)
+        guard let old = computer else { return await connect(to: new, code: invite.code) }
+        // Each computer knows this device by a key of its own.
+        let secret = Link.newSecret()
+        do {
+            let made = try await dial(new, as: secret, code: invite.code)
+            await forget()
+            keep.take(secret: secret)
+            await joined(new, by: made)
+            if rests { await rest() }
+        } catch {
+            var why = "Couldn't reach that computer."
+            if case LinkError.refused = error { why = "That code no longer works." }
+            // Unless the person had this phone forget it meanwhile.
+            if computer != nil { why += " This phone is still paired with \(old.name.isEmpty ? "yours" : old.name)." }
+            notice = why
+        }
     }
 
     /// Connects when the app comes to the front.
     public func wake() async {
+        rests = false
         guard let computer, link == nil, !dialling else { return }
         await connect(to: computer, code: nil)
     }
@@ -317,6 +340,7 @@ public final class Phone {
     /// Lets the link go when the app leaves the front, so the computer's terminal takes its own
     /// size back.
     public func rest() async {
+        rests = true
         // One still being made is let go once it is.
         attempt += 1
         dialling = false
@@ -411,42 +435,14 @@ public final class Phone {
         await drop()
         state = .connecting
         waitLong()
-        let secret = keep.secret()
-        let name = Phone.deviceName
         do {
-            let (link, host, asked) = try await within(seconds: 15) {
-                let link = try await Link(secret: secret, computer: computer)
-                let asked = code == nil ? await self.wantedFirst : Wanted()
-                return (link, try await link.greet(code: code, deviceName: name, with: asked.asks), asked)
-            }
+            let made = try await dial(computer, as: keep.secret(), code: code)
             // A newer connection was begun while this one was made: it is let go.
             guard mine == attempt else {
-                await link.close()
+                await made.link.close()
                 return
             }
-            var known = computer
-            if !host.isEmpty { known.name = host }
-            keep.computer = known
-            self.computer = known
-            self.link = link
-            can = await link.can
-            keep.can = can
-            listing = ""
-            listedNow = []
-            state = .connected
-            listening = Task { await self.listen(to: link) }
-            if let watching {
-                try? await link.ask(
-                    .watch(session: watching.session, columns: watching.columns, lines: watching.lines))
-            }
-            resumeLive(lived.keys.filter { parents[$0] == nil && !(runsLivePages && asked.live.contains($0)) })
-            unlisted = Set(openFiles.compactMap { parents[$0] }.map { $0.folder ?? Phone.top })
-            for file in openFiles { if let above = parents[file] { list(downTo: above.folder) } }
-            if unlisted.isEmpty { resumeFiles() }
-            if asked.folders != foldersWatched || !showsHome { watchFolders() }
-            Notices.shared.phone = self
-            await tellNotices()
-            Task { await Notices.shared.ask() }
+            await joined(computer, by: made)
         } catch LinkError.refused {
             if mine == attempt { await turnedAway(pairing: code != nil) }
         } catch {
@@ -455,6 +451,53 @@ public final class Phone {
             state = .unreachable
             lags = true
         }
+    }
+
+    /// A link a computer took this device's greeting on.
+    private struct Greeted: Sendable {
+        let link: Link
+        /// The computer's name, as it says it.
+        let host: String
+        /// What was asked of it with the greeting.
+        let asked: Wanted
+    }
+
+    private func dial(_ computer: Computer, as secret: Data, code: String?) async throws -> Greeted {
+        let name = Phone.deviceName
+        return try await within(seconds: 15) {
+            let link = try await Link(secret: secret, computer: computer)
+            let asked = code == nil ? await self.wantedFirst : Wanted()
+            let host = try await link.greet(code: code, deviceName: name, with: asked.asks)
+            return Greeted(link: link, host: host, asked: asked)
+        }
+    }
+
+    /// `computer` is this device's now, on the link `made`.
+    private func joined(_ computer: Computer, by made: Greeted) async {
+        let (link, asked) = (made.link, made.asked)
+        var known = computer
+        if !made.host.isEmpty { known.name = made.host }
+        keep.computer = known
+        self.computer = known
+        self.link = link
+        can = await link.can
+        keep.can = can
+        listing = ""
+        listedNow = []
+        state = .connected
+        listening = Task { await self.listen(to: link) }
+        if let watching {
+            try? await link.ask(
+                .watch(session: watching.session, columns: watching.columns, lines: watching.lines))
+        }
+        resumeLive(lived.keys.filter { parents[$0] == nil && !(runsLivePages && asked.live.contains($0)) })
+        unlisted = Set(openFiles.compactMap { parents[$0] }.map { $0.folder ?? Phone.top })
+        for file in openFiles { if let above = parents[file] { list(downTo: above.folder) } }
+        if unlisted.isEmpty { resumeFiles() }
+        if asked.folders != foldersWatched || !showsHome { watchFolders() }
+        Notices.shared.phone = self
+        await tellNotices()
+        Task { await Notices.shared.ask() }
     }
 
     /// Says that the computer lags once it was not reached in the time that takes.

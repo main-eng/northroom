@@ -223,6 +223,24 @@ final class ChangeTests: XCTestCase {
         app.buttons["Undo"].tap()
         XCTAssertTrue(wait(for: cell, toSay: "Morning Tide"), "the change is taken back")
         XCTAssertTrue(app.buttons["Undo"].waitForNonExistence(timeout: 5), "with nothing left to undo")
+
+        // One the computer can't take back, in a folder it may not write in, says why.
+        if let drive = ProcessInfo.processInfo.environment["NR_DRIVE"] {
+            cell.tap()
+            value.tap()
+            XCTAssertTrue(field.waitForExistence(timeout: 10))
+            type("Evening Tide", over: field, in: app)
+            XCTAssertTrue(wait(for: cell, toSay: "Evening Tide"), "the cell says what was typed")
+            let folder = URL(filePath: drive).appending(path: "Spreadsheets").path
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder) }
+            app.buttons["Undo"].tap()
+            XCTAssertTrue(app.staticTexts["The file can't hold this here."].waitForExistence(timeout: 10), "it says why")
+            XCTAssertEqual(cell.label, "Evening Tide")
+            keep("2 not taken back")
+            app.buttons["Close"].tap()
+            XCTAssertTrue(app.staticTexts["The file can't hold this here."].waitForNonExistence(timeout: 5))
+        }
         back(2, in: app)
 
         // A workbook's cell that a formula works out says why it is not typed over.
@@ -906,6 +924,35 @@ final class LivePageTests: XCTestCase {
     }
 }
 
+/// A pairing link that was used before, opened on a phone that has a computer: it says that the link no
+/// longer works, and the phone keeps the computer it has.
+///
+/// Needs `TEST_RUNNER_NR_PAIR_LINK`.
+final class UsedLinkTests: XCTestCase {
+    @MainActor
+    func testALinkUsedBeforeLeavesThePhoneWithItsComputer() throws {
+        guard let link = ProcessInfo.processInfo.environment["NR_PAIR_LINK"], let url = URL(string: link)
+        else { throw XCTSkip("no pairing link given") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES"]
+        app.launch()
+        pair(with: url, in: app)
+        XCTAssertTrue(barTab("Files", in: app).waitForExistence(timeout: 30), "it paired")
+        pair(with: url, in: app)
+        let said = app.alerts.staticTexts.matching(NSPredicate(format: "label CONTAINS 'still paired with'")).firstMatch
+        XCTAssertTrue(said.waitForExistence(timeout: 20), "it says that the link no longer works")
+        let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        picture.name = "used link"
+        picture.lifetime = .keepAlways
+        add(picture)
+        app.alerts.buttons["OK"].tap()
+        XCTAssertTrue(app.alerts.firstMatch.waitForNonExistence(timeout: 5))
+        barTab("Files", in: app).tap()
+        XCTAssertTrue(app.cells.firstMatch.waitForExistence(timeout: 10), "its computer answers")
+    }
+}
+
 /// A page (Markdown) open on the phone while someone else writes to its file: it shows what they
 /// wrote by itself, and what is being typed on the phone stays.
 ///
@@ -923,10 +970,7 @@ final class SharedPageTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-unlocked", "YES"]
         app.launch()
-        XCUIDevice.shared.system.open(url)
-        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
-        if open.waitForExistence(timeout: 5) { open.tap() }
-        XCTAssertTrue(barTab("Files", in: app).waitForExistence(timeout: 30), "it paired")
+        pairOnce(with: url, in: app)
         barTab("Files", in: app).tap()
         let row = app.cells.staticTexts["Shared page"]
         XCTAssertTrue(row.waitForExistence(timeout: 10), "the page is listed")
@@ -966,12 +1010,12 @@ final class SharedPageTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-unlocked", "YES"]
         app.launch()
-        pair(with: url, in: app)
-        XCTAssertTrue(barTab("Files", in: app).waitForExistence(timeout: 30), "it paired")
+        pairOnce(with: url, in: app)
         barTab("Files", in: app).tap()
         let row = app.cells.staticTexts["Shared notes.txt"]
         XCTAssertTrue(app.cells.firstMatch.waitForExistence(timeout: 10))
-        for _ in 0..<6 where !(row.exists && row.isHittable) { app.swipeUp() }
+        // Clear of the bar, which takes a tap on a row under it.
+        for _ in 0..<6 where !row.exists || row.frame.maxY > tabsBar(in: app).frame.minY { app.swipeUp() }
         row.tap()
         XCTAssertTrue(words("First line", in: app).waitForExistence(timeout: 15), "the file is open")
 
@@ -995,6 +1039,44 @@ final class SharedPageTests: XCTestCase {
         keep("shared 4 after a restart")
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(row.waitForExistence(timeout: 10), "its folder is there")
+    }
+
+    /// What is typed in a page the computer can no longer save stays on the phone, which says so.
+    @MainActor
+    func testAPageThatIsNotSavedSaysSo() throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let link = given["NR_PAIR_LINK"], let url = URL(string: link), let drive = given["NR_DRIVE"]
+        else { throw XCTSkip("no pairing link or drive given") }
+        continueAfterFailure = false
+        let folder = URL(filePath: drive).appending(path: "A locked folder")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "First line\n".write(to: folder.appending(path: "Page.md"), atomically: true, encoding: .utf8)
+        let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES"]
+        app.launch()
+        pairOnce(with: url, in: app)
+        barTab("Files", in: app).tap()
+        app.cells.staticTexts["A locked folder"].tap()
+        app.cells.staticTexts["Page"].tap()
+        let first = words("First line", in: app)
+        XCTAssertTrue(first.waitForExistence(timeout: 15), "the page is open")
+        // A save puts a new file in the old one's place, which this folder no longer lets it.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+        first.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+        app.typeText(", typed here")
+        let said = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'could not save this'")).firstMatch
+        XCTAssertTrue(said.waitForExistence(timeout: 10), "it says so")
+        XCTAssertTrue(words("typed here", in: app).exists, "what was typed is there")
+        keep("shared 5 not saved")
+    }
+
+    /// Pairs, unless the test before did: a link works once.
+    @MainActor
+    private func pairOnce(with url: URL, in app: XCUIApplication) {
+        if barTab("Files", in: app).waitForExistence(timeout: 4) { return }
+        pair(with: url, in: app)
+        XCTAssertTrue(barTab("Files", in: app).waitForExistence(timeout: 30), "it paired")
     }
 
     /// Types `more` in `file`, open in `view`, and waits until it is saved beside what the agent wrote.
