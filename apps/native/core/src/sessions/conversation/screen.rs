@@ -117,7 +117,7 @@ pub(super) struct Menu {
     pub length: f64,
     pub rows: Vec<crate::board::Frame>,
     pub first: usize,
-    pub lit: usize,
+    pub lit: Option<usize>,
     pub scrolled: f64,
     pub asked: bool,
     pub anew: bool,
@@ -725,9 +725,7 @@ impl OnScreen {
     /// question by the answer picked, and the agent is told once the last one has an answer
     /// (`questions`).
     ///
-    /// `chosen` is whether the person went to that row themself. Leave is not given by Return
-    /// after words when they did not: "no, stop" is not a yes, and nor is a message that was
-    /// being typed when the agent asked.
+    /// `chosen` is whether the person went to that row themself (`returned`).
     pub fn answer(&mut self, index: usize, typed: &str, chosen: bool) -> (Picked, Option<Order>) {
         let Some(asks) = self.live.asks.first() else {
             return (Picked::Nothing, None);
@@ -736,8 +734,10 @@ impl OnScreen {
             return (Picked::Nothing, None);
         }
         let request = asks.request.clone();
+        let Some(index) = self.returned(&asks.wants, index, typed, chosen) else {
+            return (Picked::Nothing, None);
+        };
         match &asks.wants {
-            Wants::Leave(_) if !chosen && !typed.trim().is_empty() => (Picked::Nothing, None),
             Wants::Leave(choices) => match leave_at(choices, index) {
                 Some(option) => {
                     let order = Order::Answer { request, option };
@@ -765,6 +765,23 @@ impl OnScreen {
                 }
                 None => (Picked::Nothing, None),
             },
+        }
+    }
+
+    /// The row Return picks of those listed for what the agent `wants`, while `typed` is in the
+    /// message box: the one at `index`, which is the first unless the person went to another.
+    /// Words they typed are no choice of it (`chosen`): "no, stop" is not a yes, and nor is a
+    /// message that was being typed when the agent asked. They answer a question that takes
+    /// words, and no other. A way of signing in gives the agent nothing, so Return begins it.
+    fn returned(&self, wants: &Wants, index: usize, typed: &str, chosen: bool) -> Option<usize> {
+        let typed = typed.trim();
+        if chosen || typed.is_empty() {
+            return Some(index);
+        }
+        match wants {
+            Wants::Leave(_) => None,
+            Wants::Answers(questions) => self.answering.in_words(questions, typed),
+            Wants::SignIn(_) => Some(index),
         }
     }
 
@@ -889,6 +906,12 @@ impl OnScreen {
             None => Some(offered),
         };
         let asked = asked.is_some();
+        let lit = place.lit.unwrap_or(0);
+        let lit = match self.live.asks.first().filter(|_| asked) {
+            Some(asks) => self.returned(&asks.wants, lit, typed, place.chosen),
+            None => Some(lit),
+        };
+        let place = Place { lit, ..place };
         let laid = found.and_then(|found| {
             let room = (self.across, bottom);
             commands::lay_out(&found, lists, place, room, &mut typeset::measure)
@@ -2536,7 +2559,7 @@ mod tests {
         shown.across = 500.0;
         // A row a way, the first lit, with no row that cancels: Return signs in the first.
         let menu = shown.menu(("", Offers::Listed), Place::TOP, 400.0).unwrap();
-        assert_eq!((menu.lit, menu.rows.len(), menu.asked), (0, 2, true));
+        assert_eq!((menu.lit, menu.rows.len(), menu.asked), (Some(0), 2, true));
         assert_eq!(
             shown.answer(1, "", false).1,
             Some(Order::SignIn("api-key".to_owned()))
@@ -2691,13 +2714,13 @@ mod tests {
             .menu(
                 ("", Offers::Listed),
                 Place {
-                    lit: 1,
+                    lit: Some(1),
                     ..Place::TOP
                 },
                 400.0,
             )
             .unwrap();
-        assert_eq!((menu.lit, menu.rows.len()), (0, 2));
+        assert_eq!((menu.lit, menu.rows.len()), (Some(0), 2));
         assert_eq!(
             shown.answer(0, "", false).1,
             Some(Order::Answer {
@@ -2719,14 +2742,14 @@ mod tests {
                 .menu(
                     ("", Offers::Listed),
                     Place {
-                        lit: 1,
+                        lit: Some(1),
                         ..Place::TOP
                     },
                     400.0
                 )
                 .unwrap()
                 .lit,
-            0
+            Some(0)
         );
     }
 
@@ -2746,9 +2769,18 @@ mod tests {
             by: None,
         });
         shown.across = 500.0;
-        shown
-            .menu(("no, stop", Offers::Listed), Place::TOP, 400.0)
-            .expect("what it asks is listed");
+        // The row lit is the one Return picks: none, until the person goes to one.
+        let mut lit = |typed: &str, place: Place| {
+            let menu = shown.menu((typed, Offers::Listed), place, 400.0);
+            menu.expect("what it asks is listed").lit
+        };
+        let went_to_it = Place {
+            chosen: true,
+            ..Place::TOP
+        };
+        assert_eq!(lit("no, stop", Place::TOP), None);
+        assert_eq!(lit("no, stop", went_to_it), Some(0));
+        assert_eq!(lit("", Place::TOP), Some(0));
         let given = Some(Order::Answer {
             request: 1.into(),
             option: Some("once".into()),
@@ -2818,6 +2850,34 @@ mod tests {
                 request: 7.into(),
                 content: Some(serde_json::json!({ "file_custom": "see @notes.md" })),
             })
+        );
+    }
+
+    /// Return sent the first answer offered, "Neither", in place of the words typed.
+    #[test]
+    fn words_typed_answer_a_question_unless_the_person_went_to_another_answer() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let typed = "the other one";
+        let replied = |chosen: bool| {
+            let mut shown = asking_which_file(folder.path());
+            let place = Place {
+                chosen,
+                ..Place::TOP
+            };
+            // Asked anew, it is listed from its first; the person goes to one after.
+            shown.menu((typed, Offers::Listed), Place::TOP, 400.0);
+            let menu = shown.menu((typed, Offers::Listed), place, 400.0);
+            let lit = menu.expect("the answers are listed").lit;
+            let Some(Order::Reply { content, .. }) = shown.answer(0, typed, chosen).1 else {
+                panic!("it was not answered");
+            };
+            (lit, content.expect("an answer"))
+        };
+        let words = serde_json::json!({ "file_custom": typed });
+        assert_eq!(replied(false), (Some(1), words));
+        assert_eq!(
+            replied(true),
+            (Some(0), serde_json::json!({ "file": "none" }))
         );
     }
 

@@ -10,18 +10,18 @@ use kit::motion::now;
 use northroom_core::sessions::conversation::ffi::{Commands, Lead, Place};
 
 pub struct CommandList {
-    /// The row lit and the first row that shows, as the core last said.
-    lit: usize,
+    /// The row lit, if any, and the first row that shows, as the core last said.
+    lit: Option<usize>,
     first: usize,
     /// Whether the person went to the row lit: with the keys, or by pressing it.
     chosen: bool,
     /// Its rows in the window as last drawn, none when it does not show.
     rows: Vec<Bounds<Pixels>>,
     /// What moved the list last (`Lead`), and the row lit before the pointer came on the
-    /// list, which is lit again as it leaves: a pointer that crossed the list on its way
-    /// elsewhere leaves Return picking what it did.
+    /// list and whether it was chosen, which it is again as the pointer leaves: one that crossed
+    /// the list on its way elsewhere leaves Return picking what it did.
     lead: Lead,
-    unpointed: Option<usize>,
+    unpointed: Option<(Option<usize>, bool)>,
     /// How far the list's rows are scrolled, and their scrollbar; where the list was last
     /// drawn in the window, none when it does not show; where its rows show; and the corner
     /// its marks are drawn from.
@@ -59,7 +59,7 @@ pub enum PressedOn {
 impl Default for CommandList {
     fn default() -> Self {
         Self {
-            lit: 0,
+            lit: Some(0),
             first: 0,
             chosen: false,
             rows: Vec::new(),
@@ -85,9 +85,10 @@ impl CommandList {
         self.frame
     }
 
-    /// The row lit, which Return picks.
+    /// The row lit, which Return picks. The first where none is: the core knows then that Return
+    /// picks none (`chosen`).
     pub fn lit(&self) -> usize {
-        self.lit
+        self.lit.unwrap_or(0)
     }
 
     /// Whether the person went to the row lit, with the keys or by pressing it, since the list
@@ -100,6 +101,7 @@ impl CommandList {
     pub fn place(&self) -> Place {
         Place {
             lit: self.lit,
+            chosen: self.chosen,
             scrolled: self.scroll.long_offset(),
             lead: self.lead,
         }
@@ -152,7 +154,7 @@ impl CommandList {
 
     /// The list is listed again from its first row, unscrolled, the keys leading.
     pub fn start_over(&mut self) {
-        (self.lit, self.first, self.lead, self.unpointed) = (0, 0, Lead::Keys, None);
+        (self.lit, self.first, self.lead, self.unpointed) = (Some(0), 0, Lead::Keys, None);
         self.chosen = false;
         self.scroll.scroll_to_long(0.0);
     }
@@ -168,17 +170,18 @@ impl CommandList {
         self.chosen = false;
     }
 
-    /// Up or Down while the list shows: the row lit is the one before, or after; Up from the
-    /// first is the last, which the core finds. False when no list shows.
+    /// Up or Down while the list shows: the row lit is the one before, or after, and with none
+    /// lit the last or the first; Up from the first is the last, which the core finds. False
+    /// when no list shows.
     pub fn step(&mut self, down: bool) -> bool {
         if !self.shows() {
             return false;
         }
-        self.lit = if down {
-            self.lit.saturating_add(1)
-        } else {
-            self.lit.checked_sub(1).unwrap_or(usize::MAX)
-        };
+        self.lit = Some(match (self.lit, down) {
+            (Some(lit), true) => lit.saturating_add(1),
+            (None, true) => 0,
+            (lit, false) => lit.and_then(|lit| lit.checked_sub(1)).unwrap_or(usize::MAX),
+        });
         (self.lead, self.unpointed) = (Lead::Keys, None);
         self.chosen = true;
         true
@@ -200,9 +203,11 @@ impl CommandList {
     }
 
     /// The pointer leads the list from window point `at`, on it: the row under it is lit, and
-    /// the row lit before it came on the list is kept to be lit again as it leaves.
+    /// the row lit before it came on the list is kept to be lit again as it leaves. The person
+    /// did not go to the one under it: it may only have been nudged there.
     fn pointer_leads(&mut self, at: Point<Pixels>) {
-        self.unpointed.get_or_insert(self.lit);
+        self.unpointed.get_or_insert((self.lit, self.chosen));
+        self.chosen = false;
         let (x, y) = (at.x - self.corner.x, at.y - self.corner.y);
         self.lead = Lead::Pointer {
             x: f64::from(f32::from(x)),
@@ -232,14 +237,14 @@ impl CommandList {
             let Some(back) = self.unpointed.take() else {
                 return moved(false, bar);
             };
-            let changed = back != self.lit;
-            self.lit = back;
+            let changed = back.0 != self.lit;
+            (self.lit, self.chosen) = back;
             return moved(false, bar || changed);
         }
         self.pointer_leads(at);
         let row = self.row_at(at);
-        let changed = bar || row.is_some_and(|row| row != self.lit);
-        self.lit = row.unwrap_or(self.lit);
+        let changed = bar || row.is_some_and(|row| Some(row) != self.lit);
+        self.lit = row.or(self.lit);
         Pointed {
             is_its: true,
             changed,
@@ -288,7 +293,7 @@ impl CommandList {
             return Some(PressedOn::Scrollbar);
         }
         if let Some(row) = self.row_at(at) {
-            (self.lit, self.chosen) = (row, true);
+            (self.lit, self.chosen, self.unpointed) = (Some(row), true, None);
             return Some(PressedOn::Row);
         }
         self.is_on(at).then_some(PressedOn::Ground)
@@ -297,5 +302,59 @@ impl CommandList {
     /// The button came up. True when it held the list's scrollbar.
     pub fn release(&mut self) -> bool {
         self.scroll.release(now())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, px, size};
+
+    /// Three rows of a list, 30 points each.
+    fn list() -> CommandList {
+        let row = |at: f32| Bounds::new(point(px(0.), px(at * 30.)), size(px(200.), px(30.)));
+        let all = Bounds::new(Point::default(), size(px(200.), px(90.)));
+        CommandList {
+            rows: (0..3).map(|at| row(at as f32)).collect(),
+            frame: Some(all),
+            view: all,
+            ..CommandList::default()
+        }
+    }
+
+    fn at(row: f32) -> Point<Pixels> {
+        point(px(20.), px(row * 30. + 15.))
+    }
+
+    /// The person went to "Deny" with the keys, and the mouse, nudged over "Always allow", made
+    /// that the row they went to.
+    #[test]
+    fn a_pointer_that_rests_on_a_row_has_chosen_nothing() {
+        let mut list = list();
+        list.step(true);
+        list.step(true);
+        assert_eq!((list.lit(), list.chosen()), (2, true));
+        list.point(at(1.));
+        assert_eq!((list.lit(), list.chosen()), (1, false));
+        list.point(at(9.));
+        assert_eq!((list.lit(), list.chosen()), (2, true), "it left");
+    }
+
+    #[test]
+    fn a_row_pressed_stays_the_one_gone_to_as_the_pointer_leaves() {
+        let mut list = list();
+        list.lit = None;
+        list.point(at(1.));
+        assert_eq!(list.press(at(1.)), Some(PressedOn::Row));
+        list.point(at(9.));
+        assert_eq!((list.lit, list.chosen()), (Some(1), true));
+    }
+
+    #[test]
+    fn with_no_row_lit_down_goes_to_the_first() {
+        let mut list = list();
+        list.lit = None;
+        list.step(true);
+        assert_eq!((list.lit, list.chosen()), (Some(0), true));
     }
 }

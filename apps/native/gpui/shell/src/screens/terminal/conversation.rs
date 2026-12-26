@@ -487,8 +487,8 @@ impl Shown {
     /// the box. True when something was said.
     ///
     /// While the list shows what the agent asks, the row lit answers it, and what is typed
-    /// stays in the box unless it was the answer. With words in the box, it gives the agent
-    /// leave only by a row the person went to (`CommandList::chosen`). While it shows commands,
+    /// stays in the box unless it was the answer. With words in the box, no row is lit but one
+    /// the person went to (`CommandList::chosen`), or the one that says them. While it shows commands,
     /// the one lit is what is said; an option with no value yet is typed out instead, and the
     /// list offers its values.
     ///
@@ -1749,6 +1749,11 @@ impl Shown {
         self.message.update(cx, |field, cx| {
             microphone::put_in(field, words, window, cx);
         });
+        // The box tells of the words only after this turn, and they are no choice of the row
+        // the person looked at before they spoke.
+        if !words.trim().is_empty() {
+            self.list.start_over();
+        }
         match then {
             Then::Wait => {}
             // Nothing was heard, which answers nothing the agent asks.

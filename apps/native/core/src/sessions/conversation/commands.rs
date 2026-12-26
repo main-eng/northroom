@@ -513,11 +513,13 @@ pub enum Lead {
     Still,
 }
 
-/// How the list stands: the row lit, how far its rows are scrolled in points, and what moved
-/// it last. The shell keeps it and says it again at each draw.
+/// How the list stands: the row lit, whether the person went to it themself, how far its rows
+/// are scrolled in points, and what moved it last. The shell keeps it and says it again at each
+/// draw. No row is lit while Return would pick none, but one the pointer is on: a press picks it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
-    pub lit: usize,
+    pub lit: Option<usize>,
+    pub chosen: bool,
     pub scrolled: f64,
     pub lead: Lead,
 }
@@ -525,7 +527,8 @@ pub struct Place {
 impl Place {
     /// A list from its first row, unscrolled, as it opens.
     pub const TOP: Self = Self {
-        lit: 0,
+        lit: Some(0),
+        chosen: false,
         scrolled: 0.0,
         lead: Lead::Keys,
     };
@@ -546,9 +549,9 @@ pub struct Menu {
     pub length: f64,
     /// The rows that show, wholly or in part, from the first of them, each cut to `view`.
     pub rows: Vec<Frame>,
-    /// The first row that shows, the one lit, and how far the rows are scrolled.
+    /// The first row that shows, the one lit, if any, and how far the rows are scrolled.
     pub first: usize,
-    pub lit: usize,
+    pub lit: Option<usize>,
     pub scrolled: f64,
 }
 
@@ -591,7 +594,8 @@ pub fn lay_out(
     (across, bottom): (f64, f64),
     measure: &mut Measure,
 ) -> Option<Menu> {
-    let lit = place.lit.min(found.len().checked_sub(1)?);
+    let last = found.len().checked_sub(1)?;
+    let lit = place.lit.map(|lit| lit.min(last));
     let wide = (across - (AROUND + WORDS_IN) * 2.0).max(0.0);
     let heading = match lists {
         Lists::Commands => None,
@@ -652,7 +656,7 @@ pub fn lay_out(
         if row.y >= view.y + view.height {
             break;
         }
-        if at == lit {
+        if lit == Some(at) {
             row_marks.push(fill(row, CORNERS - AROUND, Token::Foreground, 0.08));
         }
         if lists != Lists::Commands {
@@ -679,12 +683,17 @@ pub fn lay_out(
 /// some, as `place` has them with `lit` lit: never past either end, and as what moved the
 /// list last has them (`Lead`). The keys scroll only as far as brings the row lit into view,
 /// as a list scrolls to its selection; the pointer lights the row under it.
-fn scrolled_to(place: Place, lit: usize, count: usize, view: Frame) -> (usize, f64) {
+fn scrolled_to(
+    place: Place,
+    lit: Option<usize>,
+    count: usize,
+    view: Frame,
+) -> (Option<usize>, f64) {
     let most = (count as f64 * ROW - view.height).max(0.0);
     let scrolled = place.scrolled.clamp(0.0, most);
     match place.lead {
         Lead::Keys => {
-            let top = lit as f64 * ROW;
+            let top = lit.unwrap_or(0) as f64 * ROW;
             (lit, scrolled.min(top).max(top + ROW - view.height))
         }
         Lead::Pointer { x, y } => {
@@ -692,7 +701,7 @@ fn scrolled_to(place: Place, lit: usize, count: usize, view: Frame) -> (usize, f
             let down = y >= view.y && y < view.y + view.height;
             let under = ((y - view.y + scrolled) / ROW) as usize;
             match across && down && under < count {
-                true => (under, scrolled),
+                true => (Some(under), scrolled),
                 false => (lit, scrolled),
             }
         }
@@ -1072,7 +1081,8 @@ mod tests {
     /// The list's place with row `lit` lit by the keys, scrolled `scrolled` points.
     fn keys(lit: usize, scrolled: f64) -> Place {
         Place {
-            lit,
+            lit: Some(lit),
+            chosen: true,
             scrolled,
             lead: Lead::Keys,
         }
@@ -1108,7 +1118,7 @@ mod tests {
         let menu =
             lay_out(&found, Lists::Commands, keys(1, 0.0), room, &mut measure).expect("a list");
         assert_eq!(menu.rows.len(), 6);
-        assert_eq!((menu.first, menu.lit), (0, 1));
+        assert_eq!((menu.first, menu.lit), (0, Some(1)));
         let bottom = menu.frame.y + menu.frame.height;
         assert!((bottom - (500.0 - UNDER)).abs() < 0.01);
         assert!(menu
@@ -1121,7 +1131,7 @@ mod tests {
         assert_eq!(&row_texts(&menu)[..2], ["/model", "Model: Smart"]);
         // Lit past the end is the last; nothing to list is no list.
         let past = lay_out(&found, Lists::Commands, keys(9, 0.0), room, &mut measure);
-        assert_eq!(past.expect("a list").lit, 5);
+        assert_eq!(past.expect("a list").lit, Some(5));
         assert_eq!(
             lay_out(&[], Lists::Commands, keys(0, 0.0), room, &mut measure),
             None
@@ -1130,7 +1140,10 @@ mod tests {
         // More than fit: scrolled only as far as brings the lit one in view.
         let many = many();
         let menu = lay_out(&many, Lists::Commands, keys(9, 0.0), room, &mut measure).unwrap();
-        assert_eq!((menu.rows.len(), menu.first, menu.lit), (ROWS_MOST, 2, 9));
+        assert_eq!(
+            (menu.rows.len(), menu.first, menu.lit),
+            (ROWS_MOST, 2, Some(9))
+        );
         assert!((menu.scrolled - 2.0 * ROW).abs() < 0.01);
         assert!((menu.length - 12.0 * ROW).abs() < 0.01);
         assert!((menu.view.height - ROWS_MOST as f64 * ROW).abs() < 0.01);
@@ -1162,7 +1175,7 @@ mod tests {
         // Scrolled part of a row: the first shows in part, cut at the top, and so does the
         // one under the last whole row, cut at the bottom.
         let menu = lay_out(&many, Lists::Commands, keys(3, 45.0), room, &mut measure).unwrap();
-        assert_eq!((menu.first, menu.lit), (1, 3));
+        assert_eq!((menu.first, menu.lit), (1, Some(3)));
         assert!((menu.scrolled - 45.0).abs() < 0.01);
         assert_eq!(menu.rows.len(), ROWS_MOST + 1);
         let (top, last) = (menu.rows[0], menu.rows[ROWS_MOST]);
@@ -1192,24 +1205,26 @@ mod tests {
             .unwrap()
             .view;
         let pointer = |lit: usize, scrolled: f64, x: f64, y: f64| Place {
-            lit,
+            lit: Some(lit),
+            chosen: false,
             scrolled,
             lead: Lead::Pointer { x, y },
         };
         // Scrolled 75 points: 10 points down the view is 85 points down the rows, the third.
         let place = pointer(0, 75.0, view.x + 20.0, view.y + 10.0);
         let menu = lay_out(&many, Lists::Commands, place, room, &mut measure).unwrap();
-        assert_eq!(menu.lit, 2);
+        assert_eq!(menu.lit, Some(2));
         // The lit row was scrolled away, and is not scrolled back.
         assert!((menu.scrolled - 75.0).abs() < 0.01);
         // Nothing leading, the lit row stays lit and out of view.
         let still = Place {
-            lit: 0,
+            lit: Some(0),
+            chosen: false,
             scrolled: 75.0,
             lead: Lead::Still,
         };
         let menu = lay_out(&many, Lists::Commands, still, room, &mut measure).unwrap();
-        assert_eq!((menu.lit, menu.scrolled, menu.first), (0, 75.0, 2));
+        assert_eq!((menu.lit, menu.scrolled, menu.first), (Some(0), 75.0, 2));
         // Off the rows, or past the last, the row lit stays lit.
         for (x, y) in [
             (view.x + 20.0, view.y - 2.0),
@@ -1225,7 +1240,7 @@ mod tests {
                 &mut measure,
             );
             let menu = menu.expect("a list");
-            assert_eq!((menu.lit, menu.scrolled), (4, 75.0), "({x}, {y})");
+            assert_eq!((menu.lit, menu.scrolled), (Some(4), 75.0), "({x}, {y})");
         }
         // A list that is not scrolled lights the row under the pointer as it is drawn.
         let few = &many[..3];
@@ -1234,7 +1249,7 @@ mod tests {
             .view;
         let place = pointer(0, 0.0, view.x + 20.0, view.y + ROW * 2.5);
         let menu = lay_out(few, Lists::Commands, place, room, &mut measure).unwrap();
-        assert_eq!((menu.lit, menu.scrolled), (2, 0.0));
+        assert_eq!((menu.lit, menu.scrolled), (Some(2), 0.0));
     }
 
     #[test]

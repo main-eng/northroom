@@ -645,10 +645,10 @@ pub struct Commands {
     pub length: f64,
     /// Rows that show, the same way, each cut to `view`. A press in one picks it.
     pub rows: Vec<NrRect>,
-    /// The first row that shows, the one lit and how far the rows are scrolled, which the
-    /// shell keeps and says again (`commands::Place`).
+    /// The first row that shows, the one lit, if any, and how far the rows are scrolled, which
+    /// the shell keeps and says again (`commands::Place`).
     pub first: usize,
-    pub lit: usize,
+    pub lit: Option<usize>,
     pub scrolled: f64,
     /// The rows are the choices the agent gives with what it asks: picking one answers it
     /// (`conversation_answer`). It asks them anew: they are listed from the first, whatever

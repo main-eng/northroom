@@ -208,6 +208,13 @@ impl Answering {
         Some((question.map(|question| question.text.clone()), listed))
     }
 
+    /// Which of the rows listed gives what is `typed` in the message box as the answer to the
+    /// question of `questions` asked now, when it takes that.
+    pub fn in_words(&self, questions: &[Question], typed: &str) -> Option<usize> {
+        let rows = rows(questions.get(self.answered), typed);
+        rows.iter().position(|row| matches!(row, Row::Own))
+    }
+
     fn row(&self, row: Row, question: Option<&Question>, typed: &str) -> Listed {
         let ticked = |name: &str, ticked: bool| {
             if !ticked {
