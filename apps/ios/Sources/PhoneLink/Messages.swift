@@ -976,6 +976,9 @@ public enum Tell: Equatable, Sendable {
     case liveChanged(live: String, reload: Bool)
     /// The page (Markdown) `file` as blocks.
     case blocks(file: String, PageBlocks)
+    /// Someone else changed the page `file`, which this device has open. Only from a computer whose
+    /// `can` lists `blocks-changed`.
+    case blocksChanged(file: String)
     /// `file` is no page of the drive that may be typed in.
     case noBlocks(file: String)
     /// `file`'s text in its colours, as it was `units` UTF-16 units long when it was read.
@@ -1195,6 +1198,9 @@ public enum Tell: Equatable, Sendable {
         case ("blocks", _, _):
             guard let file = wire.file, let page = PageBlocks(data) else { return nil }
             self = .blocks(file: file, page)
+        case ("blocks-changed", _, _):
+            guard let file = wire.file else { return nil }
+            self = .blocksChanged(file: file)
         case ("no-blocks", _, _):
             guard let file = wire.file else { return nil }
             self = .noBlocks(file: file)

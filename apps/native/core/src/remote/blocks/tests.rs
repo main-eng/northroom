@@ -295,6 +295,42 @@ fn what_someone_else_wrote_meanwhile_is_merged_in_and_the_blocks_keep_their_ids(
 }
 
 #[test]
+fn a_change_by_someone_else_is_said_once_and_what_the_device_types_is_none() {
+    let drive = Drive::with("Work.md", "One\n\nTwo\n");
+    let mut pages = Pages::default();
+    let sent = pages.look(DEVICE, "Work.md", None, None, &drive).unwrap();
+    let ids: Vec<String> = blocks(&sent).iter().map(|block| block.id.clone()).collect();
+    assert!(pages.changed(&DEVICE).is_empty());
+    pages
+        .edit(DEVICE, "Work.md", 1, &[typed(&ids[0], 3, 3, "!")], &drive)
+        .unwrap();
+    assert!(pages.changed(&DEVICE).is_empty(), "the device typed it");
+    // The agent rewrites the very block the person is typing in: until the device asks, the page
+    // stays as it has it, so the words it sends still find their block.
+    drive.write("Work.md", "Another beginning\n\nTwo\n");
+    assert_eq!(pages.changed(&DEVICE), ["Work.md"]);
+    assert!(pages.changed(&DEVICE).is_empty(), "said once");
+    pages
+        .edit(
+            DEVICE,
+            "Work.md",
+            2,
+            &[typed(&ids[0], 4, 4, " more")],
+            &drive,
+        )
+        .unwrap();
+    let text = drive.text("Work.md");
+    assert!(
+        text.contains("Another beginning") && text.contains("One! more"),
+        "both are kept: {text}"
+    );
+    assert!(pages.changed(&DEVICE).is_empty());
+    std::fs::remove_file(drive.folder.path().join("Work.md")).unwrap();
+    assert_eq!(pages.changed(&DEVICE), ["Work.md"]);
+    assert!(pages.changed(&[8; 32]).is_empty(), "another device's");
+}
+
+#[test]
 fn a_batch_sent_again_after_the_link_came_back_is_not_made_twice() {
     let drive = Drive::with("Again.md", "Hi\n");
     let mut pages = Pages::default();

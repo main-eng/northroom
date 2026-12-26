@@ -781,6 +781,67 @@ final class LivePageTests: XCTestCase {
     }
 }
 
+/// A page (Markdown) open on the phone while someone else writes to its file: it shows what they
+/// wrote by itself, and what is being typed on the phone stays.
+///
+/// Needs `TEST_RUNNER_NR_PAIR_LINK`, and `TEST_RUNNER_NR_DRIVE`, the path of a scratch drive, where
+/// the test makes `Shared page.md` and writes to it: in a simulator, which reaches its Mac's files.
+final class SharedPageTests: XCTestCase {
+    @MainActor
+    func testAnOpenPageShowsWhatSomeoneElseWrites() throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let link = given["NR_PAIR_LINK"], let url = URL(string: link), let drive = given["NR_DRIVE"]
+        else { throw XCTSkip("no pairing link or drive given") }
+        continueAfterFailure = false
+        let file = URL(filePath: drive).appending(path: "Shared page.md")
+        try "First line\n\nSecond line\n".write(to: file, atomically: true, encoding: .utf8)
+        let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES"]
+        app.launch()
+        XCUIDevice.shared.system.open(url)
+        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        if open.waitForExistence(timeout: 5) { open.tap() }
+        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
+        app.buttons["Files"].tap()
+        let row = app.cells.staticTexts["Shared page"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the page is listed")
+        row.tap()
+        let first = words("First line", in: app)
+        XCTAssertTrue(first.waitForExistence(timeout: 15), "the page is open")
+
+        try "First line\n\nSecond line\n\nThird, by the agent\n"
+            .write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertTrue(words("Third, by the agent", in: app).waitForExistence(timeout: 5))
+        keep("shared 1 a line came")
+
+        // The agent rewrites the very line that is being typed in, before the phone sent any of it.
+        first.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+        app.typeText(", typed here")
+        try "First of all\n\nSecond line\n\nThird, by the agent\n"
+            .write(to: file, atomically: true, encoding: .utf8)
+        app.typeText(" and there")
+        XCTAssertTrue(words("typed here and there", in: app).waitForExistence(timeout: 5))
+        XCTAssertTrue(words("First of all", in: app).waitForExistence(timeout: 5), "both are kept")
+        keep("shared 2 both wrote")
+        let held = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(held.contains("typed here and there") && held.contains("First of all"), held)
+    }
+
+    /// The text view whose words hold `text`.
+    @MainActor
+    private func words(_ text: String, in app: XCUIApplication) -> XCUIElement {
+        app.textViews.matching(NSPredicate(format: "value CONTAINS %@", text)).firstMatch
+    }
+
+    @MainActor
+    private func keep(_ name: String) {
+        let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        picture.name = name
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
+}
+
 /// The computer's Home on the phone, against a running Northroom with pages pinned: they run, one
 /// opens a file of the drive and one a website when pressed, and one hears of a change made on
 /// the computer.

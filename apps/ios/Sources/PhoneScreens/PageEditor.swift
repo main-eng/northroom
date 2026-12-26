@@ -21,8 +21,9 @@ struct PageEditor: View {
         }
         .task(id: item.id) {
             page = phone.openTypedPage(item.id)
-            // A change someone else makes to the file shows while the page is open.
-            while !Task.isCancelled {
+            // A change someone else makes to the file shows while the page is open: the computer
+            // says so, and one from before is asked.
+            while !Task.isCancelled, !phone.tellsOfPages {
                 try? await Task.sleep(for: Phone.pageLook)
                 phone.lookAgain(at: item.id)
             }

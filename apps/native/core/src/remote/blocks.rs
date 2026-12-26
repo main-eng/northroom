@@ -15,6 +15,7 @@
 
 use crate::page::edit::{Caret, History, Kind, Landing};
 use crate::page::inline::{self, Mark};
+use crate::page::watch::Reads;
 use crate::page::{BlockKind, Page};
 use crate::remote::colours::{self, Budget, Colours, Grounds};
 use crate::remote::devices::Key;
@@ -599,6 +600,8 @@ struct Open {
     name: String,
     /// What the file held when the page last read or wrote it.
     base: String,
+    /// When the file was written, as last looked at.
+    looks: Reads,
     /// The page with the ids the device was sent.
     page: Page,
     revision: u64,
@@ -671,6 +674,8 @@ impl Open {
 
     fn read(file: &str, files: &dyn PageFiles) -> Result<Self, Unread> {
         let path = files.page_path(file).ok_or(Unread::NoPage)?;
+        // Looked at before it is read, so what is written between the two is a change.
+        let looks = Reads::new(&path);
         let base = read_text(&path)?;
         let name = path
             .file_stem()
@@ -682,6 +687,7 @@ impl Open {
             path,
             name,
             base,
+            looks,
             revision: 1,
             next_batch: None,
             history: History::default(),
@@ -709,6 +715,12 @@ impl Open {
             self.history.clear();
             self.revision += 1;
         }
+    }
+
+    /// Whether the file holds something else than the page since the last look, so that what the
+    /// device typed itself is no change.
+    fn moved_on(&mut self) -> bool {
+        self.looks.changed() && read_text(&self.path).map_or(true, |text| text != self.base)
     }
 
     /// A batch is acknowledged only once its changes are on disk. Keep the old page, ids
@@ -848,6 +860,14 @@ impl Pages {
         let landing = open.edit(steps, files)?;
         open.next_batch = Some(following);
         Ok(open.sent(None, landing))
+    }
+
+    /// The pages `device` has open whose files someone else changed, each change said once. They
+    /// stay as the device has them until it asks: the steps it is typing name their blocks.
+    pub fn changed(&mut self, device: &Key) -> Vec<String> {
+        let open = self.open.get_mut(device).into_iter().flatten();
+        open.filter_map(|page| page.moved_on().then(|| page.file.clone()))
+            .collect()
     }
 
     /// `device` left the page `file`.

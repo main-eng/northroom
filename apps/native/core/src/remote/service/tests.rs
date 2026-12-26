@@ -1217,7 +1217,7 @@ fn a_welcome_says_which_newer_messages_this_computer_takes() {
     let told = String::from_utf8(welcome().encoded()).unwrap();
     assert!(told.starts_with(r#"{"type":"welcome","host":"Mac","version":""#));
     assert!(
-        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","charts","models","log","order","lanes","folders","hear","compose"]}"#)
+        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","charts","models","log","order","lanes","folders","hear","blocks-changed","compose"]}"#)
     );
 }
 
@@ -2002,6 +2002,49 @@ fn a_page_is_typed_in_as_blocks_and_a_batch_sent_again_on_a_new_link_is_made_onc
     assert!(fixture
         .ask(2, r#"{"type":"close-blocks","file":"notes"}"#)
         .is_empty());
+}
+
+#[test]
+fn a_page_someone_else_changes_is_told_to_every_link_of_the_device_that_has_it_open() {
+    let mut fixture = fixture(&[]);
+    let path = fixture._folder.path().join("Notes.md");
+    std::fs::write(&path, "First line\n").unwrap();
+    fixture
+        .desk
+        .page_files
+        .borrow_mut()
+        .insert("notes".into(), path.clone());
+    fixture.paired(1);
+    fixture.ask(1, r#"{"type":"blocks","file":"notes"}"#);
+    // The device changed networks: its old link is not known to be gone yet.
+    fixture.service.opened(2, PHONE);
+    fixture.ask(2, r#"{"type":"hello"}"#);
+    assert!(fixture.service.changes(&fixture.desk).is_empty());
+    std::fs::write(&path, "First line, by the agent\n").unwrap();
+    let told = |link| {
+        Out::Tell(
+            link,
+            Tell::BlocksChanged {
+                file: "notes".into(),
+            },
+        )
+    };
+    let out = fixture.service.changes(&fixture.desk);
+    assert_eq!(out, [told(1), told(2)]);
+    let [Out::Tell(_, tell), _] = out.as_slice() else {
+        panic!("{out:?}");
+    };
+    assert_eq!(
+        String::from_utf8(tell.encoded()).unwrap(),
+        r#"{"type":"blocks-changed","file":"notes"}"#
+    );
+    assert!(
+        fixture.service.changes(&fixture.desk).is_empty(),
+        "told once"
+    );
+    fixture.ask(2, r#"{"type":"close-blocks","file":"notes"}"#);
+    std::fs::write(&path, "Written once it was left\n").unwrap();
+    assert!(fixture.service.changes(&fixture.desk).is_empty());
 }
 
 #[test]

@@ -29,7 +29,7 @@ use crate::sessions::history::{Part, Which};
 use crate::sessions::starts::Starts;
 use crate::sessions::{self, Running};
 use crate::terminal::cells::GridSize;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -2163,7 +2163,7 @@ impl Service {
             .map(|(link, _)| *link)
             .collect();
         paired.sort_unstable();
-        let mut out = Vec::new();
+        let mut out = self.tell_pages(&paired);
         for link in paired {
             out.extend(self.tell_sessions(link, desk));
             out.extend(self.show_drive(link, desk));
@@ -2177,6 +2177,28 @@ impl Service {
             let search = linked.and_then(|linked| linked.search.as_mut());
             let grew = search.filter(|search| search.walk.grew_since(search.ranked));
             out.extend(grew.map(|search| Out::Tell(link, search.answer())));
+        }
+        out
+    }
+
+    /// Which of the pages that the devices of `links` type in someone else changed. A device can
+    /// have two links for a while, as when it changed networks: each is told, since only one of
+    /// them still reaches it.
+    fn tell_pages(&mut self, links: &[u64]) -> Vec<Out> {
+        let mut devices: BTreeMap<Key, Vec<u64>> = BTreeMap::new();
+        for link in links {
+            devices
+                .entry(self.links[link].peer)
+                .or_default()
+                .push(*link);
+        }
+        let mut out = Vec::new();
+        for (device, links) in devices {
+            for file in self.pages.changed(&device) {
+                let told =
+                    |link: &u64| Out::Tell(*link, Tell::BlocksChanged { file: file.clone() });
+                out.extend(links.iter().map(told));
+            }
         }
         out
     }

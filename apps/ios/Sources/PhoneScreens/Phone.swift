@@ -600,6 +600,7 @@ public final class Phone {
         case .fetched(let live, let piece): liveViews[live]?.view?.take(piece)
         case .liveChanged(let live, let reload): liveViews[live]?.view?.changed(reload: reload)
         case .blocks(let file, let page): tookBlocks(page, of: file)
+        case .blocksChanged(let file): lookAgain(at: file)
         case .noBlocks(let file): refusedBlocks(file)
         case .colours(let file, let units, let colours):
             colouredFiles[file] = .coloured(units: units, colours)

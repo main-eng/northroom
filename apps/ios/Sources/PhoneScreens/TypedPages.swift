@@ -8,8 +8,11 @@ extension Phone {
     /// from before has a page typed in as it is written.
     public var typesPages: Bool { can.contains("blocks") }
 
-    /// How often an open page asks whether its file changed while nothing typed here is on its
-    /// way, as a session's history is asked for while it works.
+    /// Whether the computer says when a page open here changed. One from before that is asked again
+    /// and again.
+    var tellsOfPages: Bool { can.contains("blocks-changed") }
+
+    /// How often such a computer is asked whether an open page changed.
     static let pageLook: Duration = .seconds(2)
 
     /// The page `file`, asked for when it is not open here yet.
@@ -56,7 +59,8 @@ extension Phone {
         }
     }
 
-    /// Asks whether the page `file` changed, when nothing typed here is on its way.
+    /// Asks what the page `file` is now, when nothing typed here is on its way: the answer to that
+    /// brings what others changed too.
     public func lookAgain(at file: String) {
         guard let page = typedPages[file], let revision = page.revision,
             page.unanswered().isEmpty, !page.hasBatch(paused: true)

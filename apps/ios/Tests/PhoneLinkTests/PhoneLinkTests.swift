@@ -466,6 +466,8 @@ struct PhoneLinkTests {
         #expect(steps[3]["do"] as? String == "undo")
         #expect(text(.blocks(file: "f1", revision: 3)) == #"{"file":"f1","revision":3,"type":"blocks"}"#)
         #expect(text(.closeBlocks(file: "f1")) == #"{"file":"f1","type":"close-blocks"}"#)
+        #expect(
+            Tell(Data(#"{"type":"blocks-changed","file":"f1"}"#.utf8)) == .blocksChanged(file: "f1"))
         let told = Data(
             #"{"type":"blocks","file":"f1","revision":4,"title":"Plan","titled":true,"blocks":[{"id":"a1","kind":"todo","indent":1,"checked":true,"text":"Done it","marks":[{"from":0,"to":4,"bold":true}]},{"id":"b2","kind":"table","rows":[[{"text":"Item"}]]},{"id":"c3","kind":"sketch"}],"batch":2,"landing":{"block":"a1","at":4},"undo":true,"redo":false}"#
                 .utf8)

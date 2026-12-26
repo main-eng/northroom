@@ -150,6 +150,8 @@ agent does and sees the open app follow. Use a scratch drive: it deletes that fi
 it down and up again, writes another order as an agent does, and deletes that file too.
 `ComeBackTests` leaves the app with words half typed and comes back to them under the lock, with a face
 it shows the simulator.
+`SharedPageTests` needs `TEST_RUNNER_NR_DRIVE`, the path of a scratch drive: it writes `Shared page.md`
+there as an agent does while the page is open and typed in on the phone.
 `ThemeTests` needs `TEST_RUNNER_NR_SETTINGS`, the path of that Northroom's settings file (with
 `NR_WORKSPACE` and `NR_METADATA`, `settings.json` in the latter). It writes over it: three themes and
 both modes, each of which the open app takes on.

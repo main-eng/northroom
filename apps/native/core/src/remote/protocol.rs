@@ -607,8 +607,12 @@ impl From<Given> for GivenFields {
 pub const CAN: &[&str] = &[
     "end", "start-in", "write", "change", "notify", "history", "decide", "message", "upload",
     "live", "resolve", "answer", "blocks", "source", "colours", "charts", "models", "log", "order",
-    LANES, FOLDERS, "hear", "compose",
+    LANES, FOLDERS, "hear", CHANGES, "compose",
 ];
+
+/// That a computer says when a page a device has open changed (`Tell::BlocksChanged`), so the
+/// device need not ask.
+const CHANGES: &str = "blocks-changed";
 
 /// That a computer takes a link's lanes (`northroom_link::Client::open_lanes`).
 pub const LANES: &str = "lanes";
@@ -1267,6 +1271,11 @@ pub enum Tell {
         landing: Option<Landed>,
         undo: bool,
         redo: bool,
+    },
+    /// Someone else changed the page `file`, which the device has open: it asks for the blocks
+    /// once nothing typed there is on its way.
+    BlocksChanged {
+        file: String,
     },
     /// `file` is no page of the drive that may be typed in.
     NoBlocks {
