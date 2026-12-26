@@ -1334,3 +1334,67 @@ fn a_program_a_folder_holds_is_not_run_as_the_agent_s_runner() {
     assert_eq!(bridge.end(), 0);
     assert!(!ran.exists());
 }
+
+/// The agents a person can pick as they first open the app, by the registry's ids.
+const REAL: [&str; 7] = [
+    "claude-acp",
+    "codex-acp",
+    "antigravity-acp",
+    "gemini",
+    "grok-build",
+    "opencode",
+    "github-copilot-cli",
+];
+
+/// The agents themselves, got ready on a computer that has never had one, nor Node: each is
+/// fetched and started, and then waits for the person to sign in or is ready. It takes the
+/// network and about a gigabyte, so it is run by name:
+/// `cargo test --test bridge -- --ignored --nocapture real_agents`.
+#[test]
+#[ignore = "fetches the real agents"]
+fn real_agents_are_got_ready_on_a_computer_with_nothing_installed() {
+    let mut failed = Vec::new();
+    for agent in REAL {
+        let computer = tempfile::tempdir().expect("folder");
+        let [kept, home] = ["kept", "home"].map(|name| computer.path().join(name));
+        let [roaming, local] = ["Roaming", "Local"].map(|name| home.join("AppData").join(name));
+        for folder in [&kept, &roaming, &local] {
+            fs::create_dir_all(folder).expect("folder");
+        }
+        let system = match std::env::var_os("SystemRoot") {
+            Some(root) => Path::new(&root).join("System32").into_os_string(),
+            None => "/usr/bin:/bin:/usr/sbin:/sbin".into(),
+        };
+        let begun = std::time::Instant::now();
+        let mut child = Command::new(BRIDGE)
+            .args([PREPARES, agent, KEEPS_IN])
+            .arg(&kept)
+            .env("PATH", system)
+            .envs([("HOME", &home), ("USERPROFILE", &home)])
+            .envs([("APPDATA", &roaming), ("LOCALAPPDATA", &local)])
+            .env_remove("CLAUDE_CODE_EXECUTABLE")
+            .current_dir(&kept)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("the bridge starts");
+        // Its input stays open: closed, it takes the app for gone.
+        let orders = child.stdin.take();
+        let said = BufReader::new(child.stdout.take().expect("its output"));
+        let stands = said
+            .lines()
+            .map_while(Result::ok)
+            .filter_map(|line| Stands::read(&line))
+            .find(|stands| !matches!(stands, Stands::Getting(_)));
+        drop(orders);
+        let _ = child.wait();
+        println!("{agent}: {stands:?} in {:?}", begun.elapsed());
+        if !matches!(
+            stands,
+            Some(Stands::Ready | Stands::SignedOut { why: None })
+        ) {
+            failed.push(agent);
+        }
+    }
+    assert!(failed.is_empty(), "not got ready: {failed:?}");
+}

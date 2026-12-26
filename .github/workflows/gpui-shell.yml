@@ -181,6 +181,14 @@ jobs:
         working-directory: apps/native/crates/northroom-bridge
         run: cargo test --release --locked -j 4 --no-fail-fast
 
+      - name: Get the real agents ready
+        # The agents as their makers publish them, each on a computer that never had one. A
+        # failure can be theirs or the network's: read which agent it names.
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        working-directory: apps/native/crates/northroom-bridge
+        run: cargo test --release --locked -j 4 --test bridge -- --ignored --nocapture real_agents
+
       - name: Test the scribe that writes down what is said
         # What the scribe and the app say to each other, on every platform (ADR-0022). Its
         # program, which builds transcribe.cpp from source with the runner's CMake, is built
