@@ -35,9 +35,9 @@ struct FileScreen: View {
                 LivePageView(page: page) { asked in
                     linked = phone.path(of: asked, from: item).map(LinkedFile.init)
                 }
-                // Its own ground runs to the foot of the screen. The web view keeps what it holds
-                // clear of there.
-                .ignoresSafeArea(edges: .bottom)
+                // Its own ground runs to the edges of the screen. The web view keeps what it holds
+                // clear of them.
+                .ignoresSafeArea(edges: .vertical)
             } else if typedAsLaidOut {
                 PageEditor(item: item)
             } else if phone.fetches[item.id] != nil {
@@ -48,20 +48,13 @@ struct FileScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onGround()
-        // A tab says which file this is.
-        .modifier(Barless(on: inTab && !undoes))
-        .navigationTitle(item.title)
-        #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(inTab ? .automatic : .hidden, for: .tabBar)
-        #endif
         .safeAreaInset(edge: .bottom, spacing: 0) { TypeOverBar(file: item.id) }
+        .modifier(Alone(inTab: inTab))
+        .navigationTitle(item.title)
         .navigationDestination(item: $linked) { LinkedScreen(file: $0) }
-        .toolbar {
-            if undoes {
-                Button("Undo", systemImage: "arrow.uturn.backward") { phone.takeBack(in: item.id) }
-                    .disabled(phone.typedPages[item.id]?.holding == true)
-            }
+        .toolbar { if !inTab { undo } }
+        .overlay(alignment: .topTrailing) {
+            if inTab { undo.labelStyle(.iconOnly).modifier(Floating()).padding(.horizontal, 12) }
         }
         .task {
             if FileScreen.isWebPage(item), phone.runsLivePages {
@@ -115,8 +108,13 @@ struct FileScreen: View {
         }
     }
 
-    /// Whether the file took a change here to take back: the one thing its bar ever offers.
-    private var undoes: Bool { phone.canTakeBack(in: item.id) }
+    /// Takes back the last change made here, once there is one: all a file ever offers.
+    @ViewBuilder private var undo: some View {
+        if phone.canTakeBack(in: item.id) {
+            Button("Undo", systemImage: "arrow.uturn.backward") { phone.takeBack(in: item.id) }
+                .disabled(phone.typedPages[item.id]?.holding == true)
+        }
+    }
 
     /// Whether the file is a 3D model the computer draws.
     private var isModel: Bool {
@@ -149,6 +147,31 @@ struct FileScreen: View {
                 .padding(40)
         case nil: ProgressView()
         }
+    }
+}
+
+/// The room a file has: all of the screen but the bar of its tab, or all of it with a way back that
+/// floats.
+struct Alone: ViewModifier {
+    let inTab: Bool
+
+    func body(content: Content) -> some View {
+        if inTab { content.modifier(Barless()).overBar() } else { content.headless() }
+    }
+}
+
+/// A round button of glass on a screen with no bar, as the system's bar has them.
+private struct Floating: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(iOS)
+            if #available(iOS 26, *) {
+                content.buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large)
+            } else {
+                content.buttonStyle(.bordered).buttonBorderShape(.circle).background(.bar, in: Circle())
+            }
+        #else
+            content
+        #endif
     }
 }
 

@@ -51,11 +51,11 @@ struct TerminalScreen: View {
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
         }
-        .navigationTitle(running?.name ?? "")
+        .navigationTitle(running.map(Phone.title) ?? "")
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar(.hidden, for: .tabBar)
         #endif
+        .barless()
         .toolbar {
             if let conversation {
                 Button("Conversation", systemImage: "text.bubble", action: conversation)

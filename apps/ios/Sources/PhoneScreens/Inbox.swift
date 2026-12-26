@@ -178,6 +178,7 @@ private struct NeedsCard: View {
             Button(action: open) {
                 HStack {
                     Text("\(Phone.title(of: session)) needs you").font(.headline)
+                        .lineLimit(2).multilineTextAlignment(.leading)
                     Spacer()
                     Image(systemName: "chevron.right").font(.caption)
                 }
@@ -198,10 +199,13 @@ private struct WorkingRow: View {
     let session: Session
 
     var body: some View {
-        RowFrame(title: Phone.title(of: session), when: "Working", words: session.doing) {
+        RowFrame(title: Phone.title(of: session), when: "Working", words: words) {
             ProgressView().controlSize(.mini)
         }
     }
+
+    /// Where it works, or what it says when that is no task.
+    private var words: String { Phone.task(of: session) == nil ? session.doing : session.folder }
 }
 
 /// One row: a dot while it is unopened or needs the person, what it is called and when, and
@@ -214,7 +218,7 @@ private struct InboxRow: View {
 
     var body: some View {
         RowFrame(
-            title: note.name, when: note.at.formatted(.dateTime.hour().minute()), words: words,
+            title: title, when: note.at.formatted(.dateTime.hour().minute()), words: words,
             heavy: !note.read
         ) {
             Circle().fill(dot)
@@ -226,11 +230,16 @@ private struct InboxRow: View {
         return note.read ? .clear : skin.accent ?? .accentColor
     }
 
-    /// What the session said last, or what it came to and what was asked of it.
+    /// Its task as it is now, or as it was when the session ended.
+    private var title: String { running.map(Phone.title) ?? note.name }
+
+    /// Where it works and what it said last, or what it came to.
     private var words: String {
-        if !note.preview.isEmpty { return note.preview }
+        let place = running.flatMap(Phone.place)
+        if !note.preview.isEmpty { return [place, note.preview].compactMap { $0 }.joined(separator: " · ") }
         let doing = running.map(\.doing).flatMap { $0.isEmpty ? nil : $0 } ?? note.doing
-        return doing.isEmpty ? state : "\(state). \(doing)"
+        let more = doing.isEmpty || doing == title ? nil : doing
+        return [state, place, more].compactMap { $0 }.joined(separator: " · ")
     }
 
     private var state: String {

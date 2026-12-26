@@ -26,9 +26,7 @@ struct SessionScreen: View {
                 Reaching()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .onGround()
-                    #if os(iOS)
-                        .toolbar(.hidden, for: .tabBar)
-                    #endif
+                    .headless()
             default:
                 TerminalScreen(session: session, conversation: read || runningBridge ? { showing = .conversation } : nil)
             }
@@ -79,7 +77,9 @@ struct ConversationScreen: View {
     var body: some View {
         ScrollViewReader { reader in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                // Not a lazy stack: scrolled to where a part is about to leave, that one laid itself out
+                // without end, as Home's did, and the app stood still. Earlier parts come as asked for.
+                VStack(alignment: .leading, spacing: 14) {
                     if said.from > 0 {
                         Button("Earlier") {
                             held = said.from
@@ -123,10 +123,14 @@ struct ConversationScreen: View {
             }
         }
         .onGround()
-        .navigationTitle(running?.agent.isEmpty == false ? running?.agent ?? "" : running?.name ?? "")
+        .headless()
+        .navigationTitle(running.map(Phone.title) ?? "")
         #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(.hidden, for: .tabBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if let running { Titled(session: running) }
+                }
+            }
         #endif
         // Read as it comes on screen, and once more as the session comes to rest. A computer that
         // does not say what is new by itself is asked while the session works.
@@ -173,6 +177,26 @@ struct ConversationScreen: View {
             guard files.isEmpty else { throw DraftError.changed }
             phone.say(text, in: session)
         }
+    }
+}
+
+/// What a conversation is for and the folder it is in, beside the way back.
+private struct Titled: View {
+    let session: Session
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(Phone.title(of: session)).font(.subheadline.weight(.semibold))
+            if let place = Phone.place(of: session) {
+                Text(place).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .lineLimit(1)
+        .frame(maxWidth: 236, alignment: .leading)
+        .fixedSize()
+        .padding(.horizontal, 6)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 }
 

@@ -124,22 +124,35 @@ private struct ScreenGround: View {
 
 /// The ground of a screen again, over what scrolls under the clock.
 struct ClockGround: View {
+    /// How tall the system's bar under the clock is, when its buttons float: what scrolls shows round
+    /// them.
+    var buttons: CGFloat?
     @Environment(\.skin) private var skin
 
     var body: some View {
+        GeometryReader { room in
+            let top = room.safeAreaInsets.top
+            // A sheet begins under the clock.
+            let sheet = room.frame(in: .global).minY - top > 1
+            ground
+                .frame(height: buttons.map { sheet ? 0 : max(0, top - $0) } ?? top)
+                .offset(y: -top)
+        }
+        .frame(height: 0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var ground: some View {
         if skin.ground == nil {
-            Color.clear.frame(height: 0).background(.bar, ignoresSafeAreaEdges: .top)
+            Rectangle().fill(.bar)
         } else {
-            Color.clear.frame(height: 0).background {
-                ScreenGround()
-                    .mask {
-                        LinearGradient(
-                            stops: [.init(color: .black, location: 0.7), .init(color: .clear, location: 1)],
-                            startPoint: .top, endPoint: .bottom)
-                    }
-                    .ignoresSafeArea(edges: .top)
-            }
-            .allowsHitTesting(false)
+            ScreenGround()
+                .mask {
+                    LinearGradient(
+                        stops: [.init(color: .black, location: 0.7), .init(color: .clear, location: 1)],
+                        startPoint: .top, endPoint: .bottom)
+                }
         }
     }
 }

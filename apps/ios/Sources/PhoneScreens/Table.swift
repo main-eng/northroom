@@ -57,6 +57,7 @@ private struct SheetGrid: View {
     /// The row open whole, if one is.
     @State private var opened: Int?
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.floatingButtons) private var buttons
 
     /// The lines a cell of several words wraps onto before it is cut. A cell of one word, an id
     /// or a number, keeps to one line and is cut in its middle.
@@ -68,7 +69,10 @@ private struct SheetGrid: View {
 
     var body: some View {
         let rows = phone.rows[Phone.SheetKey(file: file, sheet: sheet)] ?? [:]
+        let over = buttons?.room ?? 0
+        let shown = buttons?.shown == true
         GeometryReader { space in
+            let top = space.frame(in: .global).minY
             ScrollView([.horizontal, .vertical]) {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                     Section {
@@ -82,10 +86,17 @@ private struct SheetGrid: View {
                         }
                     } header: {
                         line(head.columns.map { TableCell(text: $0, bold: true) }, row: nil)
-                            .onBar()
+                            // The names stand under the buttons that float, on a ground that reaches
+                            // up behind those, and right under the clock when they are away.
+                            .padding(.top, over).onBar().padding(.top, -over)
+                            .visualEffect { names, place in
+                                let least = shown ? top + over : top
+                                return names.offset(y: max(0, least - place.frame(in: .global).minY))
+                            }
                     }
                 }
                 .scrollTargetLayout()
+                .padding(.top, over)
                 // A short sheet starts at the top left, not in the middle.
                 .frame(
                     minWidth: space.size.width, minHeight: space.size.height, alignment: .topLeading)
@@ -101,6 +112,7 @@ private struct SheetGrid: View {
                 fit(rows, within: space.size.width)
             }
         }
+        .modifier(UnderButtons())
         .sheet(isPresented: Binding(get: { opened != nil }, set: { if !$0 { opened = nil } })) {
             RowCard(file: file, sheet: sheet, head: head, row: $opened).environment(phone)
         }

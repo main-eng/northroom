@@ -2,9 +2,9 @@ import PhoneLink
 import SwiftUI
 
 /// What a session's agent asks the person, answered here as on the computer: every choice it
-/// gives with a request for leave, in the order the computer lists them, or its questions one
-/// at a time. The answer goes to the computer, whose bridge answers the agent as if it had been
-/// pressed there. A computer from before offers a grant for this once and a rejection alone.
+/// gives with a request for leave, or its questions one at a time. The answer goes to the
+/// computer, whose bridge answers the agent as if it had been pressed there. A computer from before
+/// offers a grant for this once and a rejection alone.
 struct AskingView: View {
     let session: Session
     let asked: Asked
@@ -36,6 +36,8 @@ private struct LeaveView: View {
     let asked: Asked
     @Environment(Phone.self) private var phone
     @State private var inspecting = false
+    /// The lasting choice touched once.
+    @State private var sure: Int?
     @State private var busy = false
     @State private var error: String?
 
@@ -82,36 +84,58 @@ private struct LeaveView: View {
     /// Whether the card shows all there is to read: no step's holdings, and a short title.
     private var showsAll: Bool { (asked.detail ?? "").isEmpty && asked.title.count < 70 }
 
-    /// Every choice: two side by side where each name fits on its line, else one above
-    /// another, as three or more always are. The first is the one the computer lights: leave
-    /// for this once, or a choice that gives none.
+    /// Every choice, by its place in what the agent gives, which is what answers it. Those for this
+    /// once are side by side, the one the computer lights on the right, where the thumb is; where
+    /// their names don't fit so, and where there are more than two, one above another as the agent
+    /// has them. One that lasts stands apart under them.
     private var choices: some View {
-        Group {
-            if (asked.choices ?? []).count > 2 {
-                VStack(spacing: 8) { buttons(lines: 2) }
+        let all = Array((asked.choices ?? []).enumerated())
+        let once = all.filter { !$0.element.lasts }
+        return VStack(spacing: 4) {
+            if once.count > 2 {
+                VStack(spacing: 8) { ForEach(once, id: \.offset) { button($0, $1, lines: 2) } }
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { buttons(lines: 1) }
-                    VStack(spacing: 8) { buttons(lines: 2) }
+                    HStack(spacing: 8) { ForEach(once.reversed(), id: \.offset) { button($0, $1, lines: 1) } }
+                    VStack(spacing: 8) { ForEach(once, id: \.offset) { button($0, $1, lines: 2) } }
                 }
             }
+            ForEach(all.filter(\.element.lasts), id: \.offset) { lasting($0, $1) }
         }
         .controlSize(.large)
         .disabled(busy || phone.state != .connected)
     }
 
-    @ViewBuilder private func buttons(lines: Int) -> some View {
-        ForEach(Array((asked.choices ?? []).enumerated()), id: \.offset) { at, choice in
-            let button = Button {
-                pick(at)
-            } label: {
-                Text(choice.name).lineLimit(lines).frame(maxWidth: .infinity)
-            }
-            if at == 0 {
-                button.modifier(Filled())
-            } else {
-                button.buttonStyle(.bordered)
-            }
+    @ViewBuilder private func button(_ at: Int, _ choice: Asked.Choice, lines: Int) -> some View {
+        let button = Button {
+            pick(at)
+        } label: {
+            Text(choice.name).lineLimit(lines).frame(maxWidth: .infinity)
+        }
+        if at == 0 {
+            button.modifier(Filled())
+        } else {
+            button.buttonStyle(.bordered)
+        }
+    }
+
+    /// A choice that lasts is easy to touch by mistake and hard to take back, so it is touched twice.
+    private func lasting(_ at: Int, _ choice: Asked.Choice) -> some View {
+        Button {
+            if sure == at { pick(at) } else { sure = at }
+        } label: {
+            Text(sure == at ? choice.again : choice.name)
+                .font(.footnote.weight(sure == at ? .semibold : .regular))
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(sure == at ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+        .task(id: sure) {
+            // Not touched again, it was not meant.
+            guard sure == at, (try? await Task.sleep(for: .seconds(4))) != nil else { return }
+            sure = nil
         }
     }
 
@@ -126,6 +150,20 @@ private struct LeaveView: View {
                 error = "Couldn’t send this answer. Check the latest request on your computer."
             }
         }
+    }
+}
+
+extension Asked.Choice {
+    /// Whether it gives leave for more than this once. The computer does not say, so its name does:
+    /// one that is missed stands with the others, as all did.
+    var lasts: Bool {
+        let name = name.lowercased().replacingOccurrences(of: "’", with: "'")
+        return ["always", "don't ask again", "this session", "auto-accept", "bypass"].contains(where: name.contains)
+    }
+
+    /// What it says once it was touched.
+    fileprivate var again: String {
+        name.hasPrefix("Always") ? "Tap again to a" + name.dropFirst() : "Tap again: \(name)"
     }
 }
 

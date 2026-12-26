@@ -9,18 +9,24 @@ struct SessionRow: View {
         HStack(spacing: 12) {
             Circle().fill(colour).frame(width: 10, height: 10)
             VStack(alignment: .leading, spacing: 2) {
-                Text(session.name)
+                Text(Phone.title(of: session)).lineLimit(1)
                 Text(detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             }
         }
     }
 
     private var detail: String {
-        switch session.activity {
-        case .needsYou: "Needs you"
-        case .finished: "Finished"
-        default: session.doing.isEmpty ? (session.agent.isEmpty ? "Shell" : session.agent) : session.doing
+        let state: String? =
+            switch session.activity {
+            case .needsYou: "Needs you"
+            case .finished: "Finished"
+            default: nil
+            }
+        if Phone.task(of: session) != nil {
+            return [state, session.agent.isEmpty ? nil : session.agent, Phone.place(of: session)]
+                .compactMap { $0 }.joined(separator: " · ")
         }
+        return state ?? (session.doing.isEmpty ? (session.agent.isEmpty ? "Shell" : session.agent) : session.doing)
     }
 
     /// The state's colour in the computer's skin (`Skin`).

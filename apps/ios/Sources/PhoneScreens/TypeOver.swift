@@ -73,6 +73,8 @@ struct TextFile: View {
                 CodeText(text: text, colours: colours, colouredAs: colouredAs)
             }
         }
+        // It scrolls under what floats over it, but not under what is said over it.
+        .ignoresSafeArea(.container, edges: isNoted ? [] : .top)
         .safeAreaInset(edge: .top, spacing: 0) { note }
         .task {
             guard kept == nil else { return }
@@ -106,6 +108,13 @@ struct TextFile: View {
         guard let kept, text != kept, phone.saves[item.id] != .kept else { return }
         self.kept = text
         phone.save(text, of: item)
+    }
+
+    private var isNoted: Bool {
+        switch phone.saves[item.id] {
+        case .kept, .failed: true
+        default: false
+        }
     }
 
     /// What is said over the text when a save did not go through.

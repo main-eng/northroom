@@ -28,8 +28,8 @@ final class PairAndAnswerTests: XCTestCase {
 
         pair(with: url, in: app)
 
-        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
-        app.buttons["Files"].tap()
+        XCTAssertTrue(barTab("Files", in: app).waitForExistence(timeout: 30), "it paired")
+        barTab("Files", in: app).tap()
         XCTAssertTrue(app.cells.firstMatch.waitForExistence(timeout: 10), "the drive is listed")
         keep("2 files")
         // Opens the first page or file listed, when the top of the drive has one.
@@ -41,7 +41,7 @@ final class PairAndAnswerTests: XCTestCase {
             app.navigationBars.buttons.firstMatch.tap()
         }
         openFiles(in: app)
-        app.buttons["Inbox"].tap()
+        barTab("Inbox", in: app).tap()
 
         // Opens a session that is running, or starts one.
         let session = app.cells.firstMatch
@@ -147,7 +147,7 @@ final class InboxTests: XCTestCase {
         app.terminate()
         app.launchArguments = []
         app.launch()
-        XCTAssertFalse(app.buttons["Inbox"].waitForExistence(timeout: 6), "it opens locked")
+        XCTAssertFalse(barTab("Inbox", in: app).waitForExistence(timeout: 6), "it opens locked")
         sleep(1)
         keep("8 locked")
     }
@@ -164,7 +164,7 @@ final class InboxTests: XCTestCase {
 /// Goes to the inbox once the phone has paired, which opens on Home.
 @MainActor
 func openInbox(in app: XCUIApplication) {
-    let inbox = app.buttons["Inbox"]
+    let inbox = barTab("Inbox", in: app)
     XCTAssertTrue(inbox.waitForExistence(timeout: 30), "it paired")
     inbox.tap()
 }
@@ -200,8 +200,8 @@ final class ChangeTests: XCTestCase {
         app.launchArguments = ["-unlocked", "YES"]
         app.launch()
         pair(with: url, in: app)
-        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
-        app.buttons["Files"].tap()
+        XCTAssertTrue(barTab("Files", in: app).waitForExistence(timeout: 30), "it paired")
+        barTab("Files", in: app).tap()
 
         // A cell of delimited text is typed over, and the change taken back.
         show(["Spreadsheets", "Price list.csv"], in: app)
@@ -325,7 +325,7 @@ final class NoticeTests: XCTestCase {
         if open.waitForExistence(timeout: 5) { open.tap() }
         let allow = springboard.buttons["Allow"]
         if allow.waitForExistence(timeout: 20) { allow.tap() }
-        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
+        XCTAssertTrue(barTab("Files", in: app).waitForExistence(timeout: 30), "it paired")
         // Time for Apple to give the phone its address and the computer to be told it.
         sleep(6)
         XCUIDevice.shared.press(.home)
@@ -360,7 +360,7 @@ final class NoticeTests: XCTestCase {
         let allow = springboard.buttons["Allow"]
         if allow.waitForExistence(timeout: 20) { allow.tap() }
         XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 30), "it paired")
-        let files = app.buttons["Files"]
+        let files = barTab("Files", in: app)
         for _ in 0..<12 where !(files.exists && files.isHittable) { app.swipeUp() }
         files.tap()
         XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 5), "Files is over Home")
@@ -370,7 +370,7 @@ final class NoticeTests: XCTestCase {
         XCTAssertTrue(notice.waitForExistence(timeout: 90), "the notice came")
         notice.tap()
         XCTAssertTrue(app.buttons["Close"].waitForNonExistence(timeout: 10), "Files is not over it")
-        XCTAssertTrue(app.tabBars.buttons["Inbox"].isSelected, "the inbox is in front")
+        XCTAssertTrue(barTab("Inbox", in: app).isSelected, "the inbox is in front")
         keep("3 the inbox")
     }
 
@@ -407,7 +407,7 @@ final class ProgramNoticeTests: XCTestCase {
         if open.waitForExistence(timeout: 5) { open.tap() }
         let allow = springboard.buttons["Allow"]
         if allow.waitForExistence(timeout: 20) { allow.tap() }
-        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
+        XCTAssertTrue(barTab("Files", in: app).waitForExistence(timeout: 30), "it paired")
         // Time for Apple to give the phone its address and the computer to be told it.
         try await Task.sleep(for: .seconds(6))
 
@@ -606,9 +606,9 @@ final class MobileBridgeTests: XCTestCase {
         keep("7 stopped")
         app.navigationBars.buttons.firstMatch.tap()
         // The tab counts what waits in its value: nothing, as all of it was watched here.
-        XCTAssertEqual(app.tabBars.buttons["Inbox"].value as? String ?? "", "")
+        XCTAssertEqual(barTab("Inbox", in: app).value as? String ?? "", "")
         keep("7 inbox")
-        app.buttons["Files"].tap()
+        barTab("Files", in: app).tap()
         XCTAssertTrue(file.waitForExistence(timeout: 10))
         file.press(forDuration: 0.8)
         app.buttons["Ask about this"].tap()
@@ -658,6 +658,7 @@ final class AskedTests: XCTestCase {
         sleep(1)
         keep("permission with all its choices")
         app.buttons["Always allow"].tap()
+        app.buttons["Tap again to always allow"].tap()
         XCTAssertTrue(app.staticTexts["Deleted."].waitForExistence(timeout: 15), "the lasting leave was given")
 
         // Questions: one at a time, a touch for one answer, ticks and own words for any number.
@@ -755,8 +756,8 @@ final class LivePageTests: XCTestCase {
         app.launch()
         pair(with: url, in: app)
 
-        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
-        app.buttons["Files"].tap()
+        XCTAssertTrue(barTab("Files", in: app).waitForExistence(timeout: 30), "it paired")
+        barTab("Files", in: app).tap()
         for name in page.split(separator: "/").map(String.init) {
             let row = app.cells.staticTexts[name]
             XCTAssertTrue(row.waitForExistence(timeout: 10), "\(name) is listed")
@@ -801,8 +802,8 @@ final class SharedPageTests: XCTestCase {
         XCUIDevice.shared.system.open(url)
         let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
         if open.waitForExistence(timeout: 5) { open.tap() }
-        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
-        app.buttons["Files"].tap()
+        XCTAssertTrue(barTab("Files", in: app).waitForExistence(timeout: 30), "it paired")
+        barTab("Files", in: app).tap()
         let row = app.cells.staticTexts["Shared page"]
         XCTAssertTrue(row.waitForExistence(timeout: 10), "the page is listed")
         row.tap()
@@ -939,7 +940,7 @@ final class HomeTests: XCTestCase {
             keep("8 changed on the computer")
         }
         if let names = given["NR_PAGE_LINK"]?.split(separator: "|").map(String.init), names.count == 3 {
-            app.buttons["Files"].tap()
+            barTab("Files", in: app).tap()
             let page = app.cells.staticTexts[names[0]]
             XCTAssertTrue(page.waitForExistence(timeout: 10), "the page is listed")
             page.tap()
@@ -1014,7 +1015,7 @@ final class ThemeTests: XCTestCase {
 
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(tabsBar(in: app).waitForExistence(timeout: 5))
         XCTAssertTrue(sees(within: 5) { !$0.differs(from: last) }, "the last theme is there at once")
         keep("5 opened again")
         try choose("", "light")
@@ -1100,17 +1101,17 @@ final class TabsTests: XCTestCase {
             if button.waitForExistence(timeout: 6) { button.tap() }
         }
 
-        let bar = app.tabBars.firstMatch
-        XCTAssertTrue(bar.buttons[page].waitForExistence(timeout: 40), "the second page has a tab")
+        let bar = tabsBar(in: app)
+        XCTAssertTrue(barTab(page, in: app).waitForExistence(timeout: 40), "the second page has a tab")
         let widgets = app.webViews
         XCTAssertTrue(widgets.firstMatch.waitForExistence(timeout: 15), "Home's widgets run")
         sleep(3)
         keep("1 home")
-        bar.buttons[page].tap()
+        barTab(page, in: app).tap()
         XCTAssertTrue(widgets.staticTexts.firstMatch.waitForExistence(timeout: 15), "so do the page's")
         sleep(3)
         keep("2 the page")
-        bar.buttons["Home"].tap()
+        barTab("Home", in: app).tap()
         XCTAssertTrue(widgets.buttons.firstMatch.waitForExistence(timeout: 15), "Home's run again")
         sleep(2)
         keep("3 home again")
@@ -1148,16 +1149,16 @@ final class TabsTests: XCTestCase {
         let said = try String(contentsOf: tabs, encoding: .utf8)
         XCTAssertTrue(said.contains(#""name":"Markets""#) && said.contains(#""icon":"bolt""#), said)
         XCTAssertTrue(said.contains("\"\(file[0])/\(file[1])\""), said)
-        bar.buttons[own].tap()
+        barTab(own, in: app).tap()
         XCTAssertTrue(widgets.staticTexts.firstMatch.waitForExistence(timeout: 15), "the file runs in it")
         XCTAssertFalse(app.navigationBars.firstMatch.exists, "with no bar over it")
         XCTAssertTrue(bar.isHittable, "over the bar, which stays")
         sleep(2)
         keep("7 the file's tab")
 
-        bar.buttons["Home"].tap()
+        barTab("Home", in: app).tap()
         showFoot(in: app)
-        app.buttons["Files"].tap()
+        app.buttons["Files"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts[file[0]].waitForExistence(timeout: 10), "Files opens over Home")
         keep("8 files")
         app.buttons["Close"].tap()
@@ -1176,12 +1177,12 @@ final class TabsTests: XCTestCase {
         try agents.replacingOccurrences(of: "\(file[0])/\(file[1])", with: "\(file[0])/Coming.html")
             .write(to: tabs, atomically: true, encoding: .utf8)
         shows(["Home", "Coming", "Money", "Inbox", "All"], in: bar)
-        bar.buttons["Coming"].tap()
+        barTab("Coming", in: app).tap()
         XCTAssertTrue(app.staticTexts["This file is gone"].waitForExistence(timeout: 10))
         try "<!doctype html><p>It came".write(to: coming, atomically: true, encoding: .utf8)
         XCTAssertTrue(widgets.staticTexts["It came"].waitForExistence(timeout: 10), "it shows once it is there")
         keep("9b a file that came")
-        bar.buttons["Home"].tap()
+        barTab("Home", in: app).tap()
         try agents.write(to: tabs, atomically: true, encoding: .utf8)
         try FileManager.default.removeItem(at: coming)
         shows(now, in: bar)
@@ -1204,7 +1205,7 @@ final class TabsTests: XCTestCase {
         shows(now, in: bar)
         // Without the file the bar follows Home alone.
         try FileManager.default.removeItem(at: tabs)
-        XCTAssertTrue(bar.buttons[page].waitForExistence(timeout: 5))
+        XCTAssertTrue(barTab(page, in: app).waitForExistence(timeout: 5))
         keep("12 without the file")
     }
 
@@ -1272,7 +1273,7 @@ final class ComeBackTests: XCTestCase {
                 let button = springboard.buttons[name]
                 if button.waitForExistence(timeout: 6) { button.tap() }
             }
-            let inbox = app.buttons["Inbox"].firstMatch
+            let inbox = barTab("Inbox", in: app)
             XCTAssertTrue(inbox.waitForExistence(timeout: 40), "it paired")
             inbox.tap()
             app.buttons["Compose"].tap()
@@ -1479,8 +1480,8 @@ final class NativeViewsTests: XCTestCase {
         app.launchArguments = ["-agent", "echo asked:", "-unlocked", "YES"]
         app.launch()
         pair(with: url, in: app)
-        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
-        app.buttons["Files"].tap()
+        XCTAssertTrue(barTab("Files", in: app).waitForExistence(timeout: 30), "it paired")
+        barTab("Files", in: app).tap()
 
         typeInAPage(app)
         takeBackThreeChanges(app)
@@ -1541,7 +1542,7 @@ final class NativeViewsTests: XCTestCase {
 
     @MainActor
     private func terminalColours(_ app: XCUIApplication) {
-        app.buttons["Inbox"].tap()
+        barTab("Inbox", in: app).tap()
         startTerminal(in: app)
         let terminal = app.otherElements["Terminal"]
         XCTAssertTrue(terminal.waitForExistence(timeout: 15))
@@ -1613,8 +1614,8 @@ final class ColoursChartsModelsTests: XCTestCase {
         app.launchArguments = ["-agent", "claude", "-unlocked", "YES"]
         app.launch()
         pair(with: url, in: app)
-        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
-        app.buttons["Files"].tap()
+        XCTAssertTrue(barTab("Files", in: app).waitForExistence(timeout: 30), "it paired")
+        barTab("Files", in: app).tap()
 
         show(["Code", "inventory.rs"], in: app)
         XCTAssertTrue(app.textViews["text"].waitForExistence(timeout: 20), "the source shows")
@@ -1655,8 +1656,8 @@ final class ColoursChartsModelsTests: XCTestCase {
         app.launchArguments = ["-unlocked", "YES"]
         app.launch()
         pair(with: url, in: app)
-        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
-        app.buttons["Files"].tap()
+        XCTAssertTrue(barTab("Files", in: app).waitForExistence(timeout: 30), "it paired")
+        barTab("Files", in: app).tap()
         turnAModel(app)
     }
 
@@ -1679,7 +1680,7 @@ final class ColoursChartsModelsTests: XCTestCase {
     /// The stand-in agent's answer of code, in a conversation.
     @MainActor
     private func codeSaid(_ app: XCUIApplication) {
-        app.buttons["Inbox"].tap()
+        barTab("Inbox", in: app).tap()
         let compose = app.buttons["Compose"]
         XCTAssertTrue(compose.waitForExistence(timeout: 10))
         compose.tap()
@@ -1744,11 +1745,11 @@ final class DrawingTests: XCTestCase {
         app.launchArguments = ["-unlocked", "YES"]
         app.launch()
         pair(with: url, in: app)
-        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
+        XCTAssertTrue(barTab("Files", in: app).waitForExistence(timeout: 30), "it paired")
         for (index, path) in files.split(separator: ";").enumerated() {
             // The top of the drive: back out of the file and its folders (a file hides the tab
             // bar), then a touch on the tab shown goes back to its top.
-            let tab = app.tabBars.buttons["Files"]
+            let tab = barTab("Files", in: app)
             for _ in 0..<6 where !tab.exists { app.navigationBars.buttons.element(boundBy: 0).tap() }
             tab.tap()
             tab.tap()

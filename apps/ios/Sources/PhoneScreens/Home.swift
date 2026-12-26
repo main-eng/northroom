@@ -57,6 +57,7 @@ struct HomeScreen: View {
             .background { HomeGround().ignoresSafeArea() }
             .overlay { note }
             .modifier(Barless())
+            .overBar()
             .sensoryFeedback(trigger: moving) { before, now in
                 if before == nil { return .impact }
                 return now != nil && before?.order != now?.order ? .selection : nil
@@ -376,12 +377,8 @@ struct LinkedScreen: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onGround()
-                .modifier(Barless(on: inTab))
+                .modifier(Alone(inTab: inTab))
                 .navigationTitle(file.title)
-                #if os(iOS)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar(inTab ? .automatic : .hidden, for: .tabBar)
-                #endif
             }
         }
         .task(id: phone.state) { await look() }

@@ -42,6 +42,13 @@ What the tabs are is in `Phone tabs.json` at the top of the drive, which the pho
 The phone is for talking to agents and looking at what they made. What a computer does better is left
 to it (ADR-0016): before adding a button here, see whether the screen can do without it.
 
+## Over and under a screen
+
+A screen in a tab takes `.overBar()`, which keeps what it holds clear of the bar of tabs
+(`TabsBar.swift`). One that is opened to be read, as a file or a conversation is, takes `.headless()`
+in its place: no title, no bar of tabs, and buttons that float and go as it is read on
+(`Headless.swift`). One that needs its title but not the bar, as a terminal does, takes `.barless()`.
+
 ## Leaving and coming back
 
 The lock is a window over the app's others (`Lock.swift`), so what was on screen stays under it as it
@@ -152,6 +159,9 @@ it down and up again, writes another order as an agent does, and deletes that fi
 it shows the simulator.
 `SharedPageTests` needs `TEST_RUNNER_NR_DRIVE`, the path of a scratch drive: it writes `Shared page.md`
 there as an agent does while the page is open and typed in on the phone.
+`ReadingTests` needs `TEST_RUNNER_NR_LONG_FILES=<file>;<file>`, files at the top of the drive that are
+longer than the screen, by the names the phone lists them under: it reads each on and back, and leaves
+it with a swipe. With `TEST_RUNNER_NR_STAND_IN=1` it reads a conversation and gives a lasting choice.
 `ThemeTests` needs `TEST_RUNNER_NR_SETTINGS`, the path of that Northroom's settings file (with
 `NR_WORKSPACE` and `NR_METADATA`, `settings.json` in the latter). It writes over it: three themes and
 both modes, each of which the open app takes on.

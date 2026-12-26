@@ -8,6 +8,8 @@ public struct Root: View {
     @State private var tab = BarTab.home.id
     /// The files are open over the tabs, when they have none.
     @State private var files = false
+    /// Where the bar of tabs stands.
+    @State private var place = BarPlace()
     @State private var phone = Phone()
     @State private var lock = Lock()
     @Environment(\.scenePhase) private var phase
@@ -22,10 +24,17 @@ public struct Root: View {
                 TabView(selection: $tab) {
                     ForEach(phone.bar.tabs) { tab in
                         screen(of: tab)
-                            .tabItem { Label(tab.title, systemImage: tab.icon) }
-                            .badge(tab.what == .inbox ? phone.waiting : 0)
+                            #if os(iOS)
+                                .toolbar(.hidden, for: .tabBar)
+                            #endif
                             .tag(tab.id)
                     }
+                }
+                .environment(\.barPlace, place)
+                .overlay {
+                    StandingBar(
+                        bar: TabsBar(tabs: phone.bar.tabs, tab: $tab, waiting: phone.waiting) { place.again() },
+                        place: place)
                 }
                 .onChange(of: phone.bar.tabs.map(\.id)) { _, ids in
                     if !ids.contains(tab) { tab = BarTab.home.id }

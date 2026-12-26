@@ -717,11 +717,34 @@ public final class Phone {
         await launch(Launch(command: (program ?? agent) + " " + Phone.quoted(prompt.hasPrefix("-") ? " " + prompt : prompt), prompt: prompt), in: folder)
     }
 
-    /// What a session's row is called: its folder, or its own name at the top of the drive.
+    /// What a session is called wherever it is named: its task when it says one, else who works in it
+    /// and where.
     static func title(of session: Session) -> String {
-        let folder = session.folder.components(separatedBy: " / ").last ?? ""
+        if let task = task(of: session) { return task }
         let name = session.agent.isEmpty ? session.name : session.agent
+        let folder = folder(of: session)
         return folder.isEmpty || folder == name ? name : "\(name) · \(folder)"
+    }
+
+    /// The folder a session works in, unless what it is called says it.
+    static func place(of session: Session) -> String? {
+        let folder = folder(of: session)
+        return folder.isEmpty || task(of: session) == nil ? nil : folder
+    }
+
+    private static func folder(of session: Session) -> String {
+        session.folder.components(separatedBy: " / ").last ?? ""
+    }
+
+    /// The task in what a session says it does, as the computer finds it (`sessions::task_said`): not
+    /// a program's own name, nor a place, as a shell's title is.
+    static func task(of session: Session) -> String? {
+        let doing = session.doing, said = doing.lowercased()
+        let isName =
+            said.isEmpty || session.name.lowercased().hasPrefix(said) || said == session.agent.lowercased()
+        let isPlace =
+            doing.hasPrefix("~") || doing.hasPrefix("/") || (doing.contains("@") && doing.contains(":"))
+        return isName || isPlace ? nil : doing
     }
 
     /// `text` as one word of a shell command, whatever it holds.

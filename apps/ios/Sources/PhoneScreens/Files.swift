@@ -36,6 +36,8 @@ struct FilesScreen: View {
             }
         }
         .sheet(item: $sharing) { ShareSheet(item: $0) }
+        // Over the tabs, they have none.
+        .transformEnvironment(\.barPlace) { if closes { $0 = nil } }
     }
 }
 
@@ -65,6 +67,7 @@ private struct FolderScreen: View {
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
         #endif
+        .overBar()
         .task(id: phone.state) { await phone.list(folder: folder?.id) }
         .refreshable { await phone.list(folder: folder?.id) }
     }
