@@ -12,8 +12,9 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
+use std::time::Duration;
 
 /// What the bridge was started to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -277,10 +278,16 @@ fn converse(conversation: &mut Conversation, asked: &Asked) -> Result<i32, Strin
     ))
 }
 
+/// How often what is trusted is looked at while a conversation asks about its folder. It is
+/// looked at, not watched, since nothing else in the bridge watches a file: it is the time of
+/// two files, and only while the question stands.
+const LOOKS_AGAIN: Duration = Duration::from_secs(1);
+
 /// Asks the person whether they trust the conversation's folder, when it has settings that an
 /// agent would take up and nobody has trusted them (`trust`), and waits for the answer: nothing
-/// is started in it before. What the person orders meanwhile, which is for the agent. `None`
-/// when the app has gone; an error when the folder is not trusted.
+/// is started in it before. One given in another conversation in the folder answers it too. What
+/// the person orders meanwhile, which is for the agent. `None` when the app has gone; an error
+/// when the folder is not trusted.
 fn trusted(
     conversation: &mut Conversation,
     keeps_in: &Path,
@@ -289,6 +296,7 @@ fn trusted(
     let home = std::env::home_dir();
     let kept = trust::Kept::new(keeps_in, home.as_deref());
     let mut meanwhile = Vec::new();
+    let seen = kept.changed();
     let Some(asked) = kept.untrusted(&conversation.folder) else {
         return Ok(Some(meanwhile));
     };
@@ -296,27 +304,69 @@ fn trusted(
     log.got(&asked.request());
     tty::report(&format!("allow={};", client::on_a_line(&asked.title())));
     tty::report("activity=needs-you");
-    for event in happened {
+    let folder = &conversation.folder;
+    let Some(answer) = whether_trusted(&kept, (folder, seen), happened, &mut meanwhile) else {
+        return Ok(None);
+    };
+    log.sent(&trust::answer(answer != Trusted::Not));
+    match answer {
+        Trusted::Not => return Err(NOT_TRUSTED.to_owned()),
+        Trusted::Here => {
+            if let Err(why) = kept.trust(&asked) {
+                log.note(&json!({ "not-carried": why.to_string() }));
+            }
+        }
+        Trusted::Elsewhere => {}
+    }
+    tty::report("activity=idle");
+    Ok(Some(meanwhile))
+}
+
+const NOT_TRUSTED: &str = "The agent was not started: this folder is not trusted.";
+
+/// How a conversation that asked about its folder was answered: in it, or in another in the
+/// folder.
+#[derive(PartialEq)]
+enum Trusted {
+    Here,
+    Elsewhere,
+    Not,
+}
+
+/// Whether `folder` was trusted since what is trusted was `seen`, which is kept as it is now.
+fn trusted_since(kept: &trust::Kept, folder: &Path, seen: &mut trust::Changed) -> bool {
+    let was = std::mem::replace(seen, kept.changed());
+    was != *seen && kept.untrusted(folder).is_none()
+}
+
+/// Waits for the answer about `folder`, which what is trusted was last `seen` without, and keeps
+/// what else happened `meanwhile`. `None` when the app has gone.
+fn whether_trusted(
+    kept: &trust::Kept,
+    (folder, mut seen): (&Path, trust::Changed),
+    happened: &Receiver<Event>,
+    meanwhile: &mut Vec<Event>,
+) -> Option<Trusted> {
+    loop {
+        let event = match happened.recv_timeout(LOOKS_AGAIN) {
+            Ok(event) => event,
+            Err(RecvTimeoutError::Disconnected) => return None,
+            Err(RecvTimeoutError::Timeout) if trusted_since(kept, folder, &mut seen) => {
+                return Some(Trusted::Elsewhere)
+            }
+            Err(RecvTimeoutError::Timeout) => continue,
+        };
         let answer = match &event {
             Event::Told(order) => trust::answered(order),
-            Event::AppGone => return Ok(None),
+            Event::AppGone => return None,
             _ => None,
         };
-        let Some(answer) = answer else {
-            meanwhile.push(event);
-            continue;
-        };
-        log.sent(&trust::answer(answer));
-        if !answer {
-            return Err("The agent was not started: this folder is not trusted.".to_owned());
+        match answer {
+            Some(true) => return Some(Trusted::Here),
+            Some(false) => return Some(Trusted::Not),
+            None => meanwhile.push(event),
         }
-        if let Err(why) = kept.trust(&asked) {
-            log.note(&json!({ "not-carried": why.to_string() }));
-        }
-        tty::report("activity=idle");
-        return Ok(Some(meanwhile));
     }
-    Ok(None)
 }
 
 /// Brings `agent` up to date on a thread of its own, for the sessions begun after this one
@@ -577,22 +627,19 @@ mod tests {
     fn the_arguments_say_which_folders_the_agent_works_in_besides_the_session_s() {
         let begin = ["codex-acp", "--keeps-in", "/keeps"];
         let with = |more: &[&str]| asked(&arguments(&[&begin[..], more].concat()));
-        let two = with(&[
-            "--adds",
-            "/Users/me/My notes",
-            "--sets",
-            "mode=plan",
-            "--adds",
-            "/b",
-        ]);
+        let [notes, other] = match cfg!(windows) {
+            true => [r"C:\Users\me\My notes", r"D:\b"],
+            false => ["/Users/me/My notes", "/b"],
+        };
+        let two = with(&["--adds", notes, "--sets", "mode=plan", "--adds", other]);
         let two = two.expect("two folders");
         // In the order asked, beside the options, a space in a name and all.
-        assert_eq!(two.starts_with.adds, ["/Users/me/My notes", "/b"]);
+        assert_eq!(two.starts_with.adds, [notes, other]);
         assert_eq!(two.starts_with.sets.len(), 1);
         // One taken up again works in them too.
-        let resume = ["--resumes", "3f2a", "--keeps-in", "/keeps", "--adds", "/b"];
+        let resume = ["--resumes", "3f2a", "--keeps-in", "/keeps", "--adds", other];
         let resume = asked(&arguments(&resume)).expect("resume");
-        assert_eq!(resume.starts_with.adds, ["/b"]);
+        assert_eq!(resume.starts_with.adds, [other]);
         // A folder not named, or not by its whole path, starts no conversation.
         for wrong in [
             &["--adds"][..],

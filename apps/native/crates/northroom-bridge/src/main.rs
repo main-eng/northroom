@@ -4,10 +4,16 @@
 //! agent's set, and `--adds <folder>` has the agent work in that folder too (`northroom_bridge`).
 //! `northroom-bridge --prepares <agent> --keeps-in <folder>` gets an agent ready with no
 //! conversation (`northroom_bridge::prepare`).
-//! The agent starts it too, as `northroom-bridge --tools <socket>`, for the app's own tools.
+//! The agent starts it too, as `northroom-bridge --tools <socket>`, for the app's own tools, and
+//! npm as the shell it runs an agent's package through (`northroom_bridge::start::as_npm_shell`).
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(unix)]
+    if let Some(why) = northroom_bridge::start::as_npm_shell(&arguments) {
+        eprintln!("the agent could not be started in its folder: {why}");
+        std::process::exit(126);
+    }
     if let [flag, socket] = arguments.as_slice() {
         if flag == northroom_bridge::TOOLS {
             std::process::exit(northroom_bridge::tools::serve(socket.as_ref()));

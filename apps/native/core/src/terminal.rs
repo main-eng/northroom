@@ -2130,7 +2130,7 @@ done
         // The runner in npm's place, which the bridge finds on the session's `PATH`.
         let finds = match HOST_SHELL {
             ShellKind::Posix => {
-                let script = format!("#!/bin/sh\nshift 4\nexec {} \"$@\"\n", quoted(&stand_in));
+                let script = format!("#!/bin/sh\nshift 2\nexec {} \"$@\"\n", quoted(&stand_in));
                 // Written and made runnable by a program of its own (see the bridge's tests).
                 let written = std::process::Command::new("/bin/sh")
                     .args(["-c", r#"printf %s "$1" > "$0" && chmod 755 "$0""#])
@@ -2141,7 +2141,10 @@ done
                 format!("export PATH={}:\"$PATH\"", quoted(&runners))
             }
             ShellKind::PowerShell => {
-                let script = format!("@echo off\r\n\"{}\" %5 %6 %7 %8 %9\r\n", stand_in.display());
+                let script = format!(
+                    "@echo off\r\n\"{}\" %3 %4 %5 %6 %7 %8 %9\r\n",
+                    stand_in.display()
+                );
                 std::fs::write(runners.join("npx.cmd"), script).expect("the runner");
                 format!("$env:PATH = {} + ';' + $env:PATH", quoted(&runners))
             }
@@ -2156,10 +2159,14 @@ done
         terminal.input(format!("{finds}; {run}\r").as_bytes());
 
         let until = Instant::now() + Duration::from_secs(60);
+        let log = || {
+            let log = northroom_bridge::log::file(&keeps_in, &terminal.logged()?);
+            std::fs::read_to_string(log).ok()
+        };
         let waits = |for_what: &str, there: &dyn Fn() -> bool| {
             while !there() {
-                let shown = || terminal.transcript();
-                assert!(Instant::now() < until, "no {for_what}: {}", shown());
+                let told = || (terminal.transcript(), log().unwrap_or_default());
+                assert!(Instant::now() < until, "no {for_what}: {:#?}", told());
                 std::thread::sleep(Duration::from_millis(50));
             }
         };
@@ -2167,18 +2174,18 @@ done
             terminal.bridged() && terminal.bridge().is_some()
         });
         waits("conversation", &|| terminal.logged().is_some());
-        let opened = terminal.logged().expect("a conversation");
-        let log = || {
-            let log = northroom_bridge::log::file(&keeps_in, &opened);
-            std::fs::read_to_string(log).unwrap_or_default()
-        };
-        let text = "Sort the reçus: 12 €, \u{65e5}\u{672c} \u{1f9fe}";
-        let say = Order::Say {
-            text: text.to_owned(),
-            files: Vec::new(),
-        };
-        terminal.input(say.line().as_bytes());
-        waits("answer", &|| log().contains(&format!("You said: {text}")));
+        for text in [
+            "Hello",
+            "Sort the re\u{e7}us: 12 \u{20ac}, \u{65e5}\u{672c} \u{1f9fe}",
+        ] {
+            let say = Order::Say {
+                text: text.to_owned(),
+                files: Vec::new(),
+            };
+            terminal.input(say.line().as_bytes());
+            let answer = format!("You said: {text}");
+            waits(&answer, &|| log().is_some_and(|log| log.contains(&answer)));
+        }
 
         // The process it is taken for is the bridge: ended, the shell has the terminal again.
         let number = terminal.bridge().expect("it runs").to_string();

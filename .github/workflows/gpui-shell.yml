@@ -9,6 +9,10 @@ name: "🪟 GPUI Shell"
 # cost more than all other CI combined.
 on:
   workflow_dispatch:
+    inputs:
+      runners:
+        description: The runners to test on, for a second look at one of them
+        default: '["windows-latest", "ubuntu-latest", "macos-latest"]'
 
 permissions:
   contents: read
@@ -46,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(inputs.runners) }}
     defaults:
       run:
         shell: bash
@@ -100,7 +104,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(inputs.runners) }}
     defaults:
       run:
         shell: bash
@@ -142,6 +146,8 @@ jobs:
       - name: Cache Rust build
         uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          # What a failing test built is what its next run needs.
+          cache-on-failure: true
           workspaces: |
             apps/native/gpui -> target
             apps/native/core -> target
@@ -172,7 +178,7 @@ jobs:
         # Runs the real bridge against a stand-in agent (ADR-0021).
         if: ${{ !cancelled() }}
         working-directory: apps/native/crates/northroom-bridge
-        run: cargo test --release --locked -j 4
+        run: cargo test --release --locked -j 4 --no-fail-fast
 
       - name: Test the scribe that writes down what is said
         # What the scribe and the app say to each other, on every platform (ADR-0022). Its

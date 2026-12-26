@@ -9,7 +9,7 @@
 
 use crate::registry::{How, Listed};
 use crate::start;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -105,11 +105,11 @@ pub(crate) fn running(program: PathBuf) -> Command {
 
 /// The search path a package run by the runner at `runner` has: the runner's folder before
 /// `path`, since the runner and the package both ask the system for `node` by name.
-pub(crate) fn search_path(runner: &Path, path: Option<OsString>) -> Option<OsString> {
-    let folder = runner.parent()?.to_owned();
-    let path = path.unwrap_or_default();
-    let folders = std::env::split_paths(&path).filter(|folder| !folder.as_os_str().is_empty());
-    std::env::join_paths(std::iter::once(folder).chain(folders)).ok()
+pub(crate) fn search_path(runner: &Path, path: &OsStr) -> OsString {
+    let folder = runner.parent().map(Path::to_owned);
+    let folders = std::env::split_paths(path).filter(|folder| !folder.as_os_str().is_empty());
+    let whole = std::env::join_paths(folder.into_iter().chain(folders));
+    whole.unwrap_or_else(|_| path.to_owned())
 }
 
 #[cfg(test)]
@@ -159,13 +159,12 @@ mod tests {
     fn a_package_finds_node_beside_the_runner_before_any_other() {
         let runner = Path::new("/kept/node/bin/npx");
         let joined = |folders: &[&str]| std::env::join_paths(folders).expect("a path");
-        let path = |path| search_path(runner, Some(path)).expect("a path");
+        let path = |path: OsString| search_path(runner, &path);
         assert_eq!(
             path(joined(&["/usr/bin", "/bin"])),
             joined(&["/kept/node/bin", "/usr/bin", "/bin"])
         );
         assert_eq!(path(OsString::new()), "/kept/node/bin");
-        assert_eq!(search_path(runner, None).expect("a path"), "/kept/node/bin");
     }
 
     #[test]

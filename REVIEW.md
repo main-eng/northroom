@@ -211,6 +211,14 @@ The Mac a review runs on never runs this code.
   alarm that did not ring silenced the next, a theme's painting stayed missing).
 - Two sessions writing one file or folder at once. Write in a folder of its own and rename it
   into place (1.6.1).
+- A call that not every disk takes, as another computer's over the network, and whose refusal fails
+  the save. Fall back to what they all take (1.19.0: `File::sync_data` on a Mac is the full flush).
+- A date or size kept of a file before the last thing that changes it: copying a resource fork moves
+  the date (1.19.0: the phone's second save was thrown away).
+- A program started in a folder from someone else finds that folder's own first: by an empty part of
+  the `PATH`, by npm's `node_modules/.bin`, by Windows' search (1.19.0: a cloned folder's `node`).
+- A limit against files made to do harm that ordinary files reach, or that leaves things out in place
+  of refusing (1.19.0: the last rows of a wide `.xls`). Try the limit on the widest real file first.
 - A nearly full disk. Delete what is being replaced before fetching its successor, when nothing
   reads it any more (1.13.0).
 - One failed run that leaves a shared engine broken for every run after it (1.13.0: ggml's Metal

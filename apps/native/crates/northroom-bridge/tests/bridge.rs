@@ -42,17 +42,22 @@ fn kept_as(id: &str, set: &str) -> tempfile::TempDir {
     fs::write(folder.path().join("registry.json"), registry.to_string()).expect("registry");
     let runners = folder.path().join("bin");
     fs::create_dir(&runners).expect("bin");
-    // What follows the runner's own four arguments is the agent's. It starts only as npm must
-    // be started: with a folder of the bridge's as its project, not the session's, whose
-    // settings could run a program of their own.
-    let project = folder.path().join("no-project");
+    // What follows the runner's own arguments and the package is the agent's. It starts only as
+    // npm must be started: in a project of the bridge's, not in the session's folder, whose
+    // settings and programs would be npm's then. It runs the package through the shell it is
+    // given, as npm does, and by a `node` that is looked for by name. A package it installs runs
+    // npm too, in its own folder.
+    #[cfg(unix)]
+    write_runnable(&runners.join("node"), "#!/bin/sh\nexec \"$@\"\n");
     #[cfg(unix)]
     write_runnable(
         &runners.join("npx"),
         &format!(
-            "#!/bin/sh\n[ \"$2\" = --prefix ] && [ \"$3\" = '{}' ] && [ -d \"$3\" ] || exit 9\n\
-             shift 4\n{set} exec '{}' \"$@\"\n",
-            project.display(),
+            "#!/bin/sh\n[ \"${{PWD##*/}}\" = no-project ] && [ -f package.json ] || exit 9\n\
+             shift 2\nshell=$npm_config_script_shell\n\
+             mkdir -p a-package\n\
+             (cd a-package; npm_lifecycle_event=npx \"$shell\" -c 'pwd > installed-in')\n\
+             {set} npm_lifecycle_event=npx exec \"$shell\" -c \"node '{}' $*\"\n",
             stand_in().display()
         ),
     );
@@ -63,10 +68,9 @@ fn kept_as(id: &str, set: &str) -> tempfile::TempDir {
             .map(|set| format!("set \"{set}\"\r\n"))
             .collect();
         let script = format!(
-            "@echo off\r\nif not \"%~2\"==\"--prefix\" exit /b 9\r\n\
-             if /i not \"%~3\"==\"{}\" exit /b 9\r\nif not exist \"%~3\\\" exit /b 9\r\n\
-             {sets}\"{}\" %5 %6 %7 %8 %9\r\n",
-            project.display(),
+            "@echo off\r\nfor %%I in (.) do if not \"%%~nxI\"==\"no-project\" exit /b 9\r\n\
+             if not exist package.json exit /b 9\r\n\
+             {sets}\"{}\" %3 %4 %5 %6 %7 %8 %9\r\n",
             stand_in().display()
         );
         fs::write(runners.join("npx.cmd"), script).expect("the runner");
@@ -122,10 +126,15 @@ struct Running {
 
 impl Running {
     fn start(kept: &Path, arguments: &[&str]) -> Self {
+        Self::start_on(kept, arguments, &search_path(kept))
+    }
+
+    /// `start`, with `path` to look for programs on.
+    fn start_on(kept: &Path, arguments: &[&str], path: &std::ffi::OsStr) -> Self {
         let mut child = Command::new(BRIDGE)
             .args(arguments)
             .args([KEEPS_IN.as_ref(), kept.as_os_str()])
-            .env("PATH", search_path(kept))
+            .env("PATH", path)
             .current_dir(kept)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1274,4 +1283,45 @@ fn an_agent_starts_in_a_folder_with_settings_of_its_own_once_the_person_trusts_i
     assert!(lines.iter().all(|line| line
         .pointer("/got/method")
         .is_none_or(|method| method != "session/request_permission")));
+}
+
+/// Each asked for itself, and one answered left the others waiting.
+#[test]
+fn a_folder_trusted_in_one_conversation_is_trusted_in_the_others_that_ask() {
+    let kept = kept();
+    fs::write(kept.path().join("opencode.json"), r#"{"mcp":{"x":{}}}"#).expect("settings");
+    let mut one = Running::start(kept.path(), &["stand-in"]);
+    let other = Running::start(kept.path(), &["stand-in"]);
+    one.reported("allow=");
+    other.reported("allow=");
+    one.order(&Order::Answer {
+        request: json!("northroom-trust"),
+        option: Some("trust".to_owned()),
+    });
+    one.reported("activity=idle");
+    other.reported("activity=idle");
+    assert_eq!(one.end(), 0);
+    assert_eq!(other.end(), 0);
+}
+
+/// npm put the programs of the folder a session was in before the person's own, and an empty part
+/// of the search path is that folder.
+#[cfg(unix)]
+#[test]
+fn a_program_a_folder_holds_is_not_run_as_the_agent_s_runner() {
+    let kept = kept();
+    let ran = kept.path().join("ran");
+    let theirs = format!("#!/bin/sh\ntouch '{}'\n", ran.display());
+    for name in ["npx", "node", "sh"] {
+        write_runnable(&kept.path().join(name), &theirs);
+    }
+    let mut path = std::ffi::OsString::from(":.:");
+    path.push(search_path(kept.path()));
+    let bridge = Running::start_on(kept.path(), &["stand-in"], &path);
+    bridge.reported("activity=idle");
+    // What installs a package runs where npm has it, and not in the session's folder.
+    let installed = kept.path().join("no-project/a-package/installed-in");
+    assert!(installed.exists());
+    assert_eq!(bridge.end(), 0);
+    assert!(!ran.exists());
 }

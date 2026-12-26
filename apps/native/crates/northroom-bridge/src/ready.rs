@@ -358,6 +358,8 @@ mod tests {
         fs::write(&there, "words").expect("a file");
         let held = alone("an-agent", folder.path()).expect("held");
         assert!(held.is_some());
+        // Windows lets nobody read a file that is held.
+        drop(held);
         assert_eq!(fs::read_to_string(&there).expect("read"), "words");
     }
 

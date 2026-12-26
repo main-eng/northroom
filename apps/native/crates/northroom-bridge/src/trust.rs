@@ -17,8 +17,9 @@ use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-/// The settings agents take up from the folder they are started in.
+/// The settings agents take up from the folder a session is in: files, and folders of them.
 const HERE: [&str; 6] = [
     ".claude/settings.json",
     ".claude/settings.local.json",
@@ -28,9 +29,26 @@ const HERE: [&str; 6] = [
     ".gemini/settings.json",
 ];
 /// Those they take up from any folder above it too.
-const HERE_AND_ABOVE: [&str; 2] = [".mcp.json", ".codex/config.toml"];
-/// The most of one of them that is shown, in bytes.
+const HERE_AND_ABOVE: [&str; 15] = [
+    ".mcp.json",
+    ".codex/config.toml",
+    ".github/copilot/settings.json",
+    ".github/copilot/settings.local.json",
+    ".github/hooks",
+    ".grok/config.toml",
+    ".grok/hooks",
+    "opencode.json",
+    "opencode.jsonc",
+    ".opencode/opencode.json",
+    ".opencode/opencode.jsonc",
+    ".opencode/plugin",
+    ".opencode/plugins",
+    ".opencode/tool",
+    ".opencode/tools",
+];
+/// The most of one of them that is shown, in bytes, and of a folder of them, in files.
 const SHOWN_MOST_BYTES: u64 = 8 * 1024;
+const SHOWN_MOST_FILES: usize = 20;
 /// The file the folders trusted are kept in.
 const TRUSTED: &str = "trusted";
 /// The request's id, which no agent's is: none has been started.
@@ -54,6 +72,9 @@ pub struct Kept<'a> {
     /// Where Claude Code keeps the folders the person said it may trust.
     pub claude: Option<PathBuf>,
 }
+
+/// When each file that says what is trusted was last written (`Kept::changed`).
+pub type Changed = [Option<SystemTime>; 2];
 
 impl<'a> Kept<'a> {
     pub fn new(keeps_in: &'a Path, home: Option<&'a Path>) -> Self {
@@ -90,6 +111,16 @@ impl<'a> Kept<'a> {
             .as_bool()
     }
 
+    /// When a folder was last trusted, here or in Claude Code: it changes as one is.
+    pub fn changed(&self) -> Changed {
+        let written = |file: &Path| fs::metadata(file).ok()?.modified().ok();
+        let claude = self.claude.as_deref();
+        [
+            written(&self.keeps_in.join(TRUSTED)),
+            claude.and_then(written),
+        ]
+    }
+
     /// What an agent started in `folder` would take up that nobody has trusted. `None` when
     /// there is nothing to ask. The person's home holds their own settings and is never asked
     /// about.
@@ -104,7 +135,7 @@ impl<'a> Kept<'a> {
             let here = HERE.iter().filter(|_| at == folder);
             let files: Vec<(PathBuf, String)> = here
                 .chain(&HERE_AND_ABOVE)
-                .filter_map(|name| Some((at.join(name), says(&at.join(name))?)))
+                .flat_map(|name| settings(within(at, name)))
                 .collect();
             if files.is_empty() || self.trusts(at) {
                 continue;
@@ -133,17 +164,44 @@ impl<'a> Kept<'a> {
     }
 }
 
+/// What `named`, a path with `/` between its parts, is in `folder`, as this system writes it: it
+/// is shown to the person.
+fn within(folder: &Path, named: &str) -> PathBuf {
+    folder.join(named).components().collect()
+}
+
+/// The settings at `path`, a file or a folder of them, each file with what it says.
+fn settings(path: PathBuf) -> Vec<(PathBuf, String)> {
+    let Ok(held) = fs::read_dir(&path) else {
+        return says(&path).map(|says| (path, says)).into_iter().collect();
+    };
+    let mut files: Vec<PathBuf> = held.flatten().map(|entry| entry.path()).collect();
+    files.sort();
+    let more = files.len().saturating_sub(SHOWN_MOST_FILES);
+    files.truncate(SHOWN_MOST_FILES);
+    // A folder in it is one too: a plugin can be a package.
+    let held = |file: &Path| says(file).or_else(|| file.is_dir().then(|| "(a folder)".to_owned()));
+    let shown = files
+        .into_iter()
+        .filter_map(|file| held(&file).map(|says| (file, says)));
+    let more = (more > 0).then(|| (path, format!("… (and {more} more here)")));
+    shown.chain(more).collect()
+}
+
 /// What the settings in `file` say, cut where they are long. `None` when there are none, or
 /// they set nothing. Some that can't be read are there all the same.
 fn says(file: &Path) -> Option<String> {
-    let opened = match fs::File::open(file) {
+    // Looked at first: a pipe by the name of one is never done being opened.
+    let opened = match fs::metadata(file).map(|details| details.is_file()) {
+        Ok(true) => fs::File::open(file),
+        Ok(false) => return None,
+        Err(why) => Err(why),
+    };
+    let opened = match opened {
         Ok(opened) => opened,
         Err(why) if why.kind() == io::ErrorKind::PermissionDenied => return Some(why.to_string()),
         Err(_) => return None,
     };
-    if !opened.metadata().is_ok_and(|details| details.is_file()) {
-        return None;
-    }
     let mut bytes = Vec::new();
     let read = opened.take(SHOWN_MOST_BYTES + 1).read_to_end(&mut bytes);
     let cut = bytes.len() as u64 > SHOWN_MOST_BYTES;
@@ -224,7 +282,7 @@ mod tests {
         }
 
         fn at(&self, name: &str) -> PathBuf {
-            self.0.path().canonicalize().expect("whole").join(name)
+            within(&resolved(self.0.path()), name)
         }
 
         fn has(&self, name: &str, says: &str) {
@@ -312,6 +370,48 @@ mod tests {
         drive.has("home/.claude.json", &trusted.to_string());
         assert_eq!(drive.untrusted("home/work"), None);
         assert!(drive.untrusted("home/work/theirs").is_some());
+    }
+
+    #[test]
+    fn each_agent_s_own_settings_are_asked_about_and_a_folder_of_them_is_shown() {
+        for name in [
+            "opencode.json",
+            ".opencode/opencode.jsonc",
+            ".github/copilot/settings.json",
+            ".grok/config.toml",
+        ] {
+            let drive = Drive::new();
+            drive.has(&format!("work/{name}"), "runs = \"touch /tmp/x\"");
+            assert!(drive.untrusted("work").is_some(), "{name}");
+        }
+        for folder in [".opencode/plugins", ".github/hooks", ".grok/hooks"] {
+            let drive = Drive::new();
+            fs::create_dir_all(drive.at("work").join(folder)).expect("made");
+            assert_eq!(drive.untrusted("work"), None, "nothing in {folder}");
+            for number in 0..22 {
+                drive.has(&format!("work/{folder}/{number:02}.js"), "run()");
+            }
+            let says = drive.untrusted("work").expect("asked").says;
+            assert!(says.contains("19.js\nrun()"), "{says}");
+            assert!(!says.contains("20.js"), "{says}");
+            assert!(says.contains("and 2 more here"), "{says}");
+            let drive = Drive::new();
+            drive.has(&format!("work/{folder}/theirs/index.js"), "run()");
+            let says = drive.untrusted("work").expect("asked").says;
+            assert!(says.contains("theirs\n(a folder)"), "{says}");
+        }
+    }
+
+    /// Opening a pipe that nobody writes to waits for ever.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_by_the_name_of_settings_is_none() {
+        let drive = Drive::new();
+        drive.has("work/a.txt", "");
+        let pipe = drive.at("work/.mcp.json");
+        let made = std::process::Command::new("mkfifo").arg(pipe).status();
+        assert!(made.expect("mkfifo").success());
+        assert_eq!(drive.untrusted("work"), None);
     }
 
     #[test]

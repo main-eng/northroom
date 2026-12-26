@@ -4,6 +4,7 @@
 //! ends as one. Windows has neither for programs with no window, so there the processes a program
 //! started are looked up and ended (`windows`).
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 
@@ -20,15 +21,29 @@ const ENDINGS: &[&str] = if cfg!(windows) {
 
 /// The program named `name` in a folder of the `PATH`.
 pub(crate) fn on_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).find_map(|folder| in_folder(&folder, name, ENDINGS))
+    folders().find_map(|folder| in_folder(&folder, name, ENDINGS))
 }
 
 /// The program named `name` on the `PATH` that another program can start as it is: no script,
 /// which on Windows only a shell runs.
 pub(crate) fn on_path_whole(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).find_map(|folder| in_folder(&folder, name, &ENDINGS[..1]))
+    folders().find_map(|folder| in_folder(&folder, name, &ENDINGS[..1]))
+}
+
+/// The folders of the `PATH`. An empty part of it, as two separators in a row make, is the folder
+/// the program is started in, and so is any that is not a whole path: the session's, which may be
+/// from someone else and hold a program by any name.
+fn folders() -> impl Iterator<Item = PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let folders: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    folders.into_iter().filter(|folder| folder.is_absolute())
+}
+
+/// The `PATH` with nothing but those folders in it. A program run by name in the session's folder,
+/// as the `node` a package's first line asks for, would be that folder's own otherwise.
+pub(crate) fn path() -> OsString {
+    // Each came out of a path that is put together the same way.
+    std::env::join_paths(folders()).unwrap_or_default()
 }
 
 fn in_folder(folder: &Path, name: &str, endings: &[&str]) -> Option<PathBuf> {
@@ -48,7 +63,7 @@ pub(crate) fn of_the_system(name: &str) -> PathBuf {
             .join("System32")
             .join(format!("{name}.exe"));
     }
-    PathBuf::from(name)
+    on_path(name).unwrap_or_else(|| Path::new("/usr/bin").join(name))
 }
 
 /// Asks `child`, which has not been waited for, to end, as a terminal's Control-C would, so that

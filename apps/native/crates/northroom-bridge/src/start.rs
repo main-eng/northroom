@@ -12,7 +12,7 @@
 
 use crate::client::Runs;
 use crate::node;
-use crate::programs::{of_the_system, on_path, on_path_whole};
+use crate::programs::{self, of_the_system, on_path, on_path_whole};
 use crate::registry::{self, How, Listed};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -147,8 +147,7 @@ fn not_run(name: &str, error: &std::io::Error) -> String {
 
 /// Starts the agent `listed`, which is ready to be (`ready::ready`), in `folder`.
 pub fn start(listed: &Listed, keeps_in: &Path, folder: &Path) -> Result<Child, String> {
-    command(listed, keeps_in)?
-        .current_dir(folder)
+    command(listed, keeps_in, folder)?
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -175,14 +174,14 @@ pub fn sign_in(
             let found = on_path(program).unwrap_or_else(|| PathBuf::from(program));
             let mut command = node::running(found);
             surround(&mut command, listed);
+            command.current_dir(folder);
             command
         }
-        None => command(listed, keeps_in)?,
+        None => command(listed, keeps_in, folder)?,
     };
     let child = command
         .args(&runs.arguments)
         .envs(runs.environment.iter().cloned())
-        .current_dir(folder)
         .stdin(Stdio::null())
         .stdout(output)
         .stderr(errors)
@@ -198,9 +197,9 @@ pub(crate) fn is_signed_in(listed: &Listed, keeps_in: &Path, folder: &Path) -> O
     if listed.id != CLAUDE_AGENT {
         return None;
     }
-    let mut asked = command(listed, keeps_in).ok()?;
+    let mut asked = command(listed, keeps_in, folder).ok()?;
     asked.args(CLAUDE_STATUS);
-    asked.current_dir(folder).stdin(Stdio::null());
+    asked.stdin(Stdio::null());
     account_said(&said_within(&mut asked, STATUS_WITHIN)?)
 }
 
@@ -230,12 +229,24 @@ fn account_said(said: &[u8]) -> Option<bool> {
     said.get("loggedIn")?.as_bool()
 }
 
-/// The command that starts the agent `listed` as the registry says, in the environment the
-/// agent runs in (`surround`).
-fn command(listed: &Listed, keeps_in: &Path) -> Result<Command, String> {
+/// The command that starts the agent `listed` as the registry says, in `folder` and in the
+/// environment the agent runs in (`surround`).
+fn command(listed: &Listed, keeps_in: &Path, folder: &Path) -> Result<Command, String> {
     let mut command = match &listed.how {
-        How::Package { runner, package } => runner_of(runner, package, &listed.name, keeps_in)?,
-        How::Program { .. } => Command::new(place(listed, keeps_in)?.program),
+        How::Package { runner, package } => {
+            let mut command = runner_of(runner, &listed.name, keeps_in)?;
+            command.current_dir(no_project(&listed.name, keeps_in)?);
+            if *runner == node::RUNNER {
+                back_in(&mut command, folder);
+            }
+            command.arg(package);
+            command
+        }
+        How::Program { .. } => {
+            let mut command = Command::new(place(listed, keeps_in)?.program);
+            command.current_dir(folder);
+            command
+        }
     };
     command.args(&listed.arguments);
     surround(&mut command, listed);
@@ -259,38 +270,97 @@ pub(crate) fn has_runner(runner: &str, keeps_in: &Path) -> bool {
     on_path(runner).is_some() || (runner == node::RUNNER && node::runner(keeps_in).is_some())
 }
 
-/// The folder in `keeps_in` that npm takes for the project it runs a package in. Nothing is put
-/// in it: npm reads a project's settings (`.npmrc`) and its copies of packages
-/// (`node_modules`), and would look for them in the session's folder. A folder got from someone
-/// else could then name a shell or a registry of its own there, or hold a changed copy of the
-/// agent, and its code would run before the agent that asks for leave was there to ask.
+/// The folder in `keeps_in` that packages are run from, which holds nothing but what tells npm it
+/// is a project of its own.
 const NO_PROJECT: &str = "no-project";
+const PROJECT_FILE: (&str, &str) = ("package.json", "{\"private\":true}\n");
 
-/// The command that has `runner` fetch and run `package`: the person's own, else for a Node
-/// package the app's in `keeps_in` (`node`). The package still runs in the folder the command
-/// is started in.
-fn runner_of(runner: &str, package: &str, name: &str, keeps_in: &Path) -> Result<Command, String> {
+/// The folder a package of the agent called `name` is run from. Its runner takes the folder it is
+/// started in for its project. It reads that one's settings (`.npmrc`) and its copies of
+/// packages, and puts its programs before the person's on the agent's `PATH`: a session's folder,
+/// got from someone else, could name a registry of its own there, or hold a changed `node`, which
+/// would run before anything was asked.
+fn no_project(name: &str, keeps_in: &Path) -> Result<PathBuf, String> {
+    let at = keeps_in.join(NO_PROJECT);
+    let (file, says) = PROJECT_FILE;
+    let made = fs::create_dir_all(&at).and_then(|()| match at.join(file).exists() {
+        true => Ok(()),
+        false => fs::write(at.join(file), says),
+    });
+    made.map_err(|error| format!("{name} could not be started: {error}."))?;
+    Ok(at)
+}
+
+/// Names the session's folder to this program, run as the shell npm starts programs through.
+#[cfg(unix)]
+const BACK_IN: &str = "NORTHROOM_BACK_IN";
+/// Names npm the shell it is to start programs through, and says what it starts one for: a
+/// package it was asked to run, or a script.
+#[cfg(unix)]
+const NPM_SHELL: &str = "npm_config_script_shell";
+#[cfg(unix)]
+const NPM_STARTS: (&str, &str) = ("npm_lifecycle_event", "npx");
+
+/// Has npm, which `command` starts, run the package's program in the session's `folder`. By then
+/// npm has found it and made its `PATH`. The protocol has an agent go by the folder it is told
+/// and not the one it runs in, but Gemini starts the person's servers of tools in its own.
+///
+/// npm starts a program through a shell, and this program is given it as that one
+/// (`as_npm_shell`). On Windows npm's shell looks for every program in the folder it is in first,
+/// so the agent stays out of the session's there.
+fn back_in(command: &mut Command, folder: &Path) {
+    #[cfg(unix)]
+    if let Ok(this) = std::env::current_exe() {
+        command.env(NPM_SHELL, this).env(BACK_IN, folder);
+    }
+    #[cfg(not(unix))]
+    let _ = (command, folder);
+}
+
+/// Goes on as the system's shell with what npm asked of its shell (`-c <command>`), when this
+/// program was started as that one (`back_in`): for the agent, in the session's folder, and
+/// nothing the agent starts is told of it. Any other npm that was told of it stays where it is:
+/// one that a package runs as it is installed, or that an agent runs whose npm did not start it
+/// through this (those before 8.18). Returns when it was not, or why it could not.
+#[cfg(unix)]
+pub fn as_npm_shell(arguments: &[String]) -> Option<std::io::Error> {
+    use std::os::unix::process::CommandExt;
+    let folder = std::env::var_os(BACK_IN)?;
+    if arguments.first().map(String::as_str) != Some("-c") {
+        return None;
+    }
+    let mut shell = Command::new("/bin/sh");
+    shell.args(arguments);
+    shell.env_remove(BACK_IN).env_remove(NPM_SHELL);
+    let (event, runs) = NPM_STARTS;
+    let is_agent = || std::env::current_dir().is_ok_and(|at| at.ends_with(NO_PROJECT));
+    if std::env::var_os(event).is_some_and(|event| event == runs) && is_agent() {
+        shell.current_dir(folder);
+    }
+    Some(shell.exec())
+}
+
+/// The command that has `runner` fetch and run the package named after it: the person's own, else
+/// for a Node package the app's in `keeps_in` (`node`).
+fn runner_of(runner: &str, name: &str, keeps_in: &Path) -> Result<Command, String> {
     let is_node = runner == node::RUNNER;
-    let mut command = if let Some(program) = on_path(runner) {
-        node::running(program)
+    let path = programs::path();
+    let (program, path) = if let Some(program) = on_path(runner) {
+        (program, path)
     } else if let Some(program) = is_node.then(|| node::runner(keeps_in)).flatten() {
-        let path = node::search_path(&program, std::env::var_os("PATH"));
-        let mut command = node::running(program);
-        command.envs(path.map(|path| ("PATH", path)));
-        command
+        let path = node::search_path(&program, &path);
+        (program, path)
     } else {
         let needs = if is_node { "Node.js" } else { "uv" };
         return Err(format!(
             "{name} needs {needs}: `{runner}` was not found. Install {needs}, then start the session again."
         ));
     };
+    let mut command = node::running(program);
+    command.env("PATH", path);
     if is_node {
-        let project = keeps_in.join(NO_PROJECT);
-        fs::create_dir_all(&project)
-            .map_err(|error| format!("{name} could not be started: {error}."))?;
-        command.arg("--yes").arg("--prefix").arg(project);
+        command.arg("--yes");
     }
-    command.arg(package);
     Ok(command)
 }
 
@@ -668,7 +738,7 @@ mod tests {
     #[test]
     fn a_package_needs_its_runner() {
         let folder = tempfile::tempdir().expect("folder");
-        let said = runner_of("no-such-runner-here", "pkg@1", "Some Agent", folder.path());
+        let said = runner_of("no-such-runner-here", "Some Agent", folder.path());
         let said = said.expect_err("no runner");
         assert!(said.starts_with("Some Agent needs uv"), "{said}");
         assert!(!has_runner("no-such-runner-here", folder.path()));

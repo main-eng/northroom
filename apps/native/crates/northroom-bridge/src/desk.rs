@@ -117,20 +117,25 @@ mod tests {
 
     #[test]
     fn the_app_is_asked_with_whole_paths_and_its_answer_goes_to_the_call() {
-        let mut desk = Desk::new(Path::new("/work"));
+        let (work, other) = match cfg!(windows) {
+            true => (r"C:\work", r"D:\other\b.html"),
+            false => ("/work", "/other/b.html"),
+        };
+        let at_work = |name: &str| Path::new(work).join(name).to_string_lossy().into_owned();
+        let mut desk = Desk::new(Path::new(work));
         let (open, answer) = call("open_file", json!({ "path": "\u{c9}t\u{e9}; 1.html" }));
         let asked = asks(desk.called(open, 9));
-        let whole = json!({ "path": "/work/\u{c9}t\u{e9}; 1.html" });
+        let whole = json!({ "path": at_work("\u{c9}t\u{e9}; 1.html") });
         assert_eq!(
             asked,
             json!({ "request": 1, "at": 9, "tool": "open_file", "with": whole })
         );
         let stack = json!({ "side": "left", "stack": [{ "path": "a.html", "share": 2 },
-            { "path": "/other/b.html" }] });
+            { "path": other }] });
         let (arrange, arranged) = call("arrange_widgets", stack);
         let asked = asks(desk.called(arrange, 9));
-        assert_eq!(asked["with"]["stack"][0]["path"], "/work/a.html");
-        assert_eq!(asked["with"]["stack"][1]["path"], "/other/b.html");
+        assert_eq!(asked["with"]["stack"][0]["path"], at_work("a.html"));
+        assert_eq!(asked["with"]["stack"][1]["path"], other);
         // Each answer goes to its own call, once.
         desk.done(2, json!({ "side": "left" }));
         desk.done(2, json!({}));

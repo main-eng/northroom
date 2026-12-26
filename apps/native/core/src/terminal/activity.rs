@@ -1140,6 +1140,7 @@ mod tests {
     #[test]
     fn the_hook_s_conversation_resumes_the_agent_until_it_leaves() {
         use crate::terminal::agent::Agent;
+        use crate::terminal::launch::HOST_SHELL;
         let mut signals = Signals::default();
         let mut session = Session::default();
         // An id that is not one, or a folder that is not a path, is left out.
@@ -1163,8 +1164,11 @@ mod tests {
             folder: Some("/p".to_owned()),
         });
         assert_eq!(
-            command(&session).as_deref(),
-            Some("cd '/p/My Work' && claude --resume 3f2a-c91 --dangerously-skip-permissions")
+            command(&session),
+            Some(HOST_SHELL.running_in(
+                "/p/My Work",
+                "claude --resume 3f2a-c91 --dangerously-skip-permissions"
+            ))
         );
         // The agent starting another conversation (/clear) resumes that one.
         session.observe(
@@ -1172,8 +1176,11 @@ mod tests {
             true,
         );
         assert_eq!(
-            command(&session).as_deref(),
-            Some("cd '/p/My Work' && claude --resume 77b0 --dangerously-skip-permissions")
+            command(&session),
+            Some(HOST_SHELL.running_in(
+                "/p/My Work",
+                "claude --resume 77b0 --dangerously-skip-permissions"
+            ))
         );
         // Back at the shell (/exit), there is nothing to resume.
         session.runs(None, true);
@@ -1185,8 +1192,8 @@ mod tests {
             folder: Some("/p/Codex Work".to_owned()),
         });
         assert_eq!(
-            command(&session).as_deref(),
-            Some("cd '/p/Codex Work' && codex resume --last")
+            command(&session),
+            Some(HOST_SHELL.running_in("/p/Codex Work", "codex resume --last"))
         );
     }
 
