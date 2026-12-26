@@ -26,6 +26,8 @@ The simulator has no camera. Pair it by opening the pairing link instead:
 xcrun simctl openurl booted '<northroom://pair?… link>'
 ```
 
+A phone that is paired already asks before it leaves its computer for the link's.
+
 ## Home
 
 The app opens on the computer's Home: the pages pinned there, live, one under another

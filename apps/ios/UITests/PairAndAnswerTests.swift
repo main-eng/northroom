@@ -1,6 +1,16 @@
 import XCTest
 import notify
 
+/// Opens the pairing `link` on the phone, as the camera does. A phone that is paired already asks
+/// before it leaves its computer, and is told to.
+@MainActor private func pair(with link: URL, in app: XCUIApplication) {
+    XCUIDevice.shared.system.open(link)
+    let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+    if open.waitForExistence(timeout: 5) { open.tap() }
+    let connect = app.alerts.buttons["Connect"]
+    if connect.waitForExistence(timeout: 2) { connect.tap() }
+}
+
 /// The whole app against a running Northroom: pair, open a session, answer it.
 ///
 /// Needs a computer showing Connect Device…. Pass its pairing link as `TEST_RUNNER_NR_PAIR_LINK`
@@ -16,9 +26,7 @@ final class PairAndAnswerTests: XCTestCase {
         app.launch()
         keep("1 scan")
 
-        XCUIDevice.shared.system.open(url)
-        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
-        if open.waitForExistence(timeout: 5) { open.tap() }
+        pair(with: url, in: app)
 
         XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
         app.buttons["Files"].tap()
@@ -96,9 +104,7 @@ final class InboxTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-agent", "echo asked:", "-unlocked", "YES"]
         app.launch()
-        XCUIDevice.shared.system.open(url)
-        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
-        if open.waitForExistence(timeout: 5) { open.tap() }
+        pair(with: url, in: app)
 
         openInbox(in: app)
         let pencil = app.buttons["Compose"]
@@ -193,9 +199,7 @@ final class ChangeTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-unlocked", "YES"]
         app.launch()
-        XCUIDevice.shared.system.open(url)
-        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
-        if open.waitForExistence(timeout: 5) { open.tap() }
+        pair(with: url, in: app)
         XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
         app.buttons["Files"].tap()
 
@@ -316,7 +320,7 @@ final class NoticeTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-unlocked", "YES", "-notices", "YES"]
         app.launch()
-        XCUIDevice.shared.system.open(url)
+        pair(with: url, in: app)
         let open = springboard.buttons["Open"]
         if open.waitForExistence(timeout: 5) { open.tap() }
         let allow = springboard.buttons["Allow"]
@@ -349,7 +353,7 @@ final class NoticeTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-unlocked", "YES", "-notices", "YES"]
         app.launch()
-        XCUIDevice.shared.system.open(url)
+        pair(with: url, in: app)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let open = springboard.buttons["Open"]
         if open.waitForExistence(timeout: 5) { open.tap() }
@@ -398,7 +402,7 @@ final class ProgramNoticeTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-unlocked", "YES", "-notices", "YES"]
         app.launch()
-        XCUIDevice.shared.system.open(url)
+        pair(with: url, in: app)
         let open = springboard.buttons["Open"]
         if open.waitForExistence(timeout: 5) { open.tap() }
         let allow = springboard.buttons["Allow"]
@@ -480,9 +484,7 @@ final class ConversationTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-agent", "echo asked:", "-unlocked", "YES"]
         app.launch()
-        XCUIDevice.shared.system.open(url)
-        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
-        if open.waitForExistence(timeout: 5) { open.tap() }
+        pair(with: url, in: app)
         openInbox(in: app)
 
         // A new terminal has nothing said in it yet: it shows as a terminal.
@@ -541,9 +543,7 @@ final class MobileBridgeTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-agent", "claude", "-unlocked", "YES"]
         app.launch()
-        XCUIDevice.shared.system.open(url)
-        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
-        if open.waitForExistence(timeout: 5) { open.tap() }
+        pair(with: url, in: app)
         openInbox(in: app)
         let compose = app.buttons["Compose"]
         XCTAssertTrue(compose.waitForExistence(timeout: 5))
@@ -637,9 +637,7 @@ final class AskedTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-agent", "claude", "-unlocked", "YES"]
         app.launch()
-        XCUIDevice.shared.system.open(url)
-        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
-        if open.waitForExistence(timeout: 5) { open.tap() }
+        pair(with: url, in: app)
         openInbox(in: app)
         let compose = app.buttons["Compose"]
         XCTAssertTrue(compose.waitForExistence(timeout: 5))
@@ -711,9 +709,7 @@ final class PhotoTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-agent", "claude", "-unlocked", "YES"]
         app.launch()
-        XCUIDevice.shared.system.open(url)
-        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
-        if open.waitForExistence(timeout: 5) { open.tap() }
+        pair(with: url, in: app)
         openInbox(in: app)
         let compose = app.buttons["Compose"]
         XCTAssertTrue(compose.waitForExistence(timeout: 5))
@@ -757,9 +753,7 @@ final class LivePageTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-unlocked", "YES"]
         app.launch()
-        XCUIDevice.shared.system.open(url)
-        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
-        if open.waitForExistence(timeout: 5) { open.tap() }
+        pair(with: url, in: app)
 
         XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
         app.buttons["Files"].tap()
@@ -809,9 +803,7 @@ final class HomeTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-unlocked", "YES"]
         app.launch()
-        XCUIDevice.shared.system.open(url)
-        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
-        if open.waitForExistence(timeout: 5) { open.tap() }
+        pair(with: url, in: app)
         XCTAssertTrue(app.webViews.staticTexts[words[0]].waitForExistence(timeout: 40), "Home runs")
 
         func eachRuns(_ words: [String], turn: () -> Void) {
@@ -840,9 +832,7 @@ final class HomeTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-unlocked", "YES"]
         app.launch()
-        XCUIDevice.shared.system.open(url)
-        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
-        if open.waitForExistence(timeout: 5) { open.tap() }
+        pair(with: url, in: app)
         let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
         if allow.waitForExistence(timeout: 6) { allow.tap() }
 
@@ -937,7 +927,7 @@ final class ThemeTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-unlocked", "YES"]
         app.launch()
-        XCUIDevice.shared.system.open(url)
+        pair(with: url, in: app)
         let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         if system.buttons["Open"].waitForExistence(timeout: 5) { system.buttons["Open"].tap() }
         if system.buttons["Allow"].waitForExistence(timeout: 6) { system.buttons["Allow"].tap() }
@@ -1042,7 +1032,7 @@ final class TabsTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-unlocked", "YES"]
         app.launch()
-        XCUIDevice.shared.system.open(url)
+        pair(with: url, in: app)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         for name in ["Open", "Allow"] {
             let button = springboard.buttons[name]
@@ -1300,7 +1290,7 @@ final class MovingTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-unlocked", "YES"]
         app.launch()
-        XCUIDevice.shared.system.open(url)
+        pair(with: url, in: app)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         for name in ["Open", "Allow"] {
             let button = springboard.buttons[name]
@@ -1427,9 +1417,7 @@ final class NativeViewsTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-agent", "echo asked:", "-unlocked", "YES"]
         app.launch()
-        XCUIDevice.shared.system.open(url)
-        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
-        if open.waitForExistence(timeout: 5) { open.tap() }
+        pair(with: url, in: app)
         XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
         app.buttons["Files"].tap()
 
@@ -1563,9 +1551,7 @@ final class ColoursChartsModelsTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-agent", "claude", "-unlocked", "YES"]
         app.launch()
-        XCUIDevice.shared.system.open(url)
-        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
-        if open.waitForExistence(timeout: 5) { open.tap() }
+        pair(with: url, in: app)
         XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
         app.buttons["Files"].tap()
 
@@ -1607,9 +1593,7 @@ final class ColoursChartsModelsTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-unlocked", "YES"]
         app.launch()
-        XCUIDevice.shared.system.open(url)
-        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
-        if open.waitForExistence(timeout: 5) { open.tap() }
+        pair(with: url, in: app)
         XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
         app.buttons["Files"].tap()
         turnAModel(app)
@@ -1698,9 +1682,7 @@ final class DrawingTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-unlocked", "YES"]
         app.launch()
-        XCUIDevice.shared.system.open(url)
-        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
-        if open.waitForExistence(timeout: 5) { open.tap() }
+        pair(with: url, in: app)
         XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
         for (index, path) in files.split(separator: ";").enumerated() {
             // The top of the drive: back out of the file and its folders (a file hides the tab

@@ -49,7 +49,15 @@ public struct Root: View {
             (tab, files) = (BarTab.inbox.id, false)
         }
         // The system camera opens a scanned pairing link here too.
-        .onOpenURL { url in Task { await phone.pair(link: url.absoluteString) } }
+        .onOpenURL { url in Task { await phone.opened(link: url.absoluteString) } }
+        .alert("Connect to another computer?", isPresented: asking, presenting: phone.offered) { _ in
+            Button("Connect", role: .destructive) { Task { await phone.answer(offered: true) } }
+            Button("Cancel", role: .cancel) { Task { await phone.answer(offered: false) } }
+        } message: { offered in
+            Text(
+                "A link wants this phone to connect to \(offered.name.isEmpty ? "a computer" : "“\(offered.name)”") and forget \(phone.computer?.name ?? "this one"). Connect only if you just scanned a code on your own computer."
+            )
+        }
         .task(id: phase) {
             switch phase {
             case .active:
@@ -72,6 +80,11 @@ public struct Root: View {
         .onChange(of: lock.open) { _, open in
             if open { Task { await phone.wake() } }
         }
+    }
+
+    /// Whether the person is asked about an `offered` computer: behind the lock, not before it.
+    private var asking: Binding<Bool> {
+        Binding { phone.offered != nil && lock.open } set: { _ in }
     }
 
     @ViewBuilder private func screen(of tab: BarTab) -> some View {

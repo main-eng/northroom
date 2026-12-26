@@ -86,7 +86,7 @@ public final class Phone {
     public static let top = ""
 
     /// The computer this device is paired with. `nil` shows the scan screen.
-    public private(set) var computer: Computer?
+    public internal(set) var computer: Computer?
     public internal(set) var state = State.connecting {
         didSet { if state == .connected { lags = false } }
     }
@@ -245,6 +245,16 @@ public final class Phone {
     /// The most notes kept.
     private static let notesKept = 200
 
+    /// A computer whose pairing link was opened while another is paired.
+    public struct Offered: Equatable, Sendable {
+        let link: String
+        /// The name the link gives, which whoever made the link chose.
+        public let name: String
+    }
+
+    /// The computer waiting for the person to say whether it takes the paired one's place.
+    public internal(set) var offered: Offered?
+
     public init() {
         computer = keep.computer
         bar = keep.bar
@@ -257,6 +267,22 @@ public final class Phone {
     }
 
     // MARK: Pairing and connecting
+
+    /// Takes a pairing link opened from outside the app. Anything can open one, a web page or a
+    /// message as well as the camera, so while a computer is paired it is only `offered`: the
+    /// person says whether it takes that one's place (`answer(offered:)`).
+    public func opened(link text: String) async {
+        guard !pairing, let invite = Invite(link: text) else { return }
+        guard computer != nil else { return await pair(link: text) }
+        offered = Offered(link: text, name: invite.host)
+    }
+
+    /// The person's answer to the computer `offered`.
+    public func answer(offered yes: Bool) async {
+        guard let link = offered?.link else { return }
+        offered = nil
+        if yes { await pair(link: link) }
+    }
 
     /// Pairs with the computer a scanned or opened pairing link names. A computer paired before
     /// is forgotten first: a new code is the person choosing this one.
