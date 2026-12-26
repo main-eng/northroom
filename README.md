@@ -17,7 +17,8 @@ Download the installer for your computer from the
 - **Mac (Apple chip):** `Northroom-<version>-arm64.zip`. Unzip it and move `Northroom.app` to
   Applications.
 - **Windows (x64):** `Northroom-<version>-x64.exe`. It installs for your user only. It is
-  unsigned, so Windows may warn first, and you update it by installing the new version.
+  unsigned, so Windows may warn first, and you update it by installing the new version. Install
+  your AI's command-line program yourself: on Windows, Northroom doesn't get it for you.
 - **Linux (x86_64):** `Northroom-<version>-x86_64.AppImage`. Make it executable and run it.
   It needs `curl` to get your AIs, which a new Ubuntu leaves out: `sudo apt install curl`.
 
@@ -25,8 +26,8 @@ Each release's `native-mac.yml` and `native-linux.yml` list every file's SHA-512
 check a download against; GitHub shows the Windows installer's SHA-256 beside it. Intel Macs
 aren't supported; build from source.
 
-Open it and pick a theme, the AIs you use and the folder your work is in. Northroom gets each AI
-ready and opens your browser to sign in to it, so there is nothing else to install. Later, if you
+Open it and pick a theme, the AIs you use and the folder your work is in. On a Mac and Linux,
+Northroom gets each AI ready and opens your browser to sign in to it, so there is nothing else to install. Later, if you
 want one set of rules and a memory every agent shares, [SETUP.md](./SETUP.md) has optional
 steps an agent can follow with you.
 
