@@ -29,7 +29,7 @@ pub use host::{Event, Host};
 pub use lanes::Lane;
 pub use network::Networks;
 
-use iroh::endpoint::{presets, Builder};
+use iroh::endpoint::{presets, BindOpts, Builder};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, RelayUrl, SecretKey};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -128,12 +128,17 @@ fn port_of(key: &Key) -> u16 {
 async fn endpoint(secret: &Secret, relays: &Relays, accepts: bool) -> Result<Endpoint, Error> {
     if accepts {
         let port = port_of(&secret.public());
+        // Some computers have no IPv6. One that has it is to be reached by it, at another port
+        // where a program has this one.
+        let has_it = std::net::UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).is_ok();
+        let beside = BindOpts::default().set_is_required(has_it);
         let own = builder(secret, relays, accepts)?
             .bind_addr((Ipv4Addr::UNSPECIFIED, port))
-            .and_then(|own| own.bind_addr((Ipv6Addr::UNSPECIFIED, port)))
-            .map_err(error)?;
-        if let Ok(endpoint) = own.bind().await {
-            return Ok(endpoint);
+            .and_then(|own| own.bind_addr_with_opts((Ipv6Addr::UNSPECIFIED, port), beside));
+        if let Ok(own) = own {
+            if let Ok(endpoint) = own.bind().await {
+                return Ok(endpoint);
+            }
         }
     }
     let builder = builder(secret, relays, accepts)?;

@@ -666,6 +666,70 @@ fn a_file_two_devices_write_at_once_is_one_of_theirs_whole_and_one_written_twice
     assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
 }
 
+/// Copying an old Mac file's resource fork moves its date, and the device's next save was then
+/// taken for one of a file it did not know, and thrown away.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_file_with_a_resource_fork_is_saved_twice() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("Notes.md");
+    std::fs::write(&path, "before").unwrap();
+    std::fs::write(path.join("..namedfork/rsrc"), vec![7; 100_000]).unwrap();
+    let mut was = Stamp::of(&path);
+    for text in ["one", "two"] {
+        let ends = Some(Ends { was, new: false });
+        let wrote = write_piece(&path, 1, 0, text.as_bytes(), ends).unwrap();
+        let Wrote::Done(stamp) = wrote else {
+            panic!("{text} was not written: {wrote:?}");
+        };
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(Some(stamp), Stamp::of(&path));
+        was = Some(stamp);
+    }
+    let fork = std::fs::read(path.join("..namedfork/rsrc")).unwrap();
+    assert_eq!(fork.len(), 100_000);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_waits_to_be_a_private_file_is_private_too() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join(".env");
+    std::fs::write(&path, "before").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    // One left by a program that ended is not taken up, as anyone may read it.
+    let at = waiting_path(&path, 1);
+    std::fs::write(&at, "left").unwrap();
+    std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o444)).unwrap();
+    write_piece(&path, 1, 0, b"a secret", None).unwrap();
+    let waiting = std::fs::metadata(&at).unwrap();
+    assert_eq!(waiting.permissions().mode() & 0o777, 0o600);
+}
+
+/// The names of what waits can be worked out, so a folder from someone else could hold links by
+/// them, and what a phone wrote to a file there went where they led.
+#[cfg(unix)]
+#[test]
+fn what_waits_is_never_written_through_a_link() {
+    let folder = tempfile::tempdir().unwrap();
+    let (path, theirs) = (folder.path().join("notes.txt"), folder.path().join("mine"));
+    std::fs::write(&path, "before").unwrap();
+    std::fs::write(&theirs, "not theirs").unwrap();
+    let plant = || std::os::unix::fs::symlink(&theirs, waiting_path(&path, 1)).unwrap();
+    let ends = Some(Ends {
+        was: Stamp::of(&path),
+        new: false,
+    });
+    plant();
+    let wrote = write_piece(&path, 1, 0, b"after", ends).unwrap();
+    assert!(matches!(wrote, Wrote::Done(_)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "after");
+    plant();
+    assert!(write_piece(&path, 1, 10, b"more", None).is_err());
+    assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "not theirs");
+}
+
 /// A program there writes to the file as soon as it is replaced. The device is told the stamp of
 /// what it wrote itself, so that change is one it does not have.
 #[test]

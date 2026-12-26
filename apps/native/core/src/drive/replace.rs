@@ -69,7 +69,11 @@ pub fn keep_nature(path: &Path, new: &File) -> io::Result<()> {
         // One the person may write and not read still has permissions to keep.
         Err(_) => return new.set_permissions(fs::metadata(path)?.permissions()),
     };
-    new.set_permissions(old.metadata()?.permissions())?;
+    // Some disks give every file the same and refuse to be told so.
+    let permissions = old.metadata()?.permissions();
+    if new.metadata()?.permissions() != permissions {
+        new.set_permissions(permissions)?;
+    }
     #[cfg(target_os = "macos")]
     {
         use std::os::fd::AsRawFd;
@@ -83,16 +87,31 @@ pub fn keep_nature(path: &Path, new: &File) -> io::Result<()> {
 /// Has the disk take `file`'s bytes before anything written after them. On a Mac that is a
 /// barrier, a small part of the time a full flush takes: the last save may be lost to a power
 /// cut, but not the file.
-fn reach_disk(file: &File) -> io::Result<()> {
+pub fn reach_disk(file: &File) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
         use std::os::fd::AsRawFd;
+        let file = file.as_raw_fd();
         // SAFETY: the file is open for the length of the call, which takes no other argument.
-        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } != -1 {
+        if unsafe { libc::fcntl(file, libc::F_BARRIERFSYNC) } != -1 {
             return Ok(());
         }
+        let why = io::Error::last_os_error();
+        if matches!(
+            why.raw_os_error(),
+            Some(libc::EIO | libc::ENOSPC | libc::EDQUOT)
+        ) {
+            return Err(why);
+        }
+        // A disk that takes no barrier, such as another computer's, may refuse the full flush
+        // that `sync_data` asks for as well, so it gets the plain one.
+        // SAFETY: as above.
+        match unsafe { libc::fsync(file) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
     }
-    // A disk that takes no barrier, such as another computer's.
+    #[cfg(not(target_os = "macos"))]
     file.sync_data()
 }
 

@@ -219,7 +219,7 @@ fn write_zip(sources: &[PathBuf], out: File, limits: Zip64From) -> io::Result<()
         let name = unique_name(&name, &mut top)?;
         writer.add_tree(source, name)?;
     }
-    writer.finish()?.into_inner()?.sync_all()
+    crate::drive::replace::reach_disk(&writer.finish()?.into_inner()?)
 }
 
 fn left_out(name: &str) -> bool {

@@ -1499,6 +1499,20 @@ fn a_conversation_on_screen_is_told_as_it_is_said_and_only_what_is_new() {
     assert_eq!(followed, [told("c1", 2, &all)]);
     assert_eq!(fixture.service.changes(&fixture.desk), []);
 
+    // A device that asks for one part at a time still hears of those that follow.
+    let one = r#"{"type":"hear","session":"one","count":1}"#;
+    assert_eq!(fixture.ask(1, one), [told("c1", 3, &all)]);
+    let short = all.clone();
+    all.push(Part::You {
+        text: "One more".to_owned(),
+    });
+    says(&fixture, "c1", &all);
+    let next = fixture.service.changes(&fixture.desk);
+    assert_eq!(next, [told("c1", 3, &all)]);
+    all = short;
+    says(&fixture, "c1", &all);
+    fixture.ask(1, hear);
+
     // One cut short, and another in its place, are told whole.
     says(&fixture, "c1", &all[..1]);
     let cut = fixture.service.changes(&fixture.desk);
@@ -1539,6 +1553,8 @@ fn a_session_with_nothing_said_yet_says_so_once_and_then_what_is_said() {
 #[test]
 fn what_a_device_typed_is_looked_for_until_a_program_had_time_to_show_it() {
     let mut fixture = fixture(&[("s1", Activity::Idle)]);
+    let waits = Arc::<AtomicUsize>::default();
+    fixture.carried_slowly(&waits);
     fixture.paired(1);
     let typed = r#"{"type":"keys","session":"s1","text":"l"}"#;
     fixture.ask(1, typed);
@@ -1554,6 +1570,10 @@ fn what_a_device_typed_is_looked_for_until_a_program_had_time_to_show_it() {
         session: "s1".to_owned(),
         screen: screen_showing("$ l"),
     };
+    // On a link where much still waits, one more screen would only come later.
+    waits.store(BACKLOG_LEFT_BYTES + 1, Ordering::Relaxed);
+    assert_eq!(echoes(&mut fixture), []);
+    waits.store(0, Ordering::Relaxed);
     assert_eq!(echoes(&mut fixture), [Out::Tell(1, screen)]);
     fixture.now += ECHO_WITHIN;
     assert!(!fixture.service.awaits_echo(fixture.now));

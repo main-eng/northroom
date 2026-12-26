@@ -8,7 +8,7 @@
 use crate::columns::DriveLook;
 use crate::commands::files::{DotNames, Walk};
 use crate::deck::{Deck, Kind};
-use crate::drive::replace::{keep_nature, place_of};
+use crate::drive::replace::{keep_nature, place_of, reach_disk};
 use crate::long::ffi::LongTable;
 use crate::places::with_own;
 use crate::remote::alike::Wearer;
@@ -1155,7 +1155,7 @@ fn take_piece(
     bytes: &[u8],
     ends: Option<Ends>,
 ) -> std::io::Result<Wrote> {
-    let out = add_piece(waiting, from, bytes)?;
+    let out = add_piece(waiting, from, bytes, path.exists())?;
     match ends {
         Some(_) if is_database_in_use(path) => {
             Err(std::io::Error::other("a program has the database open"))
@@ -1174,13 +1174,32 @@ fn is_database_in_use(path: &Path) -> bool {
 }
 
 /// Adds `bytes` to the waiting file at `waiting`, which holds the `from` bytes before them.
-fn add_piece(waiting: &Path, from: u64, bytes: &[u8]) -> std::io::Result<std::fs::File> {
+/// While it `stands_in` for a file, only the person may read it: that one may be private. It is
+/// begun as a file nothing had made before: its name can be worked out, and a folder from someone
+/// else could hold a link by it to a file of the person's.
+fn add_piece(
+    waiting: &Path,
+    from: u64,
+    bytes: &[u8],
+    stands_in: bool,
+) -> std::io::Result<std::fs::File> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    if stands_in {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = stands_in;
     if from == 0 {
-        options.write(true).create(true).truncate(true);
+        match std::fs::remove_file(waiting) {
+            Err(why) if why.kind() != std::io::ErrorKind::NotFound => return Err(why),
+            _ => options.write(true).create_new(true),
+        };
     } else {
         options.append(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
     }
     let mut out = options.open(waiting)?;
     let held = out.metadata()?.len();
@@ -1204,10 +1223,7 @@ fn put_in_place(
     let gone = || std::io::Error::other("the file is gone");
     // What takes long comes before the look at the file, so next to nothing can be written to it
     // between that and its being replaced.
-    out.sync_all()?;
-    // Said of what was written, not of what is at `path` after: a program there may have written
-    // to the file by then, and that change would pass for one the device knows.
-    let stamp = Stamp::of_details(&out.metadata()?).ok_or_else(gone)?;
+    reach_disk(&out)?;
     let now = Stamp::of(path);
     if now.is_none() && !ends.new {
         return Err(gone());
@@ -1225,6 +1241,10 @@ fn put_in_place(
         });
     }
     keep_nature(path, &out)?;
+    // Said of what was written, not of what is at `path` after: a program there may have written
+    // to the file by then, and that change would pass for one the device knows. And said last:
+    // an old Mac file's resource fork moves the date as it is copied.
+    let stamp = Stamp::of_details(&out.metadata()?).ok_or_else(gone)?;
     std::fs::rename(waiting, path)?;
     Ok(Wrote::Done(stamp))
 }

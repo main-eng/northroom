@@ -363,21 +363,23 @@ struct Reached {
 impl Hearing {
     /// What the device was not told yet, once there is any.
     fn news(&mut self, desk: &dyn Desk) -> Option<Tell> {
-        let window = |from| Which {
+        let window = |from, count| Which {
             before: None,
             from,
-            count: self.count,
+            count,
         };
         let told = self.told.as_ref().and_then(Option::as_ref);
         let from = told.map_or(self.from, |told| Some(told.end.saturating_sub(1)));
-        let mut said = desk.history(&self.session, window(from));
+        // The first of them is the last part it was told of, so one alone would hold no news.
+        let count = told.map_or(self.count, |_| self.count.max(2));
+        let mut said = desk.history(&self.session, window(from, count));
         // Another conversation, or one cut short, is told from its own end.
         let goes_on = said.as_ref().is_none_or(|said| {
             from.is_none_or(|from| from == said.from)
                 && told.is_none_or(|told| told.conversation == said.conversation)
         });
         if !goes_on {
-            said = desk.history(&self.session, window(None));
+            said = desk.history(&self.session, window(None, self.count));
         }
         let reached = said.as_ref().map(|said| Reached {
             conversation: said.conversation.clone(),
@@ -2142,9 +2144,13 @@ impl Service {
         self.links.values().any(|linked| linked.awaits_echo(now))
     }
 
-    /// The watched screens of the devices that `awaits_echo`, where they changed.
+    /// The watched screens of the devices that `awaits_echo`, where they changed. While much is
+    /// still on its way to one, more would only come later: `changes` tells it the last.
     pub fn echoes(&mut self, desk: &dyn Desk, now: Instant) -> Vec<Out> {
-        let typed = |(link, linked): (&u64, &Linked)| linked.awaits_echo(now).then_some(*link);
+        let typed = |(link, linked): (&u64, &Linked)| {
+            let soon = linked.awaits_echo(now) && (self.waits)(*link) <= BACKLOG_LEFT_BYTES;
+            soon.then_some(*link)
+        };
         let typed: Vec<u64> = self.links.iter().filter_map(typed).collect();
         let mut out = Vec::new();
         for link in typed {

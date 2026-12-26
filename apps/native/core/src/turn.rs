@@ -1067,7 +1067,7 @@ pub fn turn_film(path: &Path, clockwise: bool) -> bool {
             file.seek(SeekFrom::Start(place)).ok()?;
             file.write_all(&bytes).ok()?;
         }
-        file.sync_data().ok()
+        crate::drive::replace::reach_disk(&file).ok()
     };
     turn().is_some()
 }
