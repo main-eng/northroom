@@ -203,6 +203,9 @@ impl Updates {
             } else {
                 failure.into()
             })
+        } else if status == 404 && self.platform == feed::Platform::Windows {
+            // Nothing is listed for Windows while its installer is unsigned (ADR-0010).
+            Err(key::UPDATE_BY_HAND.into())
         } else if status == 404 {
             Err(format!("Cannot find channel \"{file}\" update info: HttpError: 404").into())
         } else if !(200..300).contains(&status) {
@@ -595,6 +598,21 @@ mod tests {
         assert!(zip.is_file() && !partial.exists());
         // Already complete, so not downloaded again.
         assert_eq!(updates.start_download(), Next::Downloaded(zip));
+    }
+
+    #[test]
+    fn windows_is_told_to_update_by_hand_while_nothing_is_listed_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let said = |platform: feed::Platform| -> String {
+            let mut updates = found(dir.path(), b"zip bytes");
+            updates.platform = platform;
+            updates.request(Origin::Manual);
+            updates.fetched(404, "", "");
+            let effects = std::iter::from_fn(|| updates.controller.next_effect());
+            effects.map(|effect| format!("{effect:?}")).collect()
+        };
+        assert!(said(feed::Platform::Windows).contains("updated by hand"));
+        assert!(said(feed::Platform::Mac).contains("404"));
     }
 
     #[test]
