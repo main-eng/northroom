@@ -77,6 +77,7 @@ struct InboxScreen: View {
                     composing = false
                     path.append(session)
                 }
+                .givesWay()
             }
             .onChange(of: phone.sessions) { _, sessions in
                 guard !cleared.isEmpty else { return }

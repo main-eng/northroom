@@ -76,6 +76,7 @@ struct ReplyFiles: View {
                     ToolbarItem(placement: .cancellationAction) { Button("Close") { preview = nil } }
                 }
             }
+            .givesWay()
         }
         .alert("This file is no longer available", isPresented: $missing) {}
     }

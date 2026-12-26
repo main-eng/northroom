@@ -70,7 +70,7 @@ struct HomeScreen: View {
             .navigationTitle(tab.title)
             .navigationDestination(item: $linked) { LinkedScreen(file: $0) }
         }
-        .sheet(isPresented: $settings) { SettingsScreen() }
+        .sheet(isPresented: $settings) { SettingsScreen().givesWay() }
     }
 
     private var isHome: Bool { tab.what == .home }

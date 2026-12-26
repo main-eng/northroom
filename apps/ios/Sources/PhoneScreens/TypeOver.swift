@@ -89,13 +89,20 @@ struct TextFile: View {
             else { return }
             colouredAs = kept
         }
+        .onChange(of: text) {
+            guard let kept else { return }
+            if text == kept { phone.typedIn.remove(item.id) } else { phone.typedIn.insert(item.id) }
+        }
         // Written a second after the typing stops, as the computer's own views save.
         .task(id: text) {
             guard kept != nil, text != kept else { return }
             try? await Task.sleep(for: .seconds(1))
             if !Task.isCancelled { save() }
         }
-        .onDisappear { save() }
+        .onDisappear {
+            save()
+            phone.typedIn.remove(item.id)
+        }
     }
 
     /// The file's colours, once the computer has sent them.
@@ -107,7 +114,7 @@ struct TextFile: View {
     private func save() {
         guard let kept, text != kept, phone.saves[item.id] != .kept else { return }
         self.kept = text
-        phone.save(text, of: item)
+        phone.save(text, typedIn: url, of: item)
     }
 
     private var isNoted: Bool {

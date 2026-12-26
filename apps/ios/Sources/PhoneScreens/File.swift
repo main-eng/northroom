@@ -56,13 +56,15 @@ struct FileScreen: View {
         .overlay(alignment: .topTrailing) {
             if inTab { undo.labelStyle(.iconOnly).modifier(Floating()).padding(.horizontal, 12) }
         }
-        .task {
+        // What was asked with no link, or as it ended, was never answered.
+        .task(id: phone.reached) {
+            phone.shown.insert(item.id)
+            guard phone.reached > 0, !isAnswered else { return }
+            forget()
             if FileScreen.isWebPage(item), phone.runsLivePages {
                 phone.openLive(item.id)
                 return
             }
-            // A page is typed in as it is laid out, from the blocks the computer reads.
-            if typedAsLaidOut { return }
             if FileScreen.fetchedKinds.contains(item.kind) {
                 phone.fetch(item)
             } else {
@@ -91,21 +93,29 @@ struct FileScreen: View {
         .onChange(of: phone.typedPages[item.id]?.refused) { _, refused in
             if refused == true { phone.fetch(item) }
         }
-        // It may be another by now. A film is left where it was, and what was typed is not lost.
-        .onChange(of: phone.returns) {
-            guard case .ready = phone.fetches[item.id], phone.saves[item.id] == nil,
-                !["video", "audio"].contains(item.kind)
-            else { return }
-            phone.fetch(item)
-        }
         .onDisappear {
+            phone.shown.remove(item.id)
             phone.closeLive(item.id)
-            phone.discardChanges(of: item.id)
-            phone.discard(item.id)
-            phone.discardPages(of: item.id)
-            phone.discardTable(of: item.id)
-            phone.discardModel(of: item.id)
+            forget()
         }
+    }
+
+    /// Whether the computer has said how the file is shown, or will: the link asks again for what is on
+    /// its way when it ends.
+    private var isAnswered: Bool {
+        if isModel || typedAsLaidOut || phone.fetches[item.id] != nil { return true }
+        if let lived = phone.lived[item.id], lived != .refused { return true }
+        if case .pages = phone.paged[item.id] { return true }
+        if case .sheets = phone.tabled[item.id] { return true }
+        return false
+    }
+
+    private func forget() {
+        phone.discardChanges(of: item.id)
+        phone.discard(item.id)
+        phone.discardPages(of: item.id)
+        phone.discardTable(of: item.id)
+        phone.discardModel(of: item.id)
     }
 
     /// Takes back the last change made here, once there is one: all a file ever offers.

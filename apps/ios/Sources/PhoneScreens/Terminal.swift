@@ -61,6 +61,7 @@ struct TerminalScreen: View {
                 Button("Conversation", systemImage: "text.bubble", action: conversation)
             }
             Menu { keys } label: { Label("Keys", systemImage: "keyboard") }
+                .disabled(phone.state != .connected)
         }
         // The bar, the field and the status bar dress for the terminal's ground, not the phone's.
         #if os(iOS)
@@ -115,6 +116,7 @@ struct TerminalScreen: View {
             .buttonStyle(.bordered)
         }
         .controlSize(.large)
+        .disabled(phone.state != .connected)
     }
 
     /// Whether a program in the session waits for a password, which is typed out of sight.
@@ -144,10 +146,14 @@ struct TerminalScreen: View {
                 Image(systemName: "arrow.up.circle.fill").font(.title).foregroundStyle(.tint)
             }
             .accessibilityLabel("Send")
+            .disabled(phone.state != .connected)
         }
     }
 
     private func sendMessage() {
+        writing = true
+        // What is written stays here until the computer is there to take it.
+        guard phone.state == .connected else { return }
         if asksPassword {
             // Typed key by key as the person would type it, never pasted, and an empty one
             // is not sent.
@@ -162,7 +168,6 @@ struct TerminalScreen: View {
             phone.say(message)
             message = ""
         }
-        writing = true
     }
 
     /// The keys a phone's keyboard lacks.

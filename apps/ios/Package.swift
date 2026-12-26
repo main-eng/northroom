@@ -33,6 +33,9 @@ let package = Package(
         .executableTarget(name: "phone-link-check", dependencies: ["PhoneLink"]),
         .testTarget(name: "PhoneLinkTests", dependencies: ["PhoneLink"]),
         .testTarget(name: "PhoneNoticeTests", dependencies: ["PhoneNotice"]),
-        .testTarget(name: "PhoneScreensTests", dependencies: ["PhoneScreens"]),
+        // Its stand-in computer answers on a real link.
+        .testTarget(
+            name: "PhoneScreensTests",
+            dependencies: ["PhoneScreens", .product(name: "IrohLib", package: "iroh-swift")]),
     ]
 )

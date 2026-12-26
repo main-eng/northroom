@@ -78,6 +78,7 @@ private struct LeaveView: View {
                 .safeAreaInset(edge: .bottom) { choices.padding().onBar() }
                 .onGround()
             }
+            .givesWay()
         }
     }
 

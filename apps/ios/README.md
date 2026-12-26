@@ -157,10 +157,16 @@ of its drive. It renames, moves, removes and adds tabs, then writes `Phone tabs.
 agent does and sees the open app follow. Use a scratch drive: it deletes that file at the end.
 `MovingTests` needs a Home of three widgets or more and `TEST_RUNNER_NR_DRIVE`: it holds a widget, moves
 it down and up again, writes another order as an agent does, and deletes that file too.
+`NoticeTests` need someone to hand notices to the simulator while they run, in the relay's place, every
+few seconds: `xcrun simctl push <simulator> com.northroom.phone <file>`, a file that says
+`{"aps":{"alert":{"title":"Shell","body":"Needs you"}},"session":"none"}`. With `TEST_RUNNER_NR_NOTICES=1` one is
+tapped, and another computer's link opened, while sheets are open.
 `ComeBackTests` leaves the app with words half typed and comes back to them under the lock, with a face
 it shows the simulator.
 `SharedPageTests` needs `TEST_RUNNER_NR_DRIVE`, the path of a scratch drive: it writes `Shared page.md`
-there as an agent does while the page is open and typed in on the phone.
+there as an agent does while the page is open and typed in on the phone. With `TEST_RUNNER_NR_RESTARTS`,
+the path of a file it makes to have that Northroom started again and waits to be gone, it types in an
+open text file after that too.
 `ReadingTests` needs `TEST_RUNNER_NR_LONG_FILES=<file>;<file>`, files at the top of the drive that are
 longer than the screen, by the names the phone lists them under: it reads each on and back, and leaves
 it with a swipe. With `TEST_RUNNER_NR_STAND_IN=1` it reads a conversation and gives a lasting choice.

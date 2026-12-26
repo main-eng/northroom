@@ -77,10 +77,12 @@ struct Compose: View {
         .task {
             guard program.isEmpty else { return }
             program = phone.agent
+            draft.text = phone.unsaid
             if let about { draft.add(about) }
             writing = true
             await phone.list(folder: nil)
         }
+        .onDisappear { phone.unsaid = draft.text }
     }
 
     private var folders: [Item] {

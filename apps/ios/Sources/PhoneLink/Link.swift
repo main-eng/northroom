@@ -25,6 +25,8 @@ public actor Link {
     private let receive: RecvStream
     /// The messages the computer said it takes beyond the first set, once greeted.
     public private(set) var can: Set<String> = []
+    /// What the computer calls a file now, by what this device calls it (`call`).
+    private var names: [String: String] = [:]
 
     /// Dials `computer` as the device whose private key is `secret` (32 bytes).
     public init(secret: Data, computer: Computer) async throws {
@@ -58,7 +60,14 @@ public actor Link {
     /// Sends `ask`. Throws `LinkError.tooLong`, sending nothing, when it is longer than the
     /// computer takes.
     public func ask(_ ask: Ask) async throws {
-        try await send.writeAll(buf: try Link.framed(ask.encoded()))
+        try await send.writeAll(buf: try Link.framed(ask.encoded(names)))
+    }
+
+    /// Calls `file` `name` to the computer from now on, and what the computer says of `name` is of
+    /// `file`: one that was written anew has another name once the computer's app started again, and
+    /// what shows it here does not.
+    public func call(_ file: String, _ name: String) {
+        names[file] = name
     }
 
     /// `bytes` as one message on the stream: its length as four bytes, big-endian, then itself.
@@ -68,6 +77,15 @@ public actor Link {
         guard bytes.count <= Int(Link.mostMessageBytes) else { throw LinkError.tooLong }
         var length = UInt32(bytes.count).bigEndian
         return Data(bytes: &length, count: 4) + bytes
+    }
+
+    /// The message `bytes`, with a file the computer has another name for called as it is here.
+    private func calledHere(_ bytes: Data) -> Data {
+        guard !names.isEmpty, var told = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+            let name = told["file"] as? String, let file = names.first(where: { $0.value == name })?.key
+        else { return bytes }
+        told["file"] = file
+        return (try? JSONSerialization.data(withJSONObject: told)) ?? bytes
     }
 
     /// The computer's next message this version knows. Throws `LinkError.closed` when the link
@@ -81,7 +99,7 @@ public actor Link {
             guard length <= Link.mostMessageBytes,
                 let bytes = try? await receive.readExact(size: length)
             else { throw LinkError.closed }
-            if let tell = Tell(bytes) {
+            if let tell = Tell(calledHere(bytes)) {
                 return tell
             }
         }

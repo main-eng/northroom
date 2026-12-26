@@ -141,7 +141,7 @@ extension Phone {
         madeHere[file] = nil
         pending[file] = nil
         // A save on its way is let finish, with what was typed after it.
-        guard saves[file] != .saving else { return }
+        guard saves[file] != .saving, saves[file] == .kept || !typedIn.contains(file) else { return }
         saves[file] = nil
         unsaved[file] = nil
         stamps[file] = nil
@@ -169,10 +169,13 @@ extension Phone {
     /// The most bytes one `write` carries.
     private static let writeBytes = 1024 * 1024
 
-    /// Writes `text` as the whole of `item`'s file, unless someone else has written the file
-    /// since this device read it. `saves` follows it.
-    public func save(_ text: String, of item: Item) {
-        save(Data(text.utf8), as: item.id, was: stamps[item.id] ?? item.stamp)
+    /// Writes `text`, typed in this device's `copy` of `item`'s file, as the whole of it, unless
+    /// someone else has written the file since the copy was read. `saves` follows it.
+    public func save(_ text: String, typedIn copy: URL, of item: Item) {
+        typedIn.remove(item.id)
+        // Another copy has taken its place: the person had the file read again.
+        if let now = fetches[item.id], now != .ready(copy) { return }
+        save(Data(text.utf8), as: item.id, was: stamps[item.id])
     }
 
     /// Writes `data` as the whole of `file`, which was as `was` says, or was not there (`isNew`).
@@ -203,6 +206,7 @@ extension Phone {
 
     /// Brings `item`'s file here again as the computer has it now, after a save it did not take.
     public func reload(_ item: Item) {
+        typedIn.remove(item.id)
         saves[item.id] = nil
         unsaved[item.id] = nil
         saving[item.id] = nil

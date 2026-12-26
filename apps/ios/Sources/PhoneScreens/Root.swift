@@ -54,11 +54,12 @@ public struct Root: View {
         .onChange(of: phone.looks, initial: true) { _, looks in lock.looks = looks }
         .onChange(of: Notices.shared.tapped, initial: true) { _, session in
             guard session != nil else { return }
-            // Files may be open over the tabs.
-            (tab, files) = (BarTab.inbox.id, false)
+            closeSheets()
+            tab = BarTab.inbox.id
         }
         // The system camera opens a scanned pairing link here too.
         .onOpenURL { url in Task { await phone.opened(link: url.absoluteString) } }
+        .onChange(of: phone.offered) { _, offered in if offered != nil { closeSheets() } }
         .alert("Connect to another computer?", isPresented: asking, presenting: phone.offered) { _ in
             Button("Connect", role: .destructive) { Task { await phone.answer(offered: true) } }
             Button("Cancel", role: .cancel) { Task { await phone.answer(offered: false) } }
@@ -72,11 +73,8 @@ public struct Root: View {
             case .active:
                 if phone.computer == nil { lock.pass() }
                 Task { await Notices.shared.seen() }
-                // The computer is reached while the system looks for the owner's face, so what waits
-                // under the lock is there as it opens. The system's own prompt makes the app inactive
-                // and active again, which ends this but not that.
-                Task { await phone.wake() }
-                if await !lock.ask() { await phone.rest() }
+                if lock.lets { Task { await phone.wake() } }
+                if !lock.asked { await lock.ask() }
             case .background: await phone.rest()
             default: break
             }
@@ -89,6 +87,18 @@ public struct Root: View {
         .onChange(of: lock.open) { _, open in
             if open { Task { await phone.wake() } }
         }
+        // The computer is reached while the system looks for the owner's face, so what waits under the
+        // lock is there as it opens, and let go when the owner was not shown.
+        .onChange(of: lock.lets) { _, lets in
+            Task { if lets { await phone.wake() } else { await phone.rest() } }
+        }
+    }
+
+    /// Closes what is open over the tabs, whichever screen opened it (`givesWay`): what comes from
+    /// outside the app is shown in them, or over them alone.
+    private func closeSheets() {
+        files = false
+        phone.timesCalled += 1
     }
 
     /// Whether the person is asked about an `offered` computer: behind the lock, not before it.
@@ -104,6 +114,20 @@ public struct Root: View {
         case .file(let path):
             NavigationStack { LinkedScreen(file: LinkedFile(path: path), inTab: true) }
         }
+    }
+}
+
+extension View {
+    /// A sheet's content, or a cover's, that closes when something comes from outside the app.
+    func givesWay() -> some View { modifier(GivesWay()) }
+}
+
+private struct GivesWay: ViewModifier {
+    @Environment(Phone.self) private var phone
+    @Environment(\.dismiss) private var dismiss
+
+    func body(content: Content) -> some View {
+        content.onChange(of: phone.timesCalled) { dismiss() }
     }
 }
 

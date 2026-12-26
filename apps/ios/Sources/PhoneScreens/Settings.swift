@@ -87,6 +87,7 @@ struct SettingsScreen: View {
                 }
                 .toolbar { Button("Cancel") { choosing = false } }
             }
+            .givesWay()
         }
     }
 

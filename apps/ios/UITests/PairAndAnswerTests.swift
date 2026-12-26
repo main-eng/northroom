@@ -374,6 +374,67 @@ final class NoticeTests: XCTestCase {
         keep("3 the inbox")
     }
 
+    /// A sheet is open with words in it, and another over a sheet: what comes from outside is in front
+    /// all the same, and the words are there when the person comes back to them. The notice handed in
+    /// names a session and says "Needs you".
+    @MainActor
+    func testWhatComesFromOutsideIsInFrontOfAnOpenSheet() throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let link = given["NR_PAIR_LINK"], let url = URL(string: link), given["NR_NOTICES"] == "1"
+        else { throw XCTSkip("no pairing link given, or nobody hands in notices") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES", "-notices", "YES"]
+        app.launch()
+        pair(with: url, in: app)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let allow = springboard.buttons["Allow"]
+        if allow.waitForExistence(timeout: 20) { allow.tap() }
+        let inbox = barTab("Inbox", in: app)
+        XCTAssertTrue(inbox.waitForExistence(timeout: 30), "it paired")
+        inbox.tap()
+        app.buttons["Compose"].tap()
+        let message = app.descendants(matching: .any)["Message"]
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        message.tap()
+        app.typeText("half a thought")
+
+        XCUIDevice.shared.press(.home)
+        let words = NSPredicate(format: "label CONTAINS 'Needs you'")
+        let notice = springboard.descendants(matching: .any).matching(words).firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 90), "the notice came")
+        notice.tap()
+        let terminal = app.otherElements["Terminal"]
+        XCTAssertTrue(terminal.waitForExistence(timeout: 10) && terminal.isHittable, "no sheet is over it")
+        keep("4 the session in place of a sheet")
+        let back = app.navigationBars.buttons.firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5) && back.isHittable, "its session is open")
+        back.tap()
+        XCTAssertTrue(app.buttons["Compose"].waitForExistence(timeout: 5))
+        app.buttons["Compose"].tap()
+        XCTAssertTrue(message.waitForExistence(timeout: 5), "the sheet opens again")
+        XCTAssertEqual(message.value as? String, "half a thought")
+
+        // Another computer's link, with a sheet over that sheet.
+        app.buttons["Attach"].tap()
+        app.buttons["From drive"].tap()
+        XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 5), "the drive is open")
+        let other = try XCTUnwrap(
+            URL(string: "northroom://pair?key=\(String(repeating: "ab", count: 32))&code=code&name=Theirs"))
+        XCUIDevice.shared.system.open(other)
+        let open = springboard.buttons["Open"]
+        if open.waitForExistence(timeout: 5) { open.tap() }
+        let asks = app.alerts["Connect to another computer?"]
+        XCTAssertTrue(asks.waitForExistence(timeout: 10), "it asks over the tabs")
+        keep("5 it asks")
+        asks.buttons["Cancel"].tap()
+        XCTAssertTrue(asks.waitForNonExistence(timeout: 5))
+        app.buttons["Compose"].tap()
+        XCTAssertTrue(message.waitForExistence(timeout: 5), "a sheet opens after it")
+        app.buttons["Attach"].tap()
+        app.buttons["From drive"].tap()
+        XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 5), "and one over it")
+    }
+
     @MainActor
     private func keep(_ name: String) {
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -891,6 +952,69 @@ final class SharedPageTests: XCTestCase {
         XCTAssertTrue(held.contains("typed here and there") && held.contains("First of all"), held)
     }
 
+    /// A text file an agent rewrote while the app was away is shown as it is now, and what is typed then
+    /// is added to the agent's work, not written over it. With `NR_RESTARTS`, a file whoever runs this
+    /// waits for to start that Northroom again, the open file is still there after that.
+    @MainActor
+    func testATextFileRewrittenWhileAwayIsNotWrittenOver() throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let link = given["NR_PAIR_LINK"], let url = URL(string: link), let drive = given["NR_DRIVE"]
+        else { throw XCTSkip("no pairing link or drive given") }
+        continueAfterFailure = false
+        let file = URL(filePath: drive).appending(path: "Shared notes.txt")
+        try "First line\n".write(to: file, atomically: true, encoding: .utf8)
+        let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES"]
+        app.launch()
+        pair(with: url, in: app)
+        XCTAssertTrue(barTab("Files", in: app).waitForExistence(timeout: 30), "it paired")
+        barTab("Files", in: app).tap()
+        let row = app.cells.staticTexts["Shared notes.txt"]
+        XCTAssertTrue(app.cells.firstMatch.waitForExistence(timeout: 10))
+        for _ in 0..<6 where !(row.exists && row.isHittable) { app.swipeUp() }
+        row.tap()
+        XCTAssertTrue(words("First line", in: app).waitForExistence(timeout: 15), "the file is open")
+
+        XCUIDevice.shared.press(.home)
+        sleep(2)
+        try "The agent's work\n".write(to: file, atomically: true, encoding: .utf8)
+        app.activate()
+        let work = words("The agent's work", in: app)
+        XCTAssertTrue(work.waitForExistence(timeout: 10), "it is read again")
+        try type("and mine", in: work, of: app, to: file)
+        keep("shared 3 both in a text file")
+
+        guard let restarts = given["NR_RESTARTS"] else { return }
+        try "now".write(toFile: restarts, atomically: true, encoding: .utf8)
+        let end = Date().addingTimeInterval(60)
+        while FileManager.default.fileExists(atPath: restarts), Date() < end { sleep(1) }
+        // A link that was cut is known to be dead only after a while: what is typed goes once there is
+        // another.
+        try type("after a restart", in: work, of: app, to: file, within: 60)
+        XCTAssertFalse(app.staticTexts["Can't read this file"].exists)
+        keep("shared 4 after a restart")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "its folder is there")
+    }
+
+    /// Types `more` in `file`, open in `view`, and waits until it is saved beside what the agent wrote.
+    @MainActor
+    private func type(
+        _ more: String, in view: XCUIElement, of app: XCUIApplication, to file: URL, within seconds: Double = 10
+    ) throws {
+        // Under the last line, which puts the caret at the end.
+        view.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()
+        app.typeText(more)
+        let began = Date()
+        while try !String(contentsOf: file, encoding: .utf8).contains(more), Date().timeIntervalSince(began) < seconds {
+            usleep(100_000)
+        }
+        print("“\(more)” was in the file after \(Date().timeIntervalSince(began)) s")
+        let now = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(now.contains("The agent's work") && now.contains(more), now)
+        XCTAssertFalse(app.buttons["Reload"].exists, "nothing was refused")
+    }
+
     /// The text view whose words hold `text`.
     @MainActor
     private func words(_ text: String, in app: XCUIApplication) -> XCUIElement {
@@ -1360,6 +1484,11 @@ final class ComeBackTests: XCTestCase {
             cancel.tap()
             let unlock = app.buttons["Unlock"]
             XCTAssertTrue(unlock.waitForExistence(timeout: 5))
+            // After a no it asks when it is told to, not again and again: a face shown now opens nothing.
+            sleep(2)
+            show(face: true)
+            sleep(2)
+            XCTAssertFalse(message.exists, "nobody pressed Unlock")
             unlock.tap()
             sleep(1)
             show(face: true)

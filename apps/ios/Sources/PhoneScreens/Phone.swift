@@ -175,8 +175,14 @@ public final class Phone {
     public internal(set) var saves: [String: Save] = [:]
     /// The change each file was asked to take and has not answered, and whether it takes one back.
     var pending: [String: (made: Made, back: Bool)] = [:]
-    /// Each file as the computer last said it is, for the next write.
+    /// Each file as it was when what is here of it was read or written, for the next write.
     var stamps: [String: Stamp] = [:]
+    /// How many times something came from outside the app, which every open sheet gives way to.
+    var timesCalled = 0
+    /// The words of a message that was put away before it was sent.
+    @ObservationIgnored var unsaid = ""
+    /// The text files with words typed here that are not on their way yet.
+    @ObservationIgnored var typedIn: Set<String> = []
     /// The text typed in each file while an earlier save of it is on its way.
     var unsaved: [String: Data] = [:]
     /// The text of each file that is on its way to the computer.
@@ -200,7 +206,7 @@ public final class Phone {
     /// The wait for typing to pause in each page, after which what was typed goes.
     @ObservationIgnored var pagePauses: [String: Task<Void, Never>] = [:]
 
-    let keep = Keep()
+    let keep: Keep
     private var link: Link?
     /// Counts the connections begun. One that ends after a newer was begun changes nothing: an
     /// old one failing must not say the computer can't be reached while the new one holds.
@@ -210,11 +216,16 @@ public final class Phone {
     /// Waits as long as reaching the computer takes, to say that it `lags`.
     private var waitingLong: Task<Void, Never>?
     private static let reachedWithin: Duration = .seconds(1)
-    /// When the app last left the front.
-    private var left: Date?
-    /// How many times it came back after so long that a file brought here whole is brought anew.
-    private(set) var returns = 0
-    private static let longAway: TimeInterval = 10 * 60
+    /// How many times the computer was reached and found what is open. What was asked with no link is
+    /// asked at the next.
+    private(set) var reached = 0
+    /// The files with a screen here, by id.
+    @ObservationIgnored var shown: Set<String> = []
+    /// The folders of what is open that were not listed yet over this link.
+    @ObservationIgnored private var unlisted: Set<String> = []
+    /// The folders asked for over this link. A computer that started again knows what is in a folder
+    /// once it has listed it.
+    @ObservationIgnored private var listedNow: Set<String> = []
     private var listening: Task<Void, Never>?
     private var watching: (session: String, columns: Int, lines: Int)?
     /// Where each file on its way is being written.
@@ -234,9 +245,8 @@ public final class Phone {
 
     private var asking: Launch?
     var starting: Bool { asking != nil }
-    /// Each listed folder's parent and name, by its id, to say where a folder is from the top.
     var readingPlaces: [String: Int] = [:]
-    private var filePaths: [String: String] = [:]
+    /// The folder each thing listed is in and its name, by its id, to say where it is from the top.
     private var parents: [String: (folder: String?, name: String)] = [:]
     /// How many times each folder has been listed, for a wait on the next.
     private var listings: [String: Int] = [:]
@@ -255,7 +265,10 @@ public final class Phone {
     /// The computer waiting for the person to say whether it takes the paired one's place.
     public internal(set) var offered: Offered?
 
-    public init() {
+    public convenience init() { self.init(keep: Keep()) }
+
+    init(keep: Keep) {
+        self.keep = keep
         computer = keep.computer
         bar = keep.bar
         notes = keep.notes
@@ -309,7 +322,6 @@ public final class Phone {
         dialling = false
         waitingLong?.cancel()
         lags = false
-        left = Date()
         keep.holds = holds
         // Before the link is let go: the app may be back, and connect anew, while that goes on.
         if computer != nil { state = .connecting }
@@ -334,6 +346,9 @@ public final class Phone {
             try? await Task.sleep(for: .milliseconds(300))
         }
         NoticeKey.forget()
+        // One still being made is let go once it is.
+        attempt += 1
+        dialling = false
         await drop()
         pagePauses.values.forEach { $0.cancel() }
         pagePauses = [:]
@@ -342,7 +357,6 @@ public final class Phone {
         computer = nil
         notes = []
         readingPlaces = [:]
-        filePaths = [:]
         parents = [:]
         lastActivity = [:]
         sessions = []
@@ -418,17 +432,17 @@ public final class Phone {
             can = await link.can
             keep.can = can
             listing = ""
+            listedNow = []
             state = .connected
             listening = Task { await self.listen(to: link) }
             if let watching {
                 try? await link.ask(
                     .watch(session: watching.session, columns: watching.columns, lines: watching.lines))
             }
-            resumeFetches()
-            resumeLive(besides: asked.live)
-            resumeChanges()
-            resumeTypedPages()
-            resumeShown()
+            resumeLive(lived.keys.filter { parents[$0] == nil && !(runsLivePages && asked.live.contains($0)) })
+            unlisted = Set(openFiles.compactMap { parents[$0] }.map { $0.folder ?? Phone.top })
+            for file in openFiles { if let above = parents[file] { list(downTo: above.folder) } }
+            if unlisted.isEmpty { resumeFiles() }
             if asked.folders != foldersWatched || !showsHome { watchFolders() }
             Notices.shared.phone = self
             await tellNotices()
@@ -467,7 +481,7 @@ public final class Phone {
     var wantedFirst: Wanted {
         guard showsHome else { return Wanted() }
         let near = { (file: String) in self.widgetsNear[file] ?? .away }
-        let live = lived.filter { $0.value != .refused }.map(\.key)
+        let live = lived.filter { $0.value != .refused && widgetsNear[$0.key] != nil }.map(\.key)
             .sorted { (near($1), $0) < (near($0), $1) }
         return Wanted(
             live: Set(live), folders: foldersWatched,
@@ -475,11 +489,45 @@ public final class Phone {
     }
 
     /// Asks again for what is shown of each file, which may have changed while there was no link. One
-    /// that came whole is brought again only after long (`returns`).
+    /// that came whole is brought again if its folder says it changed (`listedAgain`).
     private func resumeShown() {
         for file in Set(tabled.keys).union(paged.keys) where pending[file] == nil { refresh(file) }
-        if let left, Date().timeIntervalSince(left) > Phone.longAway { returns += 1 }
-        left = nil
+    }
+
+    /// The files with a screen here, or something of which is on its way, by id.
+    private var openFiles: Set<String> {
+        shown.union(fetches.keys).union(typedPages.keys).union(saving.keys)
+    }
+
+    /// Goes on with every open file, once the folders they are in were listed.
+    private func resumeFiles() {
+        resumeFetches()
+        resumeLive(lived.keys.filter { parents[$0] != nil })
+        resumeChanges()
+        resumeTypedPages()
+        resumeShown()
+        reached += 1
+    }
+
+    /// `items`, which the computer listed in `folder`, each open file called as it is here. One that was
+    /// written anew, as most programs save, is another to a computer whose app started again since: it
+    /// is known by its name.
+    private func calledHere(_ items: [Item], in folder: String?) -> [Item] {
+        var items = items
+        let ids = Set(items.map(\.id))
+        for file in openFiles where !ids.contains(file) {
+            guard let place = parents[file], place.folder == folder,
+                let at = items.firstIndex(where: { !$0.isFolder && $0.fileName == place.name })
+            else { continue }
+            let name = items[at].id, before = sending
+            items[at].id = file
+            // After what was asked of it by the name it had, and before what is asked now.
+            sending = Task { [link] in
+                await before?.value
+                await link?.call(file, name)
+            }
+        }
+        return items
     }
 
     /// Tells the computer where this phone takes notices, once Apple gave its address and if
@@ -502,14 +550,22 @@ public final class Phone {
     }
 
     private func listen(to link: Link) async {
+        let since = ContinuousClock.now
         while !Task.isCancelled, let tell = try? await link.next() {
             guard !Task.isCancelled, self.link === link else { return }
             take(tell)
         }
         guard !Task.isCancelled, self.link === link, let computer else { return }
-        // The link ended on its own: try once more before saying so.
-        self.link = nil
-        await connect(to: computer, code: nil)
+        // The link ended on its own: try once more before saying so, unless it ended as soon as it was
+        // made. Not from here, which ends as the old link is let go.
+        let lasted = since.duration(to: .now) > Phone.reachedWithin
+        Task {
+            guard self.link === link else { return }
+            if lasted { return await connect(to: computer, code: nil) }
+            await drop()
+            state = .unreachable
+            lags = true
+        }
     }
 
     func take(_ tell: Tell) {
@@ -534,17 +590,17 @@ public final class Phone {
                     session: session, name: running.map(Phone.title) ?? "Terminal",
                     activity: .working, doing: ask.prompt))
             say(ask.command, to: session)
-        case .folder(let folder, let name, let items):
+        case .folder(let folder, let name, let listed):
+            let items = calledHere(listed, in: folder)
             folders[folder ?? Phone.top] = .listed(name: name, items: items)
-            for item in items where item.isFolder { parents[item.id] = (folder, item.name) }
-            let prefix = folder.flatMap { path(of: $0) } ?? []
-            for item in items where !item.isFolder {
-                filePaths[item.id] = (prefix + [item.fileName]).joined(separator: "/")
+            for item in items {
+                parents[item.id] = (folder, item.isFolder ? item.name : item.fileName)
+                listedAgain(item)
             }
-            listings[folder ?? Phone.top, default: 0] += 1
+            wasListed(folder)
         case .noFolder(let folder):
             folders[folder ?? Phone.top] = .gone
-            listings[folder ?? Phone.top, default: 0] += 1
+            wasListed(folder)
         case .bytes(let file, let picture?, let from, let size, let data):
             arrived(picture: PictureKey(file: file, picture: picture), from: from, size: size, data)
         case .bytes(let file, nil, _, _, let data) where file == tabsFollowed.file: tookTabs(data)
@@ -824,7 +880,7 @@ public final class Phone {
         _ = await listed(nil)
         guard self.link === link else { throw DraftError.offline }
         let paths = try files.map { id -> String in
-            guard let path = filePaths[id], !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+            guard let path = drivePath(of: id), !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
             else { throw DraftError.importFailed }
             return path
         }
@@ -1031,26 +1087,39 @@ public final class Phone {
     // MARK: The drive's folders
 
     /// The path of the file `file` from the top of the drive, once its folder has been listed.
-    func drivePath(of file: String) -> String? { filePaths[file] }
+    func drivePath(of file: String) -> String? {
+        way(to: file)?.map(\.name).joined(separator: "/")
+    }
 
-    /// The names that lead to `folder` from the top of the drive, once the folders above it
-    /// have been listed.
-    private func path(of folder: String) -> [String]? {
-        var names: [String] = []
-        var next: String? = folder
+    /// The folders down to what is listed as `id`, and itself, once those above it have been listed.
+    private func way(to id: String) -> [(id: String, name: String)]? {
+        var way: [(String, String)] = []
+        var next: String? = id
         while let id = next {
             guard let above = parents[id] else { return nil }
-            names.insert(above.name, at: 0)
+            way.insert((id, above.name), at: 0)
             next = above.folder
         }
-        return names
+        return way
+    }
+
+    private func wasListed(_ folder: String?) {
+        let key = folder ?? Phone.top
+        listings[key, default: 0] += 1
+        if unlisted.remove(key) != nil, unlisted.isEmpty { resumeFiles() }
+    }
+
+    /// Lists the folders down to `folder`, or the top for `nil`, that were not over this link.
+    private func list(downTo folder: String?) {
+        let way = folder.map { way(to: $0)?.map(\.id) ?? [$0] } ?? []
+        for id in [nil] + way where listedNow.insert(id ?? Phone.top).inserted { send(.list(folder: id)) }
     }
 
     /// Lists `folder` and waits for the answer, for a few seconds.
     private func listed(_ folder: String?) async -> Folder? {
         let key = folder ?? Phone.top
         let before = listings[key, default: 0]
-        try? await link?.ask(.list(folder: folder))
+        await list(folder: folder)
         for _ in 0..<50 where listings[key, default: 0] == before {
             try? await Task.sleep(for: .milliseconds(100))
         }
@@ -1079,12 +1148,19 @@ public final class Phone {
 
     /// Asks for what is in `folder`, or at the top of the drive for `nil`. `folders` gains it.
     public func list(folder: String?) async {
-        try? await link?.ask(.list(folder: folder))
+        listedNow.remove(folder ?? Phone.top)
+        list(downTo: folder)
     }
 
-    /// Brings `item`'s file to this device a piece at a time. `fetches` follows it.
+    /// Brings `item`'s file to this device a piece at a time. `fetches` follows it. Its folder is
+    /// listed first, which says how the file is that comes (`listedAgain`).
     public func fetch(_ item: Item) {
         discard(item.id)
+        stamps[item.id] = item.stamp
+        if let above = parents[item.id] {
+            listedNow.remove(above.folder ?? Phone.top)
+            list(downTo: above.folder)
+        }
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("northroom-files").appendingPathComponent(UUID().uuidString)
         let url = folder.appendingPathComponent(item.fileName)
@@ -1097,6 +1173,20 @@ public final class Phone {
         arriving[item.id] = (handle, url)
         fetches[item.id] = .fetching(received: 0, size: item.size ?? 0)
         send(.read(file: item.id, from: 0, length: Phone.pieceBytes))
+    }
+
+    /// The computer listed `item` as it is now. A file here that was read as it was before is read
+    /// again, unless words typed here would be lost: then the computer refuses them as they are
+    /// saved, and the person is told.
+    private func listedAgain(_ item: Item) {
+        guard let stamp = item.stamp, let fetch = fetches[item.id], stamps[item.id] != stamp else { return }
+        switch fetch {
+        // What comes was asked for after this.
+        case .fetching(received: 0, _): stamps[item.id] = stamp
+        case .fetching: self.fetch(item)
+        case .ready where !typedIn.contains(item.id) && [nil, .saved].contains(saves[item.id]): self.fetch(item)
+        case .ready, .failed: break
+        }
     }
 
     /// Lets go of the file `id` and this device's copy of it.
@@ -1225,9 +1315,8 @@ public final class Phone {
     /// computer ran them for that link only, so each comes back as a new page, which the web view
     /// of the old one loads in its place (`LiveWeb.run`). Until then what it showed stays on screen.
     /// A computer that runs no live pages sends the file instead.
-    /// Those `asked` for with the greeting are on their way.
-    private func resumeLive(besides asked: Set<String>) {
-        for (file, lives) in lived where lives != .refused && !(runsLivePages && asked.contains(file)) {
+    private func resumeLive(_ files: [String]) {
+        for file in files where lived[file] != .refused {
             if runsLivePages {
                 send(.live(file: file))
             } else {

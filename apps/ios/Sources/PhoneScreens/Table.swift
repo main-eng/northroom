@@ -114,7 +114,7 @@ private struct SheetGrid: View {
         }
         .modifier(UnderButtons())
         .sheet(isPresented: Binding(get: { opened != nil }, set: { if !$0 { opened = nil } })) {
-            RowCard(file: file, sheet: sheet, head: head, row: $opened).environment(phone)
+            RowCard(file: file, sheet: sheet, head: head, row: $opened).givesWay().environment(phone)
         }
     }
 

@@ -156,11 +156,13 @@ struct MessageComposer: View {
                 DrivePicker(folder: nil) { item in draft.add(item); drive = false }
                     .toolbar { Button("Cancel") { drive = false } }
             }
+            .givesWay()
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.data]) { result in
             load { try await Self.localFile(result.get()) }
         }
         .photosPicker(isPresented: $library, selection: $photo, matching: .images)
+        .onChange(of: phone.timesCalled) { (picking, library) = (false, false) }
         .onChange(of: photo) { _, chosen in
             guard let chosen else { return }
             photo = nil
@@ -175,7 +177,7 @@ struct MessageComposer: View {
             Capture { data in
                 camera = false
                 if let data { draft.add(DraftFile(name: "Photo.jpg", bytes: data)) }
-            }.ignoresSafeArea()
+            }.ignoresSafeArea().givesWay()
         }
         #endif
     }

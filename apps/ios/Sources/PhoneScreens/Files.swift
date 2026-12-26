@@ -34,8 +34,9 @@ struct FilesScreen: View {
                 asking = nil
                 path.append(session)
             }
+            .givesWay()
         }
-        .sheet(item: $sharing) { ShareSheet(item: $0) }
+        .sheet(item: $sharing) { ShareSheet(item: $0).givesWay() }
         // Over the tabs, they have none.
         .transformEnvironment(\.barPlace) { if closes { $0 = nil } }
     }

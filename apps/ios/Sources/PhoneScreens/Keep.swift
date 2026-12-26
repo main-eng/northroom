@@ -21,6 +21,11 @@ public struct Note: Codable, Hashable, Identifiable, Sendable {
 /// What this device keeps between runs: its private key, in the keychain, and the computer it
 /// paired with.
 struct Keep {
+    /// Where all but the key is kept. A test has a place of its own, and a key, so it touches nothing
+    /// the app keeps.
+    var store = UserDefaults.standard
+    var key: Data?
+
     private static let computerName = "computer"
     private static let secretQuery: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
@@ -30,13 +35,13 @@ struct Keep {
 
     var computer: Computer? {
         get {
-            UserDefaults.standard.data(forKey: Keep.computerName).flatMap {
+            store.data(forKey: Keep.computerName).flatMap {
                 try? JSONDecoder().decode(Computer.self, from: $0)
             }
         }
         nonmutating set {
             let data = newValue.flatMap { try? JSONEncoder().encode($0) }
-            UserDefaults.standard.set(data, forKey: Keep.computerName)
+            store.set(data, forKey: Keep.computerName)
         }
     }
 
@@ -76,21 +81,22 @@ struct Keep {
     }
 
     private func kept<T: Decodable>(_ key: String) -> T? {
-        UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
+        store.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
     }
 
     private func keep<T: Encodable>(_ value: T, as key: String) {
-        UserDefaults.standard.set(try? JSONEncoder().encode(value), forKey: key)
+        store.set(try? JSONEncoder().encode(value), forKey: key)
     }
 
     /// The command that starts the person's agent in a terminal.
     var agent: String {
-        get { UserDefaults.standard.string(forKey: "agent") ?? "claude" }
-        nonmutating set { UserDefaults.standard.set(newValue, forKey: "agent") }
+        get { store.string(forKey: "agent") ?? "claude" }
+        nonmutating set { store.set(newValue, forKey: "agent") }
     }
 
     /// This device's private key: the one kept, or a new one, kept for next time.
     func secret() -> Data {
+        if let key { return key }
         var query = Keep.secretQuery
         query[kSecReturnData as String] = true
         var found: CFTypeRef?
@@ -119,7 +125,7 @@ struct Keep {
         holds = [:]
         can = []
         // What earlier versions kept: quick chats, and folders followed for their new files.
-        for old in ["chats", "followed", "told"] { UserDefaults.standard.removeObject(forKey: old) }
-        SecItemDelete(Keep.secretQuery as CFDictionary)
+        for old in ["chats", "followed", "told"] { store.removeObject(forKey: old) }
+        if key == nil { SecItemDelete(Keep.secretQuery as CFDictionary) }
     }
 }

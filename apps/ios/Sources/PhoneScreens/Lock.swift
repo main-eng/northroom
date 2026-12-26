@@ -16,12 +16,18 @@ import SwiftUI
     /// The computer's theme, which the cover, a window of its own, is not told by the app's views.
     var looks: Looks?
     private var asking = false
+    /// Whether the computer may be reached: the owner is here, or is being asked for.
+    var lets: Bool { open || asking }
+    /// It asked since the app was last put away. After a no it asks when Unlock is pressed: the
+    /// system's prompt makes the app inactive and active again, which is no coming back to it.
+    private(set) var asked = false
     @ObservationIgnored private let cover = Cover()
 
     /// Covers the app before this returns: as it leaves the front the system takes a picture of it,
     /// to show among the other apps.
     func close() {
         open = false
+        asked = false
         cover.lower(for: self)
     }
 
@@ -29,29 +35,28 @@ import SwiftUI
     func pass() { open = true }
 
     /// Asks the system for the owner's face, finger or passcode. A phone with none of them set
-    /// has nothing to ask with, and opens. `false` when it asked and was not shown the owner.
-    @discardableResult
-    func ask() async -> Bool {
-        guard !open, !asking else { return true }
+    /// has nothing to ask with, and opens.
+    func ask() async {
+        guard !open, !asking else { return }
         asking = true
+        asked = true
         defer { asking = false }
         cover.lower(for: self)
         #if DEBUG
             // A test has no face to show. Only a build made for testing reads this.
             if UserDefaults.standard.bool(forKey: "unlocked") {
                 open = true
-                return true
+                return
             }
         #endif
         let context = LAContext()
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else {
             open = true
-            return true
+            return
         }
         let shown = try? await context.evaluatePolicy(
             .deviceOwnerAuthentication, localizedReason: "Unlock Northroom")
         open = shown ?? false
-        return open
     }
 }
 

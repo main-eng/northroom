@@ -106,8 +106,11 @@ public enum Ask: Equatable, Sendable {
     case art(name: String, from: Int, length: Int)
 
     /// The message as the JSON the computer reads.
-    public func encoded() -> Data {
-        let fields: [String: Any]
+    public func encoded() -> Data { encoded([:]) }
+
+    /// The message with each file called what `names` says.
+    func encoded(_ names: [String: String]) -> Data {
+        var fields: [String: Any]
         switch self {
         case .pair(let code, let name): fields = ["type": "pair", "code": code, "name": name]
         case .resolve(let token, let session, let path):
@@ -237,6 +240,8 @@ public enum Ask: Equatable, Sendable {
         case .art(let name, let from, let length):
             fields = ["type": "art", "name": name, "from": from, "length": length]
         }
+        if let file = fields["file"] as? String, let name = names[file] { fields["file"] = name }
+        if let files = fields["files"] as? [String] { fields["files"] = files.map { names[$0] ?? $0 } }
         // Strings and whole numbers always encode.
         return (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data()
     }
