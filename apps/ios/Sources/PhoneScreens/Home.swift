@@ -3,7 +3,8 @@ import SwiftUI
 
 /// The computer's Home on the phone, or one page of it that has a tab of its own: the widgets
 /// pinned there, running live, one under another. The short ones come first, so the first screen
-/// holds as many as it can. They are pinned, moved and taken off on the computer.
+/// holds as many as it can, until the person holds one and moves it. They are pinned and taken off on
+/// the computer.
 struct HomeScreen: View {
     let tab: BarTab
     /// Opens the files over Home, where they are when they have no tab.
@@ -13,41 +14,57 @@ struct HomeScreen: View {
     /// The file a widget opened.
     @State private var linked: LinkedFile?
     @State private var settings = false
-    /// Whether the cards were scrolled up over the painting, as far as the clock.
-    @State private var covered = false
-    @Environment(\.skin) private var skin
-    /// The space around the widgets and between them.
-    private static let space: CGFloat = 12
+    /// The widget a finger moves.
+    @State private var moving: Moving?
+    /// Counts the times the cards were drawn back, for the pages that came into sight so.
+    @State private var looks = 0
+    @State private var top = Top()
+
+    /// Where the cards begin in the window. It changes with every step of a scroll, which is to draw
+    /// nothing again.
+    private final class Top { var y: CGFloat = 0 }
 
     var body: some View {
         NavigationStack {
-            GeometryReader { room in
+            GeometryReader { geometry in
+                let room = geometry.frame(in: .global)
+                let stack = stack(in: room.height)
                 ScrollView {
                     // Not a lazy stack: scrolled to where a card is about to leave, that one laid
                     // itself out without end.
-                    VStack(spacing: HomeScreen.space) {
-                        if opening > 0 {
-                            Color.clear.frame(height: room.size.height * opening)
-                                .onGeometryChange(for: Bool.self) {
-                                    $0.frame(in: .scrollView(axis: .vertical)).maxY < 0
-                                } action: { covered = $0 }
-                        }
-                        ForEach(widgets) { widget in
-                            WidgetCard(widget: widget, least: least(in: room.size.height)) {
-                                open($0, from: widget)
+                    VStack(spacing: Stack.space) {
+                        cards(stack, in: room)
+                            // What was last shown must not pass for what is there now.
+                            .opacity(phone.state == .connected ? 1 : 0.35)
+                            .allowsHitTesting(phone.state == .connected)
+                            .zIndex(1)
+                        if isHome { foot.opacity(moving == nil ? 1 : 0) }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(Stack.space)
+                    #if os(iOS)
+                        .background {
+                            Holds {
+                                begins(at: $0, in: stack)
+                            } goes: {
+                                held($0, at: $1, stack, in: room, scroll: $2)
                             }
                         }
-                        // What was last shown must not pass for what is there now.
-                        .opacity(phone.state == .connected ? 1 : 0.35)
-                        .allowsHitTesting(phone.state == .connected)
-                        if isHome { foot }
-                    }
-                    .padding(HomeScreen.space)
+                    #endif
                 }
+                .scrollDisabled(moving != nil)
             }
             .background { HomeGround().ignoresSafeArea() }
             .overlay { note }
-            .modifier(Barless(covers: opening == 0 || covered))
+            .modifier(Barless())
+            .sensoryFeedback(trigger: moving) { before, now in
+                if before == nil { return .impact }
+                return now != nil && before?.order != now?.order ? .selection : nil
+            }
+            // One was pinned or taken off meanwhile.
+            .onChange(of: Set(widgets.map(\.path))) { moving = nil }
+            // Nothing says that the finger let go of a screen that is not there.
+            .onDisappear { moving = nil }
             // Back buttons read it.
             .navigationTitle(tab.title)
             .navigationDestination(item: $linked) { LinkedScreen(file: $0) }
@@ -57,19 +74,92 @@ struct HomeScreen: View {
 
     private var isHome: Bool { tab.what == .home }
 
-    /// The share of the screen over the first card that is left to the theme's painting: the cards
-    /// are as wide as the phone, so it would show nowhere else. A widget that has a tab to itself
-    /// has all of it.
-    private var opening: CGFloat { skin.painting == nil || (!isHome && widgets.count == 1) ? 0 : 0.2 }
-
     private var widgets: [PinnedPage] {
-        HomeScreen.inOrder(phone.bar.widgets(of: tab, among: phone.home ?? []))
+        HomeScreen.inOrder(phone.bar.widgets(of: tab, among: phone.home ?? []), said: tab.order)
     }
 
-    /// The least height of a widget in a screen `height` tall: one alone in its tab has all of it.
-    private func least(in height: CGFloat) -> CGFloat {
-        !isHome && widgets.count == 1 ? height - 2 * HomeScreen.space : 0
+    /// The cards as they stand in a screen `height` tall. One alone in its tab has all of it.
+    private func stack(in height: CGFloat) -> Stack {
+        let widgets = widgets
+        let least = !isHome && widgets.count == 1 ? height - 2 * Stack.space : 0
+        return Stack(
+            cards: widgets.map { ($0.path, max(least, $0.height(holding: phone.holds[$0.path]))) })
     }
+
+    /// The cards stay where they are in the view while one is moved, and are only drawn elsewhere:
+    /// their pages run on, and nothing is laid out again under the finger.
+    private func cards(_ stack: Stack, in room: CGRect) -> some View {
+        VStack(spacing: Stack.space) {
+            ForEach(widgets) { widget in
+                let held = moving?.path == widget.path
+                WidgetCard(
+                    widget: widget, height: stack.place(of: widget.path).height, named: moving != nil,
+                    looks: looks
+                ) {
+                    open($0, from: widget)
+                }
+                .scaleEffect(held && moving?.landing == nil ? 1.06 : 1)
+                .offset(moving?.offset(of: widget.path, in: stack, room: room) ?? .zero)
+                .zIndex(held ? 1 : 0)
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: {
+            if moving == nil { top.y = $0 }
+        }
+        .scaleEffect(moving?.scale(stack, in: room) ?? 1, anchor: .top)
+        .offset(y: moving?.shift(stack, in: room) ?? 0)
+    }
+
+    #if os(iOS)
+        /// Whether a finger held at `point` of the window takes up a widget.
+        private func begins(at point: CGPoint, in stack: Stack) -> Bool {
+            moving == nil && stack.cards.count > 1 && phone.changesTabs
+                && stack.path(at: point.y - top.y) != nil
+        }
+
+        private func held(
+            _ step: Holds.Step, at point: CGPoint, _ stack: Stack, in room: CGRect, scroll: UIScrollView
+        ) {
+            switch step {
+            case .began:
+                guard let path = stack.path(at: point.y - top.y) else { return }
+                withAnimation(.snappy, completionCriteria: .logicallyComplete) {
+                    moving = Moving(path: path, order: stack.paths, finger: point, began: point, top: top.y)
+                } completion: {
+                    looks += 1
+                }
+            case .moved:
+                withAnimation(.interactiveSpring) { moving?.follow(point, in: stack, room: room) }
+            case .ended:
+                guard var landed = moving else { return }
+                let inset = scroll.adjustedContentInset
+                let end = scroll.contentSize.height + inset.bottom - scroll.bounds.height
+                landed.land(
+                    in: stack, room: room, up: scroll.contentOffset.y + inset.top,
+                    down: end - scroll.contentOffset.y)
+                withAnimation(.snappy, completionCriteria: .logicallyComplete) {
+                    moving = landed
+                } completion: {
+                    settle(landed, scroll: scroll)
+                }
+            case .cancelled: withAnimation(.snappy) { moving = nil }
+            }
+        }
+
+        /// The cards are drawn where they are to stand: now they stand there.
+        private func settle(_ landed: Moving, scroll: UIScrollView) {
+            guard moving == landed else { return }
+            var still = Transaction()
+            still.disablesAnimations = true
+            withTransaction(still) {
+                if landed.order != widgets.map(\.path) {
+                    phone.changeTabs { [id = tab.id] in $0.arrange(id, landed.order) }
+                }
+                moving = nil
+                scroll.contentOffset.y += landed.landing ?? 0
+            }
+        }
+    #endif
 
     /// Under the last widget, as the button that changes an iPhone's own widgets is: the app's one
     /// way to its settings.
@@ -84,12 +174,15 @@ struct HomeScreen: View {
         .padding(.vertical, 8)
     }
 
-    /// `widgets` as the phone stacks them: the shortest first, and those as tall as each other
-    /// as they are read on the computer.
-    static func inOrder(_ widgets: [PinnedPage]) -> [PinnedPage] {
+    /// `widgets` as the phone stacks them: those the person put in order as the file has `said`, then
+    /// the others, the shortest first and those as tall as each other as they are read on the computer.
+    static func inOrder(_ widgets: [PinnedPage], said: [String]? = nil) -> [PinnedPage] {
+        let said = said ?? []
         func place(_ widget: PinnedPage) -> [Int] {
             let cells = widget.cells
-            return [cells.height, cells.page, cells.y, cells.x]
+            return [
+                said.firstIndex(of: widget.path) ?? said.count, cells.height, cells.page, cells.y, cells.x,
+            ]
         }
         return widgets.sorted { place($0).lexicographicallyPrecedes(place($1)) }
     }
@@ -171,14 +264,18 @@ enum Nearness: Int, Comparable {
 /// what it holds.
 private struct WidgetCard: View {
     let widget: PinnedPage
-    /// It is no shorter than this.
-    let least: CGFloat
+    let height: CGFloat
+    /// It says what it is called while its page does not run: one is being moved among them.
+    let named: Bool
+    let looks: Int
     let open: (String) -> Void
     @Environment(Phone.self) private var phone
     @Environment(\.skin) private var skin
     /// How near it is on its screen, which another may be over.
     @State private var near = Nearness.away
     @State private var shown = false
+    /// Counts the times it came into sight, as with no scroll when the order changes.
+    @State private var seen = 0
 
     var body: some View {
         ZStack {
@@ -187,20 +284,28 @@ private struct WidgetCard: View {
             case .running(let page):
                 LivePageView(
                     page: page,
-                    asWidget: LivePageView.Pinned(skin: WidgetSkin(skin, on: widget.background)) {
+                    asWidget: LivePageView.Pinned(
+                        skin: WidgetSkin(skin, on: widget.background), looks: looks + seen
+                    ) {
                         phone.holds[widget.path] = $0
                     },
                     open: open)
             case .refused:
                 Text("\(widget.name) can’t be opened").font(.subheadline).foregroundStyle(.secondary)
-            case .opening, nil: EmptyView()
+            case .opening, nil: if named { Text(widget.name).font(.title).foregroundStyle(.secondary) }
             }
         }
-        .frame(height: max(least, widget.height(holding: phone.holds[widget.path])))
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
         .clipShape(shape)
         .modifier(Rim(shape: shape, on: widget.background != "none"))
+        .contentShape(.accessibility, shape)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(widget.name)
+        .accessibilityIdentifier("Widget")
         .onGeometryChange(for: Nearness.self, of: Nearness.init) {
             near = $0
+            if near == .inSight { seen += 1 }
             if shown { phone.widget(widget.path, is: near) }
         }
         .onAppear {

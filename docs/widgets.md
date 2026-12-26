@@ -101,8 +101,11 @@ nothing yet. The address can carry anything the page read, so pin only pages you
 ## On your phone
 
 Northroom on a [paired phone](phone-link.md) opens on **Home**: the same widgets, running live, one
-under another. The short ones come first. You pin, move and take them off on your computer, and the
+under another. The short ones come first. You pin them and take them off on your computer, and the
 phone follows at once. It needs your computer on, with Northroom 1.16.0 or later open.
+
+To move a widget, hold it for a moment. All of them draw back until they fit the screen. Drag it to its
+place and let go. This changes the phone only: your computer's Home stays as you arranged it there.
 
 Each page of Home after the first is a tab of its own at the foot of the phone. Put your trading
 widgets on the second page and the phone has a tab for trading. To change the tabs, press
@@ -116,13 +119,14 @@ There can be five tabs. Home and Inbox always stay: Inbox is where you talk to y
 has no tab, open it at the end of Home.
 
 Or ask your agent: "Put my to-do list in a tab on my phone." The tabs are in one file at the top of
-your drive, `Phone tabs.json`, and the phone follows it as it changes. Settings writes the same file.
+your drive, `Phone tabs.json`, and the phone follows it as it changes. Settings writes the same file,
+and so does moving a widget.
 Until you change something there is no such file.
 
 ```json
 {
   "tabs": [
-    { "show": "home" },
+    { "show": "home", "order": ["Tasks/Next up.html", "Finances/Finances.html"] },
     { "show": ["Trading/Brief.html", "Trading/Today.html"], "name": "Trading", "icon": "bolt" },
     { "show": "Tasks/To do.html", "name": "To do", "icon": "checklist" },
     { "show": "inbox" },
@@ -132,8 +136,9 @@ Until you change something there is no such file.
 ```
 
 `show` is `home`, `inbox`, `files`, the path of a file, or the widgets of a page of Home. `icon` is the
-name of one of Apple's [SF Symbols](https://developer.apple.com/sf-symbols/). A tab with `hidden` is
-kept but not shown, unless it is `home` or `inbox`. When you delete the file, the tabs follow Home
+name of one of Apple's [SF Symbols](https://developer.apple.com/sf-symbols/). `order`
+is the widgets of `home` or of a page from the top down; those it leaves out come after, the short ones
+first. A tab with `hidden` is kept but not shown, unless it is `home` or `inbox`. When you delete the file, the tabs follow Home
 again.
 
 - A widget is as wide as the phone and about as tall as on your computer. When its page holds more, it

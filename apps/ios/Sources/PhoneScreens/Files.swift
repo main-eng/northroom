@@ -163,13 +163,11 @@ private struct ShareSheet: View {
 /// into the clock: it goes under the ground it scrolls over.
 struct Barless: ViewModifier {
     var on = true
-    /// Whether anything is under the clock, on a screen whose ground is the open painting.
-    var covers = true
 
     func body(content: Content) -> some View {
         content
             .overlay(alignment: .top) {
-                if on { ClockGround().opacity(covers ? 1 : 0).animation(.easeInOut(duration: 0.2), value: covers) }
+                if on { ClockGround() }
             }
             #if os(iOS)
                 .toolbar(on ? .hidden : .automatic, for: .navigationBar)

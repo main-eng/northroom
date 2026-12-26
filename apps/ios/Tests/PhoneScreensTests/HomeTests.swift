@@ -41,6 +41,14 @@ struct HomeTests {
         #expect(names == ["Left", "Right", "Below", "Second page", "Tall"])
     }
 
+    /// One pinned since stands after those the person put in order.
+    @Test func widgetsStandAsThePersonPutThem() {
+        let pages = [page("/d/Tall.html", height: 32), page("/d/New.html"), page("/d/Short.html", height: 6)]
+        let said = ["/d/Tall.html", "/d/Gone.html", "/d/Short.html"]
+        #expect(HomeScreen.inOrder(pages, said: said).map(\.name) == ["Tall", "Short", "New"])
+        #expect(HomeScreen.inOrder(pages, said: ["/d/Short.html"]).map(\.name) == ["Short", "New", "Tall"])
+    }
+
     @Test func aWidgetIsAboutAsTallAsOnTheComputerOrAsWhatItHolds() {
         #expect(page("/d/A.html", height: 9).height(holding: nil) == 180)
         #expect(page("/d/A.html", height: 5).height(holding: 40) == 120)

@@ -18,6 +18,8 @@ public struct BarTab: Codable, Hashable, Identifiable, Sendable {
     var name: String?
     /// The symbol the person gave it.
     var symbol: String?
+    /// The widgets it shows in the order the person put them, by their paths.
+    var order: [String]?
     /// It is kept, but not in the bar.
     var hidden = false
 
@@ -276,6 +278,13 @@ public struct Bar: Codable, Equatable, Sendable {
         let given = name.isEmpty ? nil : name
         guard tabs[at].name != given else { return }
         tabs[at].name = given
+        said = entries
+    }
+
+    /// Puts the widgets of the tab `id` in the order of `paths`.
+    mutating func arrange(_ id: String, _ paths: [String]) {
+        guard let at = tabs.firstIndex(where: { $0.id == id }), tabs[at].order != paths else { return }
+        tabs[at].order = paths
         said = entries
     }
 

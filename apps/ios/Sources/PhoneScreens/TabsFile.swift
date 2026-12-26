@@ -14,6 +14,7 @@ struct TabsFile: Codable {
         var show: Show
         var name: String?
         var icon: String?
+        var order: [String]?
         var hidden: Bool?
     }
 
@@ -43,17 +44,19 @@ struct TabsFile: Codable {
     private static let about =
         "The tabs of Northroom on the phone, which follows this file as it changes. \"show\" is home, "
         + "inbox, files, the path of a file from this folder, or a list of widgets, for the page of "
-        + "Home they are pinned to. \"name\" and \"icon\" (the name of an SF Symbol) can be left out. "
-        + "With \"hidden\": true it is not in the bar, which holds five, home and inbox always among them."
+        + "Home they are pinned to. \"name\" and \"icon\" (the name of an SF Symbol) can be left out, and "
+        + "\"order\", the widgets of home or of a page from the top down. With \"hidden\": true it is "
+        + "not in the bar, which holds five, home and inbox always among them."
 
     /// The tabs `data` says, for a drive whose top is at `top`. `nil` when it can't be read.
     static func tabs(in data: Data, top: String) -> [BarTab]? {
         guard let file = try? JSONDecoder().decode(TabsFile.self, from: data) else { return nil }
+        func whole(_ path: String) -> String { path.hasPrefix("/") ? path : "\(top)/\(path)" }
         return file.tabs.map { entry in
             var tab: BarTab
             switch entry.show {
             case .widgets(let paths):
-                tab = BarTab(what: .page(paths.map { $0.hasPrefix("/") ? $0 : "\(top)/\($0)" }.sorted()))
+                tab = BarTab(what: .page(paths.map(whole).sorted()))
             case .one(let word):
                 switch word.lowercased() {
                 case "home": tab = .home
@@ -64,6 +67,7 @@ struct TabsFile: Codable {
             }
             tab.name = entry.name.flatMap { $0.isEmpty ? nil : $0 }
             tab.symbol = entry.icon
+            tab.order = entry.order?.map(whole)
             tab.hidden = entry.hidden ?? false
             return tab
         }
@@ -87,7 +91,10 @@ struct TabsFile: Codable {
                 case .page(let paths): .widgets(paths.map { inDrive($0, top: top) })
                 }
             return "    "
-                + line(Entry(show: show, name: tab.name, icon: tab.symbol, hidden: tab.hidden ? true : nil))
+                + line(
+                    Entry(
+                        show: show, name: tab.name, icon: tab.symbol,
+                        order: tab.order?.map { inDrive($0, top: top) }, hidden: tab.hidden ? true : nil))
         }
         let text = """
             {

@@ -30,7 +30,7 @@ xcrun simctl openurl booted '<northroom://pair?… link>'
 
 The app opens on the computer's Home: the pages pinned there, live, one under another
 ([docs/widgets.md](../../docs/widgets.md), _On your phone_). A link in one opens its file here, or a
-website in that site's app. Pin and arrange them on the computer.
+website in that site's app. Pin them on the computer. A widget that is held is moved (`Moving.swift`).
 
 Each page of Home after the first has a tab (`Tabs.swift`). Settings, at the end of Home, names,
 moves, removes and adds tabs, forgets the computer and lists the acknowledgments (`Settings.swift`).
@@ -136,6 +136,8 @@ notices of each level through Apple's test service and rings an alarm with the a
 `TEST_RUNNER_NR_TAB_FILE=<folder>|<file>` is a page to give a tab, and `TEST_RUNNER_NR_DRIVE` the path
 of its drive. It renames, moves, removes and adds tabs, then writes `Phone tabs.json` there as an
 agent does and sees the open app follow. Use a scratch drive: it deletes that file at the end.
+`MovingTests` needs a Home of three widgets or more and `TEST_RUNNER_NR_DRIVE`: it holds a widget, moves
+it down and up again, writes another order as an agent does, and deletes that file too.
 `ThemeTests` needs `TEST_RUNNER_NR_SETTINGS`, the path of that Northroom's settings file (with
 `NR_WORKSPACE` and `NR_METADATA`, `settings.json` in the latter). It writes over it: three themes and
 both modes, each of which the open app takes on.

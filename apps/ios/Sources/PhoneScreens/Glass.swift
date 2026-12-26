@@ -20,8 +20,11 @@ struct Frosted: View {
                     width: Frosted.window.width + 2 * beyond, height: Frosted.window.height + 2 * beyond
                 )
                 .visualEffect { [beyond] copy, place in
-                    let at = place.frame(in: .global).origin
-                    return copy.offset(x: -at.x - beyond, y: -at.y - beyond)
+                    let at = place.frame(in: .global)
+                    // Home's cards are drawn smaller while one is moved, and the painting is not.
+                    let scale = max(0.01, at.width / max(1, place.size.width))
+                    return copy.scaleEffect(1 / scale, anchor: .topLeading)
+                        .offset(x: -(at.minX + beyond) / scale, y: -(at.minY + beyond) / scale)
                 }
         }
         .overlay(Color(hex: skin.dress?.colors["ground"]) ?? .clear)

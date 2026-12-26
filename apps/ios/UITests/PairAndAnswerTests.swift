@@ -1200,6 +1200,138 @@ final class TabsTests: XCTestCase {
     }
 }
 
+/// A widget of Home held by a finger and moved, against a running Northroom: Home begins at the
+/// top, a hold alone changes nothing, the widget stands where it was let go and in sight, the file of
+/// the tabs says so, and the order an agent writes there shows with nothing pressed.
+///
+/// Needs a computer showing Connect Device…. Pass its pairing link as `TEST_RUNNER_NR_PAIR_LINK`;
+/// without it the test is skipped. Its Home has three widgets or more, and `NR_DRIVE` is the path of its drive, on this Mac. The test deletes the file of the tabs.
+final class MovingTests: XCTestCase {
+    @MainActor
+    func testAWidgetIsHeldAndMoved() throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let link = given["NR_PAIR_LINK"], let url = URL(string: link), let drive = given["NR_DRIVE"]
+        else { throw XCTSkip("no pairing link or drive given") }
+        let file = URL(fileURLWithPath: drive).appendingPathComponent("Phone tabs.json")
+        try? FileManager.default.removeItem(at: file)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES"]
+        app.launch()
+        XCUIDevice.shared.system.open(url)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for name in ["Open", "Allow"] {
+            let button = springboard.buttons[name]
+            if button.waitForExistence(timeout: 6) { button.tap() }
+        }
+        XCTAssertTrue(app.webViews.staticTexts.firstMatch.waitForExistence(timeout: 40), "Home's widgets run")
+        sleep(4)
+        keep("1 home")
+        let window = app.windows.firstMatch
+        let before = shown(in: app)
+        XCTAssertGreaterThan(before.count, 2, "\(before)")
+        let first = app.descendants(matching: .any).matching(identifier: "Widget")
+            .matching(NSPredicate(format: "label == %@", before[0])).firstMatch
+        XCTAssertLessThan(first.frame.minY, 80, "Home begins at the top")
+
+        first.press(forDuration: 1.5)
+        sleep(1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "a hold alone changes nothing")
+        XCTAssertEqual(shown(in: app), before)
+
+        // To the end, where it is seen to stand.
+        let foot = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.86))
+        middle(of: first).press(forDuration: 0.8, thenDragTo: foot, withVelocity: 260, thenHoldForDuration: 1.5)
+        sleep(2)
+        keep("2 moved to the end")
+        let moved = try order(in: file)
+        XCTAssertEqual(moved.last, before[0], "\(moved)")
+        XCTAssertEqual(shown(in: app).last, before[0])
+        XCTAssertTrue(first.isHittable, "Home goes with it")
+
+        // And back to the top, held by its middle.
+        let head = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.09))
+        middle(of: first).press(forDuration: 0.8, thenDragTo: head, withVelocity: 260, thenHoldForDuration: 1)
+        sleep(2)
+        keep("3 back at the top")
+        XCTAssertEqual(try order(in: file).first, before[0])
+        XCTAssertEqual(shown(in: app).first, before[0])
+        XCTAssertTrue(first.isHittable && first.frame.minY < 80, "Home is at its top again")
+
+        // A finger that moves at once still scrolls.
+        for _ in 1...3 {
+            app.swipeUp()
+            XCTAssertTrue(comes { first.frame.minY < 0 }, "Home scrolls")
+            for _ in 1...2 { app.swipeDown() }
+            XCTAssertTrue(comes { first.frame.minY > 0 }, "and back")
+        }
+
+        // An agent writes another order on the computer. Nothing is pressed here.
+        var said = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        var tabs = try XCTUnwrap(said["tabs"] as? [[String: Any]])
+        let home = try XCTUnwrap(tabs.firstIndex { $0["show"] as? String == "home" })
+        let paths = try XCTUnwrap(tabs[home]["order"] as? [String])
+        tabs[home]["order"] = Array(paths.reversed())
+        said["tabs"] = tabs
+        try JSONSerialization.data(withJSONObject: said).write(to: file, options: .atomic)
+        let agents = Array(try order(in: file))
+        XCTAssertTrue(comes { shown(in: app) == agents }, "the phone follows the file")
+        keep("4 an agent's order")
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.webViews.staticTexts.firstMatch.waitForExistence(timeout: 40))
+        sleep(3)
+        XCTAssertEqual(shown(in: app).first, agents.first, "and it stays")
+        try FileManager.default.removeItem(at: file)
+    }
+
+    /// Whether it comes to be so.
+    @MainActor
+    private func comes(_ so: () -> Bool) -> Bool {
+        let until = Date().addingTimeInterval(8)
+        while Date() < until {
+            if so() { return true }
+            usleep(200_000)
+        }
+        return false
+    }
+
+    @MainActor
+    private func middle(of widget: XCUIElement) -> XCUICoordinate {
+        widget.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    }
+
+    /// Home's widgets from the top down, by name.
+    @MainActor
+    private func shown(in app: XCUIApplication) -> [String] {
+        func pages(in part: any XCUIElementSnapshot) -> [(String, CGFloat)] {
+            let own = part.identifier == "Widget" ? [(part.label, part.frame.minY)] : []
+            return own + part.children.flatMap(pages)
+        }
+        let all = (try? app.snapshot()).map(pages) ?? []
+        return all.sorted { $0.1 < $1.1 }.map(\.0)
+    }
+
+    /// Home's widgets in the order the file says, by name.
+    @MainActor
+    private func order(in file: URL) throws -> [String] {
+        let said = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+        let home = (said?["tabs"] as? [[String: Any]])?.first { $0["show"] as? String == "home" }
+        return try XCTUnwrap(home?["order"] as? [String]).map {
+            (($0 as NSString).lastPathComponent as NSString).deletingPathExtension
+        }
+    }
+
+    @MainActor
+    private func keep(_ name: String) {
+        let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        picture.name = name
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
+}
+
 /// The phone's own views of files against a running Northroom whose drive is a copy of the
 /// sample files: a page typed in as it is laid out and its changes taken back three steps, a
 /// table's cell changed three times and taken back three times, and a terminal's colours. Needs

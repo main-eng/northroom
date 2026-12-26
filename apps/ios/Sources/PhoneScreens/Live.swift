@@ -31,6 +31,8 @@ struct LivePageView: View {
     /// whenever that changes.
     struct Pinned {
         var skin: WidgetSkin?
+        /// Counts the times the page came into sight with nothing scrolled.
+        var looks = 0
         let tall: (CGFloat) -> Void
     }
 
@@ -147,6 +149,17 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
     var skin: WidgetSkin? {
         didSet { if skin != oldValue { dress() } }
     }
+    /// WebKit paints as much of a page as is in sight, and looks for that only as something scrolls.
+    var looks = 0 {
+        didSet {
+            #if os(iOS)
+                guard looks != oldValue else { return }
+                let at = webView.scrollView.contentOffset
+                webView.scrollView.contentOffset.y = at.y + 1
+                webView.scrollView.contentOffset = at
+            #endif
+        }
+    }
     /// When the person last pressed in the page, and whether it opened something for that. The
     /// page can't say so itself: its scripts can post what they like.
     private var pressed: (at: ContinuousClock.Instant, opened: Bool)?
@@ -218,6 +231,8 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
         #if os(iOS)
             // What is behind the page shows until it is drawn, not a white sheet.
             webView.isOpaque = false
+            // A hold on a widget moves it (`Holds`), and its links lead to nothing to look into.
+            webView.allowsLinkPreview = asWidget == nil
             let presses = UITapGestureRecognizer(target: self, action: #selector(press))
             presses.cancelsTouchesInView = false
             presses.delegate = self
@@ -607,6 +622,7 @@ private final class Forwarder: NSObject, WKURLSchemeHandler, WKScriptMessageHand
         func updateUIView(_ view: WKWebView, context: Context) {
             context.coordinator.open = open
             context.coordinator.skin = asWidget?.skin
+            context.coordinator.looks = asWidget?.looks ?? 0
         }
         static func dismantleUIView(_ view: WKWebView, coordinator: LiveWeb) { coordinator.close() }
     }

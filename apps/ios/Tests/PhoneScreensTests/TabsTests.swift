@@ -157,6 +157,31 @@ struct TabsTests {
         #expect(titles(bar) == ["Home", "Trading Desk", "A", "Inbox", "Files"])
     }
 
+    /// The order of the widgets of Home and of a page goes into the file and comes back, and a page
+    /// that has no tab for a while keeps its own.
+    @Test func theFileSaysTheOrderOfTheWidgets() throws {
+        var bar = Bar()
+        let home = home(["/d/Clock.html", "/d/Tasks/To do.html"], trading)
+        bar.take(home)
+        let page = bar.tabs[1].id
+        bar.arrange("home", ["/d/Tasks/To do.html", "/d/Clock.html"])
+        bar.arrange(page, trading.reversed())
+        let data = TabsFile.data(of: bar.entries, top: "/d")
+        let text = String(decoding: data, as: UTF8.self)
+        #expect(text.contains(#"{"order":["Tasks/To do.html","Clock.html"],"show":"home"}"#), "\(text)")
+        #expect(text.contains(#""order":["Trading Desk/Trade today.html","Trading Desk/Brief.html"]"#), "\(text)")
+        var other = Bar()
+        other.take(home)
+        other.take(file: try #require(TabsFile.tabs(in: data, top: "/d")))
+        #expect(other.tabs.map(\.order) == bar.tabs.map(\.order))
+        #expect(other.tabs[0].order == ["/d/Tasks/To do.html", "/d/Clock.html"])
+        other.remove(other.tabs[1].id)
+        other.add(page)
+        other.add(try #require(other.off.first { $0.widgets != nil }).id)
+        #expect(other.tabs.last?.order == trading.reversed())
+        #expect(try JSONDecoder().decode(Bar.self, from: JSONEncoder().encode(bar)) == bar)
+    }
+
     /// An agent writes the file by hand, and need not get all of it right.
     @Test func whatAnAgentWritesIsRead() throws {
         var bar = Bar()
