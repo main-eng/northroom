@@ -22,6 +22,19 @@ without it, and the kind gets a line here.
 - A message box reused to edit an earlier message must keep unsent words and attachments safe.
   Replies to several messages can arrive out of order. Deliver the messages in the order spoken.
 
+### What acts without the person
+
+- A key that answers a question while the person was typing something else (after 1.18.0: Return
+  after "no, stop" allowed the command). A press or a chosen row answers; words don't.
+- A link from another program that changes something when it opens. Show what it would do and ask
+  (after 1.18.0: any page could pair the phone with another computer).
+- A tool run in the session's folder that reads its settings there, as npm, git and Python do. A
+  cloned repository is a stranger's (after 1.18.0: `npx` ran the shell its `.npmrc` named).
+- An agent started in a folder nobody was asked about. The settings there run programs before a
+  word is said (after 1.18.0: Claude and Codex, through their adapters). `trust.rs` asks first.
+- A safeguard the decisions promise that one platform lacks. Run its check on all three (after
+  1.18.0: the Mac took an older version as an update).
+
 ### Files from anyone
 
 Skins, SVGs, fonts, pictures, documents and every path an agent names are untrusted.
@@ -34,7 +47,16 @@ Skins, SVGs, fonts, pictures, documents and every path an agent names are untrus
   it is asked for, so the size has a limit of its own (1.18.0: a small mark in an icon, 27 GB).
 - A size taken from what a file says (its metadata, a header, a link's target) instead of what is
   read, and compressed data inflated to its end (1.13.0: a WOFF2 Brotli bomb).
-- A link where the app writes a file: replace it, never write through it (1.13.0).
+- A link where the app writes a file: replace it, never write through it (1.13.0). A link the
+  person has in the drive to another file of the drive is followed, and stays a link (after
+  1.18.0: saving `CLAUDE.md` left `AGENTS.md` old).
+- A save that loses what else the file was: its mode, its access list, its attributes (after
+  1.18.0: a private `.env` became readable by everyone). `drive::replace` keeps them.
+- A reader that calls itself, or follows a reference, for as long as the file says to. Give it a
+  depth, a set of what it has read, or a total; then add a file that broke it to
+  `tests/fixtures/damaged` and run `NORTHROOM_DAMAGE_ROUNDS=500` on the `contained` tests (after
+  1.18.0: a PDF of 251 bytes froze the app and one of 394 ended it).
+- `clamp` with bounds from a file. It panics when they are the wrong way round or not numbers.
 - A file for the person alone, such as a log, is mode 0600 (1.6.1).
 - A folder the tree lists as a file, such as an `.app` package (1.8.0).
 
