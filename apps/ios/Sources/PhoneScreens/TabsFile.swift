@@ -44,7 +44,7 @@ struct TabsFile: Codable {
         "The tabs of Northroom on the phone, which follows this file as it changes. \"show\" is home, "
         + "inbox, files, the path of a file from this folder, or a list of widgets, for the page of "
         + "Home they are pinned to. \"name\" and \"icon\" (the name of an SF Symbol) can be left out. "
-        + "With \"hidden\": true it is not in the bar, which holds five."
+        + "With \"hidden\": true it is not in the bar, which holds five, home and inbox always among them."
 
     /// The tabs `data` says, for a drive whose top is at `top`. `nil` when it can't be read.
     static func tabs(in data: Data, top: String) -> [BarTab]? {

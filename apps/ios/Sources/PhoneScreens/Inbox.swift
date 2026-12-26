@@ -4,10 +4,7 @@ import SwiftUI
 /// The inbox: the sessions that need an answer, then those at work, then the rest, newest first. A
 /// row not yet opened has a dot and a heavier name. The pencil starts a conversation.
 struct InboxScreen: View {
-    /// It is open over another screen, and closes.
-    var closes = false
     @Environment(Phone.self) private var phone
-    @Environment(\.dismiss) private var dismiss
     /// The session on screen, when one is.
     @State private var path = NavigationPath()
     @State private var composing = false
@@ -71,9 +68,6 @@ struct InboxScreen: View {
             }
             .toolbar {
                 ToolbarItem(placement: .principal) { Text("").accessibilityHidden(true) }
-                if closes {
-                    ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
-                }
                 ToolbarItem(placement: .primaryAction) {
                     Button("Compose", systemImage: "square.and.pencil") { composing = true }
                 }

@@ -32,8 +32,8 @@ public struct BarTab: Codable, Hashable, Identifiable, Sendable {
     }
 
     /// Whether it can be taken out of the bar. Home has what is in no other tab, and is where the
-    /// bar is changed.
-    var canGo: Bool { what != .home }
+    /// bar is changed; the inbox is where agents are talked to, and says when one waits.
+    var canGo: Bool { what != .home && what != .inbox }
 
     var title: String { name ?? ownName }
     /// An agent may name a symbol there is none of.
@@ -173,11 +173,10 @@ public struct Bar: Codable, Equatable, Sendable {
         if let said {
             let byID = Dictionary(now.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             var all = said.compactMap { $0.widgets == nil ? $0 : byID[$0.id] }
-            if let home = all.firstIndex(where: { $0.what == .home }) {
-                all[home].hidden = false
-            } else {
-                all.insert(.home, at: 0)
-            }
+            // An agent that wrote the file may have left out or hidden what always stays.
+            for at in all.indices where !all[at].canGo { all[at].hidden = false }
+            if !all.contains(where: { $0.what == .home }) { all.insert(.home, at: 0) }
+            if !all.contains(where: { $0.what == .inbox }) { all.append(.inbox) }
             tabs = all.filter { !$0.hidden }
             off = all.filter(\.hidden)
             for page in now where !inFile.contains(page.id) {
@@ -190,7 +189,7 @@ public struct Bar: Codable, Equatable, Sendable {
             while tabs.count > Bar.most, let last = tabs.lastIndex(where: \.canGo) {
                 off.insert(tabs.remove(at: last), at: 0)
             }
-            off += [.inbox, .files].filter { own in !all.contains { $0.what == own.what } }
+            if !all.contains(where: { $0.what == .files }) { off.append(.files) }
         } else {
             tabs = [.home] + now + [.inbox, .files]
             off = []

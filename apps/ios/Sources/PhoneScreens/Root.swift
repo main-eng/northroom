@@ -6,8 +6,8 @@ import SwiftUI
 public struct Root: View {
     /// The tab in sight, by its id.
     @State private var tab = BarTab.home.id
-    /// The inbox or the files, open over the tabs when they have none.
-    @State private var over: BarTab?
+    /// The files are open over the tabs, when they have none.
+    @State private var files = false
     @State private var phone = Phone()
     @State private var lock = Lock()
     @Environment(\.scenePhase) private var phase
@@ -25,7 +25,7 @@ public struct Root: View {
                     ForEach(phone.bar.tabs) { tab in
                         screen(of: tab)
                             .tabItem { Label(tab.title, systemImage: tab.icon) }
-                            .badge(tab.id == inbox ? phone.waiting : 0)
+                            .badge(tab.what == .inbox ? phone.waiting : 0)
                             .tag(tab.id)
                     }
                 }
@@ -33,9 +33,9 @@ public struct Root: View {
                     if !ids.contains(tab) { tab = BarTab.home.id }
                 }
                 #if os(iOS)
-                    .fullScreenCover(item: $over) { opened($0) }
+                    .fullScreenCover(isPresented: $files) { FilesScreen(closes: true) }
                 #else
-                    .sheet(item: $over) { opened($0) }
+                    .sheet(isPresented: $files) { FilesScreen(closes: true) }
                 #endif
             }
         }
@@ -45,7 +45,7 @@ public struct Root: View {
         .onChange(of: Notices.shared.tapped, initial: true) { _, session in
             guard session != nil else { return }
             // Files may be open over the tabs.
-            if inbox == BarTab.inbox.id { (tab, over) = (inbox, nil) } else { over = .inbox }
+            (tab, files) = (BarTab.inbox.id, false)
         }
         // The system camera opens a scanned pairing link here too.
         .onOpenURL { url in Task { await phone.pair(link: url.absoluteString) } }
@@ -68,18 +68,9 @@ public struct Root: View {
         }
     }
 
-    /// The tab that says how many sessions wait for the person: Home when the inbox has none.
-    private var inbox: String {
-        phone.bar.tabs.contains { $0.what == .inbox } ? BarTab.inbox.id : BarTab.home.id
-    }
-
-    @ViewBuilder private func opened(_ tab: BarTab) -> some View {
-        if tab.what == .inbox { InboxScreen(closes: true) } else { FilesScreen(closes: true) }
-    }
-
     @ViewBuilder private func screen(of tab: BarTab) -> some View {
         switch tab.what {
-        case .home, .page: HomeScreen(tab: tab) { over = $0 }
+        case .home, .page: HomeScreen(tab: tab) { files = true }
         case .inbox: InboxScreen()
         case .files: FilesScreen()
         case .file(let path):

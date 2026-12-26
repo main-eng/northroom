@@ -112,14 +112,19 @@ struct TabsTests {
         #expect(titles(bar) == ["Home", "Trading Desk", "Files", "Inbox", "A"])
     }
 
-    @Test func onlyHomeCantBeTakenOut() {
+    /// Neither the person nor an agent that writes the file takes out Home or the inbox.
+    @Test func homeAndTheInboxStay() {
         var bar = Bar()
         bar.remove("home")
         bar.remove("inbox")
         bar.remove("files")
-        #expect(titles(bar) == ["Home"] && bar.off.map(\.id) == ["inbox", "files"])
-        bar.take(file: [.inbox])
         #expect(titles(bar) == ["Home", "Inbox"] && bar.off.map(\.id) == ["files"])
+        bar.take(file: [])
+        #expect(titles(bar) == ["Home", "Inbox"] && bar.off.map(\.id) == ["files"])
+        var hidden = BarTab.inbox
+        hidden.hidden = true
+        bar.take(file: [hidden, .home, .files])
+        #expect(titles(bar) == ["Inbox", "Home", "Files"] && bar.off.isEmpty)
     }
 
     /// What the person arranges here is what the file then says, and another phone reads.
@@ -162,11 +167,11 @@ struct TabsTests {
               {"show": "Files"}, {"show": "Notes/Plan.md", "name": ""}, {"show": "Notes/Plan.md"}]}
             """
         bar.take(file: try #require(TabsFile.tabs(in: Data(written.utf8), top: "/d")))
-        #expect(titles(bar) == ["Home", "Markets", "Files", "Plan"])
+        #expect(titles(bar) == ["Home", "Markets", "Files", "Plan", "Inbox"])
         #expect(bar.tabs[1].id == id && bar.tabs[1].widgets == trading)
         // There is no such symbol, so it has its own.
         #expect(bar.tabs[1].icon == "chart.line.uptrend.xyaxis")
-        #expect(bar.off.map(\.title) == ["Inbox"])
+        #expect(bar.off.isEmpty)
         #expect(TabsFile.tabs(in: Data(), top: "/d") == nil)
         #expect(TabsFile.tabs(in: Data(#"{"tabs":[{"show":3}]}"#.utf8), top: "/d") == nil)
     }
@@ -175,8 +180,8 @@ struct TabsTests {
     @Test func theFileMaySayTooMany() {
         var bar = Bar()
         bar.take(file: ["A", "B", "C", "D", "E"].map { .file("\($0).md") } + [.home])
-        #expect(titles(bar) == ["A", "B", "C", "D", "Home"])
-        #expect(bar.off.map(\.title) == ["E", "Inbox", "Files"])
+        #expect(titles(bar) == ["A", "B", "C", "Home", "Inbox"])
+        #expect(bar.off.map(\.title) == ["D", "E", "Files"])
     }
 
     @Test func theBarIsReadBackAsItWasKept() throws {
@@ -218,17 +223,17 @@ struct TabsTests {
         #expect(titles(phone.bar).last == "Mine", "one on its way is not written over by an older one")
         phone.take(.kept(file: file, Stamp(size: 9, changed: 5)))
         came(agents)
-        #expect(titles(phone.bar) == ["Home", "Agent"])
+        #expect(titles(phone.bar) == ["Home", "Agent", "Inbox"])
 
         // A change of the person's after that is taken, and hearing of it changes nothing.
-        phone.changeTabs { $0.add("inbox") }
+        phone.changeTabs { $0.add("files") }
         phone.take(.written(file: file, Stamp(size: 9, changed: 7)))
         phone.take(try listing(7))
-        #expect(titles(phone.bar) == ["Home", "Agent", "Inbox"])
+        #expect(titles(phone.bar) == ["Home", "Agent", "Inbox", "Files"])
         #expect(phone.tabsFollowed.taken == phone.tabsFollowed.listed)
 
         // The agent's next one is heard of before the answer to the person's.
-        phone.changeTabs { $0.remove("inbox") }
+        phone.changeTabs { $0.remove("files") }
         phone.take(try listing(9))
         phone.take(.written(file: file, Stamp(size: 9, changed: 8)))
         #expect(phone.tabsFollowed.taken != phone.tabsFollowed.listed, "so it is asked for")
@@ -239,9 +244,9 @@ struct TabsTests {
         phone.changeTabs { $0.add(file: "Mine.md") }
         phone.take(.noFile(file: file, picture: nil))
         came(agents)
-        #expect(titles(phone.bar) == ["Home", "Agent"])
+        #expect(titles(phone.bar) == ["Home", "Agent", "Inbox"])
         came(Data("{".utf8))
-        #expect(titles(phone.bar) == ["Home", "Agent"] && !phone.changesTabs)
+        #expect(titles(phone.bar) == ["Home", "Agent", "Inbox"] && !phone.changesTabs)
         phone.take(try listing(nil))
         #expect(titles(phone.bar) == ["Home", "Inbox", "Files"] && phone.changesTabs)
     }
@@ -262,12 +267,12 @@ struct TabsTests {
         #expect(titles(phone.bar) == ["All", "Inbox", "Home"])
         #expect(phone.saves[file] == nil && phone.saving[file] == nil, "nothing is written over it")
         phone.take(.bytes(file: file, picture: nil, from: 0, size: agents.count, agents))
-        #expect(titles(phone.bar) == ["All", "Home", "Agent"])
+        #expect(titles(phone.bar) == ["All", "Inbox", "Home", "Agent"])
         func written() throws -> [String] {
             let data = try #require(phone.saving[file])
             return try #require(TabsFile.tabs(in: data, top: "/d")).filter { !$0.hidden }.map(\.title)
         }
-        #expect(try written() == ["All", "Home", "Agent"])
+        #expect(try written() == ["All", "Inbox", "Home", "Agent"])
         #expect(phone.stamps[file] == Stamp(size: 9, changed: 5), "only over what was read")
 
         // An agent writes it again first, and the person types on before that is here.
@@ -275,8 +280,8 @@ struct TabsTests {
         phone.changeTabs { $0.name("files", "Everything") }
         #expect(phone.saves[file] == .kept)
         phone.take(.bytes(file: file, picture: nil, from: 0, size: agents.count, agents))
-        #expect(titles(phone.bar) == ["Home", "Agent", "Everything"])
-        #expect(try written() == ["Home", "Agent", "Everything"])
+        #expect(titles(phone.bar) == ["Home", "Agent", "Everything", "Inbox"])
+        #expect(try written() == ["Home", "Agent", "Everything", "Inbox"])
         #expect(phone.stamps[file] == Stamp(size: 9, changed: 7))
         phone.take(.written(file: file, Stamp(size: 9, changed: 8)))
         #expect(phone.tabsFollowed.held.isEmpty && phone.saves[file] == .saved)

@@ -1110,19 +1110,20 @@ final class TabsTests: XCTestCase {
         keep("8 files")
         app.buttons["Close"].tap()
 
-        // An agent writes the file on the computer. Nothing is pressed here.
+        // An agent writes the file on the computer, and hides the inbox, which stays. Nothing is
+        // pressed here.
         let agents = said.replacingOccurrences(of: "\"Markets\"", with: "\"Money\"")
             .replacingOccurrences(of: #"{"show":"inbox"}"#, with: #"{"hidden":true,"show":"inbox"}"#)
             .replacingOccurrences(of: #"{"hidden":true,"show":"files"}"#, with: #"{"name":"All","show":"files"}"#)
         try agents.write(to: tabs, atomically: true, encoding: .utf8)
-        let now = ["Home", own, "Money", "All"]
+        let now = ["Home", own, "Money", "Inbox", "All"]
         shows(now, in: bar)
         keep("9 an agent changed it")
         // An agent may name a file before it has written it.
         let coming = URL(fileURLWithPath: drive).appendingPathComponent("\(file[0])/Coming.html")
         try agents.replacingOccurrences(of: "\(file[0])/\(file[1])", with: "\(file[0])/Coming.html")
             .write(to: tabs, atomically: true, encoding: .utf8)
-        shows(["Home", "Coming", "Money", "All"], in: bar)
+        shows(["Home", "Coming", "Money", "Inbox", "All"], in: bar)
         bar.buttons["Coming"].tap()
         XCTAssertTrue(app.staticTexts["This file is gone"].waitForExistence(timeout: 10))
         try "<!doctype html><p>It came".write(to: coming, atomically: true, encoding: .utf8)
@@ -1141,13 +1142,9 @@ final class TabsTests: XCTestCase {
         keep("10 a mistake in the file")
         try agents.write(to: tabs, atomically: true, encoding: .utf8)
         XCTAssertTrue(app.buttons["Remove Money"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertFalse(app.buttons["Remove Home"].exists || app.buttons["Remove Inbox"].exists, "these stay")
         app.buttons["Done"].tap()
         shows(now, in: bar)
-        app.buttons["Inbox"].tap()
-        XCTAssertTrue(app.buttons["Compose"].waitForExistence(timeout: 5), "the inbox opens over Home")
-        keep("11 the inbox from Home")
-        app.buttons["Close"].tap()
-
         app.terminate()
         app.launch()
         shows(now, in: bar)

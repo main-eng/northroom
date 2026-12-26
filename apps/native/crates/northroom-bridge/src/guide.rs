@@ -117,8 +117,8 @@ left from `Date.now()`.
 ## On the phone
 Northroom on their phone shows the same widgets, and each page of Home after the first is a tab
 there. To name, order, add or hide its tabs, change `Phone tabs.json` at the top of their folder: the
-phone follows it at once. Keep what you were not asked to change. When there is no such file yet,
-make it with all the tabs they are to have, five at most:
+phone follows it at once. Home and Inbox can't be hidden. Keep what you were not asked to change. When
+there is no such file yet, make it with all the tabs they are to have, five at most:
 
 ```json
 { "tabs": [

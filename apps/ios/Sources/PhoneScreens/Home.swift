@@ -6,8 +6,8 @@ import SwiftUI
 /// holds as many as it can. They are pinned, moved and taken off on the computer.
 struct HomeScreen: View {
     let tab: BarTab
-    /// Opens the inbox or the files over Home, which they are when they have no tab.
-    var show: (BarTab) -> Void = { _ in }
+    /// Opens the files over Home, where they are when they have no tab.
+    var showFiles: () -> Void = {}
     @Environment(Phone.self) private var phone
     @Environment(\.openURL) private var openURL
     /// The file a widget opened.
@@ -32,7 +32,6 @@ struct HomeScreen: View {
                                     $0.frame(in: .scrollView(axis: .vertical)).maxY < 0
                                 } action: { covered = $0 }
                         }
-                        if isHome, phone.waiting > 0, lacks(.inbox) { waiting }
                         ForEach(widgets) { widget in
                             WidgetCard(widget: widget, least: least(in: room.size.height)) {
                                 open($0, from: widget)
@@ -72,27 +71,12 @@ struct HomeScreen: View {
         !isHome && widgets.count == 1 ? height - 2 * HomeScreen.space : 0
     }
 
-    private func lacks(_ tab: BarTab) -> Bool { !phone.bar.tabs.contains { $0.what == tab.what } }
-
-    /// Agents wait for the person and no tab says so: it comes before everything else.
-    private var waiting: some View {
-        Button { show(.inbox) } label: {
-            Label(
-                phone.waiting == 1 ? "1 session needs you" : "\(phone.waiting) sessions need you",
-                systemImage: "tray.full"
-            )
-            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
-        }
-        .modifier(Filled())
-        .buttonBorderShape(.capsule)
-    }
-
     /// Under the last widget, as the button that changes an iPhone's own widgets is: the app's one
     /// way to its settings.
     private var foot: some View {
         HStack(spacing: 10) {
-            ForEach([BarTab.inbox, .files].filter(lacks)) { tab in
-                Button(tab.title, systemImage: tab.icon) { show(tab) }
+            if !phone.bar.tabs.contains(where: { $0.what == .files }) {
+                Button(BarTab.files.title, systemImage: BarTab.files.icon, action: showFiles)
             }
             Button("Settings", systemImage: "gearshape") { settings = true }
         }

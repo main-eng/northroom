@@ -112,8 +112,8 @@ widgets on the second page and the phone has a tab for trading. To change the ta
 - Press the red minus to take a tab out. The widgets of a page without a tab stand on Home.
 - Press **Choose a File…** to give any file a tab, such as a page your agent keeps up to date.
 
-There can be five tabs, and Home always stays. When Inbox or Files has no tab, open it at the end of
-Home.
+There can be five tabs. Home and Inbox always stay: Inbox is where you talk to your agents. When Files
+has no tab, open it at the end of Home.
 
 Or ask your agent: "Put my to-do list in a tab on my phone." The tabs are in one file at the top of
 your drive, `Phone tabs.json`, and the phone follows it as it changes. Settings writes the same file.
@@ -133,7 +133,8 @@ Until you change something there is no such file.
 
 `show` is `home`, `inbox`, `files`, the path of a file, or the widgets of a page of Home. `icon` is the
 name of one of Apple's [SF Symbols](https://developer.apple.com/sf-symbols/). A tab with `hidden` is
-kept but not shown. When you delete the file, the tabs follow Home again.
+kept but not shown, unless it is `home` or `inbox`. When you delete the file, the tabs follow Home
+again.
 
 - A widget is as wide as the phone and about as tall as on your computer. When its page holds more, it
   grows to show it, up to 900 points; after that it scrolls inside.
