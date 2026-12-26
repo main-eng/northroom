@@ -42,7 +42,7 @@ impl Desk {
         let mut with = call.with;
         self.make_whole(&mut with);
         let asks = json!({ "request": request, "at": at, "tool": call.tool, "with": with });
-        let report = format!("tool={}", plain(&asks.to_string()));
+        let report = format!("tool={}", crate::order::in_ascii(&asks.to_string()));
         if report.len() > MOST {
             let _ = call
                 .reply
@@ -78,23 +78,6 @@ impl Desk {
             _ => {}
         }
     }
-}
-
-/// The JSON `asks` with every letter a terminal could read as something else written by its
-/// number, as an order's is, and besides those every letter outside ASCII: what the app reads
-/// may be cut between two of its bytes, and one of them alone can end an escape.
-fn plain(asks: &str) -> String {
-    let mut plain = String::with_capacity(asks.len());
-    for letter in crate::order::inert(asks).chars() {
-        if letter.is_ascii() {
-            plain.push(letter);
-            continue;
-        }
-        for half in letter.encode_utf16(&mut [0; 2]) {
-            plain.push_str(&format!("\\u{half:04x}"));
-        }
-    }
-    plain
 }
 
 #[cfg(test)]

@@ -37,6 +37,10 @@ use std::fmt::Write as _;
 /// what JSON is written with, and what no shell acts on. Any other is written by its number.
 const PLAIN: &str = " \"{}[]:,.\\-_/+";
 
+/// What an order's line ends with. A console of Windows' hands a program no line end, only the
+/// return that the key for one makes ("Ignore Escape and Newline chars", its `GetChar`).
+const LINE_END: char = if cfg!(windows) { '\r' } else { '\n' };
+
 /// One order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Order {
@@ -100,7 +104,13 @@ impl Order {
                 json!({ "done": { "request": request, "done": done } })
             }
         };
-        format!("\n{}\n", inert(&said.to_string()))
+        // A console takes what is written to it for keys pressed: what no keyboard has goes by
+        // its number.
+        let said = match cfg!(windows) {
+            true => in_ascii(&said.to_string()),
+            false => inert(&said.to_string()),
+        };
+        format!("{LINE_END}{said}{LINE_END}")
     }
 
     /// The order `line` says. `None` for a line that says none: anything else that reaches the
@@ -141,6 +151,22 @@ pub(crate) fn inert(said: &str) -> String {
             line.push(letter);
         } else {
             let _ = write!(line, "\\u{:04x}", u32::from(letter));
+        }
+    }
+    line
+}
+
+/// `inert` with every letter outside ASCII written by its number too: what the app reads may be
+/// cut between two of its bytes, and one of them alone can end an escape.
+pub(crate) fn in_ascii(said: &str) -> String {
+    let mut line = String::with_capacity(said.len());
+    for letter in inert(said).chars() {
+        if letter.is_ascii() {
+            line.push(letter);
+            continue;
+        }
+        for half in letter.encode_utf16(&mut [0; 2]) {
+            let _ = write!(line, "\\u{half:04x}");
         }
     }
     line
@@ -228,8 +254,10 @@ mod tests {
         for order in orders {
             let line = order.line();
             // One line, however many the words said have, with a line end either side.
-            assert!(line.starts_with('\n') && line.ends_with('\n'), "{line}");
-            assert_eq!(line.trim().matches('\n').count(), 0, "{line}");
+            let words = line.strip_prefix(LINE_END).expect("a line end");
+            let words = words.strip_suffix(LINE_END).expect("a line end");
+            assert!(!words.contains(['\n', '\r']), "{line}");
+            assert!(cfg!(unix) || line.is_ascii(), "{line}");
             assert_eq!(Order::read(&line), Some(order));
         }
     }
@@ -253,7 +281,11 @@ mod tests {
             text: "Sort the receipts by month, é".to_owned(),
             files: Vec::new(),
         };
-        assert!(plain.line().contains("Sort the receipts by month, é"));
+        assert!(plain.line().contains("Sort the receipts by month, "));
+        assert!(cfg!(windows) || plain.line().contains('é'));
+        let line = in_ascii(&json!("é 🧾").to_string());
+        assert_eq!(line, r#""\u00e9 \ud83e\uddfe""#);
+        assert_eq!(serde_json::from_str::<String>(&line).expect("JSON"), "é 🧾");
     }
 
     #[cfg(unix)]

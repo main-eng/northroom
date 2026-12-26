@@ -78,6 +78,13 @@ fn kept_as(id: &str, set: &str) -> tempfile::TempDir {
     folder
 }
 
+/// The file the stand-in says it waits to be signed in to in, by the folder it runs in: the
+/// session's `folder`, or on Windows the one npm starts it in.
+fn signing_in(kept: &Path, folder: &str) -> PathBuf {
+    let folder = if cfg!(windows) { "no-project" } else { folder };
+    kept.join(folder).join(".stand-in-signing-in")
+}
+
 /// The search path a bridge that keeps its files in `kept` is started with.
 fn search_path(kept: &Path) -> std::ffi::OsString {
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -323,7 +330,7 @@ fn a_sign_in_that_waits_on_the_browser_is_stopped_from_the_conversation_and_ends
     bridge.order(&Order::SignIn("claude-ai-login".to_owned()));
     bridge.reported("activity=working");
     // The program says which process it is as it begins to wait.
-    let file = kept.path().join(".stand-in-signing-in");
+    let file = signing_in(kept.path(), "");
     let _ = fs::remove_file(&file);
     let waits = |until: &dyn Fn() -> bool| {
         let tries = (0..200).take_while(|_| {
@@ -978,7 +985,7 @@ fn a_tidy_keeps_what_a_session_started_before_an_update_still_uses() {
     #[cfg(windows)]
     let mut runs_it = Command::new(&older);
     #[cfg(windows)]
-    let _held = fs::File::options().append(true).open(&older_log);
+    let held = fs::File::options().append(true).open(&older_log);
     let mut older = runs_it
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1020,6 +1027,8 @@ fn a_tidy_keeps_what_a_session_started_before_an_update_still_uses() {
     drop(asks);
     older.kill().expect("the older session ends");
     older.wait().expect("ended");
+    #[cfg(windows)]
+    drop(held);
     let tidied = tidy::tidy(kept, &named).expect("tidied");
     let mut logs = tidied.logs.clone();
     logs.sort();
@@ -1204,7 +1213,7 @@ fn a_bridge_getting_an_agent_ready_ends_what_it_started_when_the_app_goes() {
     let mut preparing = Preparing::start(kept.path(), "claude-acp");
     assert_eq!(preparing.next(), Stands::SignedOut { why: None });
     preparing.sign_in();
-    let file = kept.path().join("preparing/.stand-in-signing-in");
+    let file = signing_in(kept.path(), "preparing");
     until("the sign-in waits", || {
         fs::read_to_string(&file).is_ok_and(|number| !number.is_empty())
     });
