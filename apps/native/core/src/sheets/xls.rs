@@ -10,7 +10,7 @@ use crate::compound::{Compound, Patch};
 use crate::sheets::spreadsheet::{self, Alignment, Cell, Sheet, Workbook};
 use crate::sheets::workbook::{
     built_in_format, format_number, is_date_code, place_at, DateSystem, Result, Spread,
-    WorkbookError, COLUMN_LIMIT, ROW_LIMIT,
+    WorkbookError, ROW_LIMIT,
 };
 
 /// Record types read.
@@ -41,6 +41,8 @@ const WIDTH_UNITS_PER_CHARACTER: f64 = 256.0;
 /// Points per character and padding, as `workbook.rs` sizes Excel's widths.
 const COLUMN_WIDTH_CHARACTER: f64 = 8.0;
 const COLUMN_WIDTH_PADDING: f64 = 17.0;
+/// How many columns a sheet of these files has.
+const COLUMNS: usize = 256;
 /// The format of a cell without one.
 const GENERAL: &str = "General";
 
@@ -343,12 +345,14 @@ struct Reading<'a> {
     widths: Vec<(usize, usize, f64)>,
     /// A formula whose text result follows in the next record.
     pending: Option<(usize, usize, u16)>,
-    spread: Spread,
+    spread: &'a mut Spread,
+    /// Whether a cell was left out for being too far from the others (`Spread::takes`).
+    too_far: bool,
 }
 
 impl Reading<'_> {
     fn put(&mut self, row: usize, column: usize, format: u16, value: Value) {
-        if row >= ROW_LIMIT as usize || column >= COLUMN_LIMIT as usize {
+        if row >= ROW_LIMIT as usize || column >= COLUMNS {
             return;
         }
         let (code, bold) = self.globals.look(format);
@@ -372,6 +376,7 @@ impl Reading<'_> {
             self.rows.resize(row + 1, Vec::new());
         }
         if !self.spread.takes(self.rows[row].len(), column) {
+            self.too_far = true;
             return;
         }
         place_at(
@@ -467,25 +472,35 @@ impl Reading<'_> {
         }
     }
 
-    fn finish(self, name: &str) -> Sheet {
+    fn finish(self, name: &str) -> Result<Sheet> {
+        if self.too_far {
+            let why = format!("Sheet \"{name}\" has cells too far apart for this reader.");
+            return Err(WorkbookError(why));
+        }
         let mut widths = spreadsheet::measure_column_widths(&self.rows, self.columns);
         for (first, last, characters) in self.widths {
             for width in widths.iter_mut().take(last + 1).skip(first) {
                 *width = (characters * COLUMN_WIDTH_CHARACTER).round() + COLUMN_WIDTH_PADDING;
             }
         }
-        spreadsheet::sheet(name, self.rows, self.columns, widths)
+        Ok(spreadsheet::sheet(name, self.rows, self.columns, widths))
     }
 }
 
-fn read_sheet(stream: &[u8], listed: &Listed, globals: &Globals) -> Sheet {
+fn read_sheet(
+    stream: &[u8],
+    listed: &Listed,
+    globals: &Globals,
+    spread: &mut Spread,
+) -> Result<Sheet> {
     let mut reading = Reading {
         globals,
         rows: Vec::new(),
         columns: 0,
         widths: Vec::new(),
         pending: None,
-        spread: Spread::default(),
+        spread,
+        too_far: false,
     };
     for record in records(stream, listed.start).iter().skip(1) {
         reading.take(record);
@@ -680,11 +695,12 @@ pub fn parse(bytes: &[u8]) -> Result<Workbook> {
         Err(error) => return Err(WorkbookError(error.0)),
     };
     let globals = Globals::read(&stream)?;
+    let mut spread = Spread::default();
     let sheets: Vec<Sheet> = globals
         .sheets
         .iter()
-        .map(|listed| read_sheet(&stream, listed, &globals))
-        .collect();
+        .map(|listed| read_sheet(&stream, listed, &globals, &mut spread))
+        .collect::<Result<_>>()?;
     if sheets.is_empty() {
         return fail("The workbook has no visible worksheet.");
     }
@@ -702,6 +718,30 @@ mod tests {
         assert_eq!(rk_value(((-7i32) << 2) as u32 | 2), -7.0);
         let half = (0.5f64.to_bits() >> 32) as u32;
         assert_eq!(rk_value(half), 0.5);
+    }
+
+    #[test]
+    fn a_sheet_whose_cells_are_too_far_apart_is_refused_and_not_cut_short() {
+        let globals = Globals::default();
+        let mut spread = Spread::default();
+        let mut read = |at: (usize, usize)| {
+            let mut reading = Reading {
+                globals: &globals,
+                rows: Vec::new(),
+                columns: 0,
+                widths: Vec::new(),
+                pending: None,
+                spread: &mut spread,
+                too_far: false,
+            };
+            reading.put(at.0, at.1, 0, Value::Number(7.0));
+            let read = reading.finish("One").map(|sheet| sheet.column_count);
+            // The rest of the workbook takes all it may.
+            while spread.takes(0, at.1) {}
+            read.map_err(|why| why.0)
+        };
+        assert_eq!(read((0, 255)), Ok(256));
+        assert!(read((0, 255)).is_err_and(|why| why.contains("too far apart")));
     }
 
     #[test]

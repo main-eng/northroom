@@ -1270,22 +1270,23 @@ pub(crate) fn place_at<T: Clone + Default>(items: &mut Vec<T>, index: usize, ite
     items[index] = item;
 }
 
-/// The empty cells a sheet's rows hold up to each one's last cell, which take room and are not
-/// in the file: a few bytes there can put a cell in the last of 16,384 columns. A sheet is given
-/// `EMPTY_FREE` of them and `EMPTY_EACH` more for each cell that holds something, so a full one
-/// has all it needs.
+/// The empty cells a workbook's rows hold up to each one's last cell, which take room (32 bytes
+/// each) and are not in the file: a few bytes there can put a cell in the last of 16,384 columns.
+/// A workbook is given `EMPTY_FREE` of them, a gigabyte, which is more than a table of a day a
+/// column and 65,536 rows needs, and `EMPTY_EACH` more for each cell that holds something.
 #[derive(Default)]
 pub(crate) struct Spread {
     empty: usize,
     full: usize,
 }
 
-const EMPTY_FREE: usize = 4_000_000;
+const EMPTY_FREE: usize = 32_000_000;
 const EMPTY_EACH: usize = 32;
 
 impl Spread {
-    /// Counts a cell put in `column` of a row that is `length` long. False when the sheet is
-    /// spread wider than it is shown, and the cell is not to be put there.
+    /// Counts a cell put in `column` of a row that is `length` long. False when the workbook is
+    /// spread wider than it is shown. It is then refused whole: nothing would say that cells were
+    /// left out.
     pub(crate) fn takes(&mut self, length: usize, column: usize) -> bool {
         self.full += 1;
         self.empty += column.saturating_sub(length);
@@ -1393,9 +1394,9 @@ fn read_sheet(
     worksheet: &XmlElement,
     context: &Context,
     reach: (usize, usize),
+    spread: &mut Spread,
 ) -> Result<Sheet> {
     let mut rows: Vec<Vec<Option<Cell>>> = Vec::new();
-    let mut spread = Spread::default();
     let mut column_count = reach.1;
     let row_elements = worksheet
         .child("sheetData")
@@ -1403,7 +1404,7 @@ fn read_sheet(
         .flat_map(|data| data.children_named("row"));
     for row in row_elements {
         let index = read_row_index(name, row, rows.len())?;
-        let cells = read_row_cells(name, row, context, &mut spread)?;
+        let cells = read_row_cells(name, row, context, spread)?;
         column_count = column_count.max(cells.len());
         place_at(&mut rows, index, cells);
     }
@@ -1504,6 +1505,7 @@ pub fn parse(bytes: &[u8]) -> Result<Workbook> {
             .map(|(name, path, _)| (name.to_owned(), path.to_owned()))
             .collect(),
         read: HashMap::new(),
+        spread: Spread::default(),
     };
     let mut sheets = Vec::new();
     for (name, path) in shown_worksheets(&workbook, &relationships) {
@@ -1524,6 +1526,7 @@ struct Charted<'a> {
     parts: Vec<(String, String)>,
     /// The worksheets read so far for their charts, by part.
     read: HashMap<String, Option<XmlElement>>,
+    spread: Spread,
 }
 
 impl Charted<'_> {
@@ -1535,7 +1538,7 @@ impl Charted<'_> {
             .and_then(|drawing| drawing.attribute("r:id"))
             .map(str::to_owned);
         let Some(drawing) = drawing else {
-            return read_sheet(name, &worksheet, self.context, (0, 0));
+            return read_sheet(name, &worksheet, self.context, (0, 0), &mut self.spread);
         };
         self.read.insert(path.to_owned(), Some(worksheet));
         let mut cells = ChartCells {
@@ -1552,7 +1555,8 @@ impl Charted<'_> {
         let charts = chart::drawing::read_charts(self.archive, path, &drawing, &mut reading);
         let worksheet = self.read.get(path).and_then(Option::as_ref);
         let worksheet = worksheet.ok_or_else(|| WorkbookError(format!("\"{path}\" was lost")))?;
-        let mut sheet = read_sheet(name, worksheet, self.context, reach_of(&charts))?;
+        let reach = reach_of(&charts);
+        let mut sheet = read_sheet(name, worksheet, self.context, reach, &mut self.spread)?;
         sheet.charts = charts;
         Ok(sheet)
     }
@@ -1760,6 +1764,26 @@ mod tests {
                 assert_eq!(digits, every, "{number:e} to {places} places: {written}");
             }
         }
+    }
+
+    /// A limit of 4,000,000 on each sheet, meant for files made to do harm, refused the first
+    /// three of these, and an old Excel file lost its last rows without a word.
+    #[test]
+    fn a_wide_sheet_with_little_in_it_is_shown_and_one_made_to_fill_the_memory_is_not() {
+        let fits = |rows: usize, columns: &[usize]| {
+            let mut spread = Spread::default();
+            (0..rows).all(|_| {
+                let lengths = std::iter::once(0).chain(columns.iter().map(|column| column + 1));
+                let mut cells = lengths.zip(columns);
+                cells.all(|(length, column)| spread.takes(length, *column))
+            })
+        };
+        assert!(fits(65_536, &[0, 1, 255]), "an old Excel file's all");
+        assert!(fits(65_536, &[0, 1, 364]), "a day a column");
+        let answers: Vec<usize> = (0..20).map(|at| at * 100).collect();
+        assert!(fits(10_000, &answers), "a survey");
+        assert!(fits(1_048_576, &[0, 1, 30]), "every row there is");
+        assert!(!fits(3_000, &[16_383]));
     }
 
     #[test]
