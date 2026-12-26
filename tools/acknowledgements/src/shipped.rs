@@ -57,7 +57,7 @@ impl Platform {
         match self {
             Platform::Mac => &[SHELL, KEEPER, BRIDGE, HOST, SCRIBE],
             Platform::Linux => &[SHELL, KEEPER, BRIDGE, HOST],
-            Platform::Windows => &[SHELL],
+            Platform::Windows => &[SHELL, BRIDGE],
             Platform::Phone => &[IROH_FFI],
         }
     }

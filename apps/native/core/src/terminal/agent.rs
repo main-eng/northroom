@@ -4,6 +4,11 @@
 
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::{arguments_of, folder_of, foreground_group, runs};
+
 /// A freshly forked program still shows its shell's arguments until it execs. A program that
 /// is not an agent is re-checked for this long after taking the foreground, then left alone.
 const SETTLE: Duration = Duration::from_secs(2);
@@ -14,6 +19,8 @@ const ASK_EVERY: Duration = Duration::from_millis(100);
 const INTERPRETERS: [&str; 7] = ["node", "bun", "deno", "python3", "python", "sh", "bash"];
 /// Extensions a script name may add to the agent's name.
 const SCRIPT_ENDINGS: [&str; 3] = [".js", ".mjs", ".cjs"];
+/// Extensions Windows adds to a program's name.
+const PROGRAM_ENDINGS: [&str; 2] = [".exe", ".cmd"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Agent {
@@ -154,9 +161,12 @@ fn started_name(arguments: &[String]) -> Option<&str> {
 
 /// The name a program was started under: the last path component, minus any script extension.
 fn program_name(argument: &str) -> &str {
-    let name = argument.rsplit('/').next().unwrap_or(argument);
+    let parts = |letter| letter == '/' || (cfg!(windows) && letter == '\\');
+    let name = argument.rsplit(parts).next().unwrap_or(argument);
+    let on_windows = PROGRAM_ENDINGS.iter().filter(|_| cfg!(windows));
     SCRIPT_ENDINGS
         .iter()
+        .chain(on_windows)
         .find_map(|ending| name.strip_suffix(ending))
         .unwrap_or(name)
 }

@@ -6,7 +6,7 @@
 
 use crate::client::Runs;
 use crate::registry::Listed;
-use crate::start;
+use crate::{programs, start};
 use std::io::{BufRead, BufReader, PipeReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -180,14 +180,7 @@ impl Running {
             return;
         }
         self.stopped.store(true, Ordering::SeqCst);
-        let Ok(number) = libc::pid_t::try_from(child.id()) else {
-            return;
-        };
-        // SAFETY: `kill` takes two numbers and touches no memory. The process is this one's
-        // child and has not been waited for, so the number names it and nothing else.
-        unsafe {
-            libc::kill(number, libc::SIGTERM);
-        }
+        programs::ask_to_end(&mut child);
     }
 }
 
@@ -216,7 +209,7 @@ fn hear(from: PipeReader, lines: Sender<String>) {
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::registry::How;

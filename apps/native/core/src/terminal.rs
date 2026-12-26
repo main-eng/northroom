@@ -432,7 +432,6 @@ impl Shared {
 
     /// Records whether the program in the terminal's foreground waits for a password, which
     /// the session needs the person for (`activity::Session::asks_password`).
-    #[cfg(unix)]
     fn asks_password(&self, asks: bool) {
         let changed = self.state.relock().session.asks_password(asks);
         if changed {
@@ -443,7 +442,6 @@ impl Shared {
     /// Notes the folders the program in the `foreground` and the `shell` work in now.
     /// And the program, by its name: a plain shell is named by it, else by its own folder
     /// (`sessions::name_of`), so a change to either redraws its row and tab.
-    #[cfg(unix)]
     fn works_in(&self, foreground: Option<i32>, shell: i32) {
         let folders: Vec<std::path::PathBuf> = foreground
             .into_iter()
@@ -467,8 +465,7 @@ impl Shared {
 
     /// Records what holds the terminal's foreground: `agent` when the agent changed (`Some(None)`
     /// for none now), how it was `launched`, and whether something the person started holds it
-    /// (`busy`). Windows exposes no foreground program.
-    #[cfg(unix)]
+    /// (`busy`).
     fn foreground(
         &self,
         agent: Option<Option<crate::terminal::agent::Agent>>,
@@ -1244,15 +1241,9 @@ impl Terminal {
 
     /// The process of the bridge that runs here, looked at now: what holds the foreground is only
     /// looked at each second. `None` when it is gone or was not seen yet.
-    #[cfg(unix)]
     pub(crate) fn bridge(&self) -> Option<i32> {
         let group = self.shared.program.relock().group()?;
         crate::terminal::agent::runs(group).then_some(group)
-    }
-
-    #[cfg(not(unix))]
-    pub(crate) fn bridge(&self) -> Option<i32> {
-        None
     }
 
     /// Orders the bridge that runs this session's agent, by the line it reads from the
@@ -2090,6 +2081,119 @@ done
         std::thread::sleep(Duration::from_millis(500));
         back.stop();
         heard("1\n2\n");
+    }
+
+    /// The bridge's program, built from its crate once, with the stand-in agent its own tests
+    /// run.
+    fn bridge_and_stand_in() -> [std::path::PathBuf; 2] {
+        let crate_folder =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/northroom-bridge");
+        let built = std::process::Command::new(env!("CARGO"))
+            .args(["build", "--locked", "--bins", "--example", "stand-in-agent"])
+            .arg("--manifest-path")
+            .arg(crate_folder.join("Cargo.toml"))
+            // Run at this exact path, even when the outer build uses a shared CARGO_TARGET_DIR.
+            .arg("--target-dir")
+            .arg(crate_folder.join("target"))
+            .status()
+            .expect("cargo runs");
+        assert!(built.success(), "the bridge did not build");
+        let whole = northroom_bridge::resolved(&crate_folder.join("target/debug"));
+        let program = |name: &str| whole.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        [
+            program(northroom_bridge::PROGRAM),
+            whole
+                .join("examples")
+                .join(format!("stand-in-agent{}", std::env::consts::EXE_SUFFIX)),
+        ]
+    }
+
+    /// The bridge started by the person's own shell, in a session: it is known for the agent it
+    /// runs, says through the terminal which conversation it is in, and hears through it what
+    /// the person said, letter for letter. When it stops, the shell is there again.
+    #[test]
+    fn a_session_s_shell_runs_the_bridge_and_both_are_heard() {
+        use crate::terminal::launch::{ShellKind, HOST_SHELL};
+        use northroom_bridge::order::Order;
+        let [bridge, stand_in] = bridge_and_stand_in();
+        let folder = tempfile::Builder::new()
+            .prefix("it's here ")
+            .tempdir()
+            .expect("folder");
+        let keeps_in = northroom_bridge::resolved(folder.path());
+        let runners = keeps_in.join("bin");
+        std::fs::create_dir(&runners).expect("bin");
+        let registry = serde_json::json!({ "agents": [{ "id": "claude-acp", "name": "Stand-in",
+            "version": "1.0.0", "distribution": { "npx": { "package": "stand-in@1.0.0" } } }] });
+        std::fs::write(keeps_in.join("registry.json"), registry.to_string()).expect("registry");
+        let quoted = |path: &std::path::Path| HOST_SHELL.quoted(&path.to_string_lossy());
+        // The runner in npm's place, which the bridge finds on the session's `PATH`.
+        let finds = match HOST_SHELL {
+            ShellKind::Posix => {
+                let script = format!("#!/bin/sh\nshift 4\nexec {} \"$@\"\n", quoted(&stand_in));
+                // Written and made runnable by a program of its own (see the bridge's tests).
+                let written = std::process::Command::new("/bin/sh")
+                    .args(["-c", r#"printf %s "$1" > "$0" && chmod 755 "$0""#])
+                    .arg(runners.join("npx"))
+                    .arg(script)
+                    .status();
+                assert!(written.expect("a shell").success());
+                format!("export PATH={}:\"$PATH\"", quoted(&runners))
+            }
+            ShellKind::PowerShell => {
+                let script = format!("@echo off\r\n\"{}\" %5 %6 %7 %8 %9\r\n", stand_in.display());
+                std::fs::write(runners.join("npx.cmd"), script).expect("the runner");
+                format!("$env:PATH = {} + ';' + $env:PATH", quoted(&runners))
+            }
+        };
+        let run = HOST_SHELL.starting(&format!(
+            "{} claude-acp {} {}",
+            quoted(&bridge),
+            northroom_bridge::KEEPS_IN,
+            quoted(&keeps_in)
+        ));
+        let (terminal, _) = session_answering(b"echo is-ready\r", "is-ready");
+        terminal.input(format!("{finds}; {run}\r").as_bytes());
+
+        let until = Instant::now() + Duration::from_secs(60);
+        let waits = |for_what: &str, there: &dyn Fn() -> bool| {
+            while !there() {
+                let shown = || terminal.transcript();
+                assert!(Instant::now() < until, "no {for_what}: {}", shown());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        waits("bridge", &|| {
+            terminal.bridged() && terminal.bridge().is_some()
+        });
+        waits("conversation", &|| terminal.logged().is_some());
+        let opened = terminal.logged().expect("a conversation");
+        let log = || {
+            let log = northroom_bridge::log::file(&keeps_in, &opened);
+            std::fs::read_to_string(log).unwrap_or_default()
+        };
+        let text = "Sort the reçus: 12 €, \u{65e5}\u{672c} \u{1f9fe}";
+        let say = Order::Say {
+            text: text.to_owned(),
+            files: Vec::new(),
+        };
+        terminal.input(say.line().as_bytes());
+        waits("answer", &|| log().contains(&format!("You said: {text}")));
+
+        // The process it is taken for is the bridge: ended, the shell has the terminal again.
+        let number = terminal.bridge().expect("it runs").to_string();
+        let mut ends = if cfg!(windows) {
+            let mut ends = std::process::Command::new("taskkill");
+            ends.args(["/f", "/pid"]);
+            ends
+        } else {
+            std::process::Command::new("kill")
+        };
+        assert!(ends.arg(number).status().expect("asked").success());
+        waits("shell", &|| {
+            terminal.shared.program.relock().group().is_none()
+        });
+        terminal.stop();
     }
 
     /// Waits until what `terminal` shows passes `shows`, and returns it.

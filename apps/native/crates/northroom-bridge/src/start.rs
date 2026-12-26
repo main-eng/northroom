@@ -5,12 +5,14 @@
 //! and when another is fetched, is `ready`'s to say.
 //!
 //! The registry and the programs are fetched with `curl` and unpacked with `unzip` or `tar`,
-//! which macOS has and most Linux systems do (a new Ubuntu has no `curl`, and is told so): the
+//! which macOS and Windows have and most Linux systems do (a new Ubuntu has no `curl`, and is
+//! told so; Windows' `tar` opens a zip too): the
 //! bridge links no network library of its own. On a computer with
 //! no Node, a Node package is run by one the bridge fetches too (`node`).
 
 use crate::client::Runs;
 use crate::node;
+use crate::programs::{of_the_system, on_path, on_path_whole};
 use crate::registry::{self, How, Listed};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -19,7 +21,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The registry as last fetched, and how long it is used before it is fetched again.
 const REGISTRY_FILE: &str = "registry.json";
@@ -106,7 +108,7 @@ fn fetch(address: &str, file: &Path, patience: Option<&str>) -> Result<(), Strin
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder).map_err(|error| error.to_string())?;
     }
-    let mut curl = Command::new("curl");
+    let mut curl = Command::new(of_the_system("curl"));
     curl.args(["--fail", "--silent", "--show-error", "--location"]);
     curl.args(["--proto", "=https", "--output"]).arg(file);
     match patience {
@@ -170,7 +172,8 @@ pub fn sign_in(
     let errors = output.try_clone().map_err(failed)?;
     let mut command = match &runs.program {
         Some(program) => {
-            let mut command = Command::new(program);
+            let found = on_path(program).unwrap_or_else(|| PathBuf::from(program));
+            let mut command = node::running(found);
             surround(&mut command, listed);
             command
         }
@@ -247,7 +250,7 @@ fn surround(command: &mut Command, listed: &Listed) {
     command.env_remove(REPORTS_TO_TERMINAL);
     command.env(REPORTS_JOBS, "1");
     if listed.id == CLAUDE_AGENT && std::env::var_os(CLAUDE_VARIABLE).is_none() {
-        command.envs(on_path(CLAUDE_PROGRAM).map(|claude| (CLAUDE_VARIABLE, claude)));
+        command.envs(on_path_whole(CLAUDE_PROGRAM).map(|claude| (CLAUDE_VARIABLE, claude)));
     }
 }
 
@@ -269,10 +272,10 @@ const NO_PROJECT: &str = "no-project";
 fn runner_of(runner: &str, package: &str, name: &str, keeps_in: &Path) -> Result<Command, String> {
     let is_node = runner == node::RUNNER;
     let mut command = if let Some(program) = on_path(runner) {
-        Command::new(program)
+        node::running(program)
     } else if let Some(program) = is_node.then(|| node::runner(keeps_in)).flatten() {
         let path = node::search_path(&program, std::env::var_os("PATH"));
-        let mut command = Command::new(program);
+        let mut command = node::running(program);
         command.envs(path.map(|path| ("PATH", path)));
         command
     } else {
@@ -289,14 +292,6 @@ fn runner_of(runner: &str, package: &str, name: &str, keeps_in: &Path) -> Result
     }
     command.arg(package);
     Ok(command)
-}
-
-/// The program named `name` in a folder of the `PATH`.
-fn on_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|folder| folder.join(name))
-        .find(|program| program.is_file())
 }
 
 /// Where a version of an agent's own program is kept.
@@ -417,11 +412,33 @@ fn fetched(archive: &str, sum: &str, apart: &Path) -> Result<(), String> {
 /// the same version there meanwhile, that one is used; a folder without the `program`,
 /// which an earlier fetch left cut short, gives way.
 fn placed(apart: &Path, home: &Path, program: &Path) -> Result<(), String> {
-    if fs::rename(apart, home).is_ok() || program.is_file() {
+    if moved(apart, home).is_ok() || program.is_file() {
         return Ok(());
     }
     let _ = fs::remove_dir_all(home);
-    fs::rename(apart, home).map_err(|error| error.to_string())
+    moved(apart, home).map_err(|error| error.to_string())
+}
+
+/// How long a folder that can't be moved yet is tried for on Windows.
+const MOVES_WITHIN: Duration = Duration::from_secs(10);
+
+/// Moves the folder `from` to `to`. Windows moves none while a program has a file of it open, as
+/// its virus scanner has each that was just unpacked, so there it is tried for a while.
+fn moved(from: &Path, to: &Path) -> std::io::Result<()> {
+    let until = Instant::now() + MOVES_WITHIN;
+    loop {
+        match fs::rename(from, to) {
+            Err(error)
+                if cfg!(windows)
+                    && error.kind() == std::io::ErrorKind::PermissionDenied
+                    && !to.exists()
+                    && Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            moved => return moved,
+        }
+    }
 }
 
 /// `command` as a path that stays inside the folder its archive is unpacked in.
@@ -467,15 +484,16 @@ fn checked(packed: &Path, sum: &str) -> Result<(), String> {
 }
 
 fn unpack(packed: &Path, into: &Path) -> Result<(), String> {
-    if packed.extension().is_some_and(|ending| ending == "zip") {
+    // The `tar` of Windows opens a zip too, and there is no `unzip` there.
+    if !cfg!(windows) && packed.extension().is_some_and(|ending| ending == "zip") {
         let mut unzip = Command::new("unzip");
         ran(
             unzip.args(["-q", "-o"]).arg(packed).arg("-d").arg(into),
             "unzip",
         )
     } else {
-        let mut tar = Command::new("tar");
-        ran(tar.arg("-xzf").arg(packed).arg("-C").arg(into), "tar")
+        let mut tar = Command::new(of_the_system("tar"));
+        ran(tar.arg("-xf").arg(packed).arg("-C").arg(into), "tar")
     }
 }
 
@@ -621,6 +639,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_program_that_never_answers_is_not_waited_on() {
         let shell = |script: &str| {

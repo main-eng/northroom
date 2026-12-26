@@ -8,18 +8,18 @@
 //! one a shell would do more with than pass its words on (`words`).
 
 use crate::terminal::agent::Agent;
+use crate::terminal::launch::{ShellKind, HOST_SHELL};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-/// The bridge's program, when it is where the app's own is. Only macOS and Linux have one.
+/// The bridge's program, when it is where the app's own is.
 pub(crate) fn program() -> Option<PathBuf> {
-    if cfg!(not(unix)) {
-        return None;
-    }
-    let program = std::env::current_exe()
-        .ok()?
-        .parent()?
-        .join(northroom_bridge::PROGRAM);
+    let named = format!(
+        "{}{}",
+        northroom_bridge::PROGRAM,
+        std::env::consts::EXE_SUFFIX
+    );
+    let program = std::env::current_exe().ok()?.parent()?.join(named);
     program.is_file().then_some(program)
 }
 
@@ -139,6 +139,8 @@ fn adds(agent: Agent) -> Adds {
 /// Where a session's command runs.
 #[derive(Clone, Copy, Debug)]
 pub struct Place<'a> {
+    /// The shell that reads it.
+    pub shell: ShellKind,
     /// The folder the session is started in: a folder named by part of its path is found
     /// from there.
     pub folder: &'a Path,
@@ -159,45 +161,85 @@ struct Starts {
 /// to follow. `None` when there is no such folder: the agent's own program says so, in the
 /// terminal.
 fn folder(named: &str, place: Place) -> Option<String> {
-    let found = std::fs::canonicalize(place.folder.join(named)).ok()?;
-    found.is_dir().then(|| found.to_string_lossy().into_owned())
+    let found = place.folder.join(named);
+    let whole = || northroom_bridge::resolved(&found);
+    found
+        .is_dir()
+        .then(|| whole().to_string_lossy().into_owned())
 }
 
-/// What a shell reads as more than a letter outside quotes, and inside double quotes. A
-/// command with one of them is the shell's to read.
+/// What a shell reads as more than a letter outside quotes. A command with one of them is the
+/// shell's to read.
 const SHELL_READS: &str = "$`;|&<>*?()[]{}!#\n";
-const SHELL_READS_QUOTED: &str = "$`\\!";
+/// What PowerShell does besides: a list's comma, and the quotes a word processor sets.
+const POWERSHELL_READS: &str = ",\u{2018}\u{2019}\u{201a}\u{201b}\u{201c}\u{201d}\u{201e}";
+/// What each reads as more than a letter inside double quotes.
+const POSIX_READS_QUOTED: &str = "$`\\!";
+const POWERSHELL_READS_QUOTED: &str = "$`\u{201c}\u{201d}\u{201e}";
 /// What a shell reads as the person's own folder when a word begins with it.
 const HOME: char = '~';
 
-/// The words of `command` as a shell passes them to the program it starts, when that is all
+/// The words of `command` as `shell` passes them to the program it starts, when that is all
 /// the shell would do with it: each run of letters, with quotes taken off what they hold, a
-/// letter after `\` as that letter, and a word that begins with `~` begun with `home`. `None`
-/// for a command the shell would do more with (a variable, a pattern, a second command), or
-/// that it would not read to its end, or that names somebody else's folder.
-fn words(command: &str, home: Option<&str>) -> Option<Vec<String>> {
+/// letter after `\` as that letter (PowerShell reads a `\` as one itself), and a word that
+/// begins with `~` begun with `home`. `None` for a command the shell would do more with (a
+/// variable, a pattern, a second command), or that it would not read to its end, or that names
+/// somebody else's folder.
+fn words(command: &str, shell: ShellKind, home: Option<&str>) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut word: Option<String> = None;
     let mut letters = command.chars();
     while let Some(letter) = letters.next() {
-        let read = match letter {
-            ' ' | '\t' => {
-                words.extend(word.take());
-                continue;
-            }
-            '\'' => quoted_until('\'', "", &mut letters)?,
-            '"' => quoted_until('"', SHELL_READS_QUOTED, &mut letters)?,
-            '\\' => letters.next()?.to_string(),
-            HOME if word.is_none() => own_folder(home, letters.clone().next())?,
-            // A word that begins so is a program's path to zsh.
-            '=' if word.is_none() => return None,
-            letter if SHELL_READS.contains(letter) => return None,
-            letter => letter.to_string(),
+        if matches!(letter, ' ' | '\t') {
+            words.extend(word.take());
+            continue;
+        }
+        let read = match word {
+            Some(_) => read_on(letter, shell, &mut letters),
+            None => begun(letter, shell, home, &mut letters),
         };
-        word.get_or_insert_default().push_str(&read);
+        word.get_or_insert_default().push_str(&read?);
     }
     words.extend(word);
     Some(words)
+}
+
+/// What `letter`, which begins a word, stands for with those of `letters` that go with it.
+fn begun(
+    letter: char,
+    shell: ShellKind,
+    home: Option<&str>,
+    letters: &mut std::str::Chars,
+) -> Option<String> {
+    match letter {
+        HOME => own_folder(home, shell, letters.clone().next()),
+        // A word that begins so is a program's path to zsh, and with `@` a variable to PowerShell.
+        '=' => None,
+        '@' if shell == ShellKind::PowerShell => None,
+        letter => read_on(letter, shell, letters),
+    }
+}
+
+/// What `letter` stands for anywhere in a word, with those of `letters` that go with it.
+fn read_on(letter: char, shell: ShellKind, letters: &mut std::str::Chars) -> Option<String> {
+    let posix = shell == ShellKind::Posix;
+    match letter {
+        '\'' | '"' => {
+            let reads = match (letter, shell) {
+                ('"', ShellKind::Posix) => POSIX_READS_QUOTED,
+                ('"', ShellKind::PowerShell) => POWERSHELL_READS_QUOTED,
+                _ => "",
+            };
+            let held = quoted_until(letter, reads, letters)?;
+            // To PowerShell a word goes on after a quote as another word, or as the quote.
+            let ends = matches!(letters.clone().next(), None | Some(' ' | '\t'));
+            (posix || ends).then_some(held)
+        }
+        '\\' if posix => letters.next().map(String::from),
+        letter if SHELL_READS.contains(letter) => None,
+        letter if !posix && POWERSHELL_READS.contains(letter) => None,
+        letter => Some(letter.to_string()),
+    }
 }
 
 /// What a quote holds, read from `letters` up to the quote `closes` it. `None` when it is not
@@ -214,9 +256,15 @@ fn quoted_until(closes: char, reads: &str, letters: &mut std::str::Chars) -> Opt
 }
 
 /// The person's own folder, `home`, for a `~` that begins a word with `next` after it: alone,
-/// or before a `/`. `None` for any other, which names another person's folder.
-fn own_folder(home: Option<&str>, next: Option<char>) -> Option<String> {
-    matches!(next, None | Some('/' | ' ' | '\t')).then(|| home.map(str::to_owned))?
+/// or before a `/`, or PowerShell's `\`. `None` for any other, which names another person's
+/// folder.
+fn own_folder(home: Option<&str>, shell: ShellKind, next: Option<char>) -> Option<String> {
+    let alone = match next {
+        None | Some('/' | ' ' | '\t') => true,
+        Some('\\') => shell == ShellKind::PowerShell,
+        Some(_) => false,
+    };
+    alone.then(|| home.map(str::to_owned))?
 }
 
 /// The flags of `agent`'s terminal program that choose what its conversation has an option
@@ -324,7 +372,7 @@ pub(crate) fn flags(agent: Agent, launched: &[String]) -> Vec<String> {
 fn said_again(agent: Agent, flag: &str, after: &str) -> Option<Vec<String>> {
     if flag == northroom_bridge::ADDS {
         let adds = adds(agent).flag()?;
-        return Some(vec![adds.to_owned(), shell_word(after)]);
+        return Some(vec![adds.to_owned(), shell_word(HOST_SHELL, after)]);
     }
     let (option, value) = after.split_once('=')?;
     let mut sets = chooses(agent).iter();
@@ -336,8 +384,9 @@ fn said_again(agent: Agent, flag: &str, after: &str) -> Option<Vec<String>> {
 /// `command` as it is.
 pub fn through(command: &str, folder: &Path) -> String {
     let keeps_in = crate::paths::get().bridge();
-    let home = std::env::var("HOME").ok();
+    let home = std::env::home_dir().and_then(|home| home.into_os_string().into_string().ok());
     let place = Place {
+        shell: HOST_SHELL,
         folder,
         home: home.as_deref(),
     };
@@ -350,19 +399,20 @@ pub fn through(command: &str, folder: &Path) -> String {
 /// command's flags say (`chosen`). `None` for any other command, for one a shell would do
 /// more with than start a program (`words`), and for an agent the bridge can't start.
 fn bridged(command: &str, (program, keeps_in): (&Path, &Path), place: Place) -> Option<String> {
-    let words = words(command, place.home)?;
+    let words = words(command, place.shell, place.home)?;
     let (name, flags) = words.split_first()?;
     let agent = Agent::ALL
         .into_iter()
         .find(|agent| agent.programs()[0] == name)?;
     let starts = chosen(agent, flags, place)?;
-    let mut run = format!(
+    let quoted = |text: &str| place.shell.quoted(text);
+    let mut run = place.shell.starting(&format!(
         "{} {} {} {}",
         quoted(&program.to_string_lossy()),
         agent.bridged()?,
         northroom_bridge::KEEPS_IN,
         quoted(&keeps_in.to_string_lossy()),
-    );
+    ));
     for (option, value) in starts.sets {
         let set = quoted(&format!("{option}={value}"));
         run.push_str(&format!(" {} {set}", northroom_bridge::SETS));
@@ -411,7 +461,6 @@ fn taken_up(command: &str) -> Option<String> {
 /// conversations no session reads and the agents' programs nothing runs
 /// (`northroom_bridge::tidy`). `named` are the conversations the app's sessions read or take
 /// up again. What was taken out, or why nothing was, goes to the diagnostic log.
-#[cfg(unix)]
 pub(crate) fn tidy(keeps_in: PathBuf, named: HashSet<String>) {
     use crate::diagnostics::{write_with, Level};
     let tidying = std::thread::Builder::new()
@@ -436,23 +485,18 @@ pub(crate) fn tidy(keeps_in: PathBuf, named: HashSet<String>) {
     }
 }
 
-/// Windows has no bridge (ADR-0021), so nothing of it to tidy.
-#[cfg(not(unix))]
-pub(crate) fn tidy(_: PathBuf, _: HashSet<String>) {}
-
-/// `text` as one shell word: in single quotes, each quote in it closed and escaped.
-fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
-}
-
-/// `text` as one shell word a person reads: as it is when a shell reads every letter of it
-/// as that letter, else in quotes (`quoted`).
-fn shell_word(text: &str) -> String {
-    let plain = |letter: char| letter.is_ascii_alphanumeric() || "-_.:/".contains(letter);
+/// `text` as one word a person reads in `shell`: as it is when the shell reads every letter of
+/// it as that letter, else in quotes.
+fn shell_word(shell: ShellKind, text: &str) -> String {
+    let marks = match shell {
+        ShellKind::Posix => "-_.:/",
+        ShellKind::PowerShell => r"-_.:/\",
+    };
+    let plain = |letter: char| letter.is_ascii_alphanumeric() || marks.contains(letter);
     if !text.is_empty() && text.chars().all(plain) {
         text.to_owned()
     } else {
-        quoted(text)
+        shell.quoted(text)
     }
 }
 
@@ -463,6 +507,7 @@ mod tests {
     /// A session started in `/work` by a person whose own folder is `/Users/me`.
     fn at_work() -> Place<'static> {
         Place {
+            shell: ShellKind::Posix,
             folder: Path::new("/work"),
             home: Some("/Users/me"),
         }
@@ -488,6 +533,21 @@ mod tests {
             .collect();
         assert_eq!(Agent::running(&words), Some(Agent::Codex));
         assert!(Agent::runs_bridge(&words));
+        // PowerShell takes a program named in quotes for a text unless told to run it.
+        let on_windows = Place {
+            shell: ShellKind::PowerShell,
+            ..at_work()
+        };
+        let bridge = (
+            Path::new(r"C:\Program Files\Northroom\northroom-bridge.exe"),
+            Path::new(r"C:\Users\Some O'Ne\agents"),
+        );
+        assert_eq!(
+            bridged("claude --model opus", bridge, on_windows).as_deref(),
+            Some(
+                r"& 'C:\Program Files\Northroom\northroom-bridge.exe' claude-acp --keeps-in 'C:\Users\Some O''Ne\agents' --sets 'model=opus'"
+            )
+        );
         // A command the app does not know is its own program's.
         for command in ["aider", "", "cursor-agent"] {
             assert_eq!(through(command), None, "{command}");
@@ -501,7 +561,7 @@ mod tests {
     fn launched_in(command: &str, place: Place) -> Option<Vec<String>> {
         let bridge = (Path::new("/A/northroom-bridge"), Path::new("/k"));
         let run = bridged(command, bridge, place)?;
-        Some(words(&run, None).expect("words a shell only passes on"))
+        Some(words(&run, ShellKind::Posix, None).expect("words a shell only passes on"))
     }
 
     fn launched(command: &str) -> Option<Vec<String>> {
@@ -621,7 +681,7 @@ mod tests {
 
     #[test]
     fn a_command_s_words_are_read_as_a_shell_passes_them_or_not_at_all() {
-        let read = |command: &str| words(command, Some("/Users/me"));
+        let read = |command: &str| words(command, ShellKind::Posix, Some("/Users/me"));
         let are = |words: &[&str]| Some(words.iter().map(|word| (*word).to_owned()).collect());
         assert_eq!(
             read("claude  --model\topus "),
@@ -639,7 +699,7 @@ mod tests {
             read("x ~ ~/notes a~b '~/c' \"~\""),
             are(&["x", "/Users/me", "/Users/me/notes", "a~b", "~/c", "~"])
         );
-        assert_eq!(words("x ~/notes", None), None);
+        assert_eq!(words("x ~/notes", ShellKind::Posix, None), None);
         // What a shell would do more with, or not read to its end, is the shell's.
         for command in [
             "x $HOME",
@@ -670,10 +730,51 @@ mod tests {
             assert_eq!(read(command), None, "{command}");
         }
         // A word a person reads is in quotes only when a shell needs them.
-        assert_eq!(shell_word("/Users/me/notes-2.d"), "/Users/me/notes-2.d");
-        assert_eq!(shell_word("/Users/me/My notes"), "'/Users/me/My notes'");
-        assert_eq!(shell_word("it's"), r"'it'\''s'");
-        assert_eq!(shell_word(""), "''");
+        let word = |text: &str| shell_word(ShellKind::Posix, text);
+        assert_eq!(word("/Users/me/notes-2.d"), "/Users/me/notes-2.d");
+        assert_eq!(word("/Users/me/My notes"), "'/Users/me/My notes'");
+        assert_eq!(word(r"a\b"), r"'a\b'");
+        assert_eq!(word("it's"), r"'it'\''s'");
+        assert_eq!(word(""), "''");
+    }
+
+    #[test]
+    fn powershell_s_words_are_read_as_it_passes_them_or_not_at_all() {
+        let read = |command: &str| words(command, ShellKind::PowerShell, Some(r"C:\Users\me"));
+        let are = |words: &[&str]| Some(words.iter().map(|word| (*word).to_owned()).collect());
+        assert_eq!(
+            read(r#"codex --add-dir C:\a\b 'D:\My notes' "E:\c d""#),
+            are(&["codex", "--add-dir", r"C:\a\b", r"D:\My notes", r"E:\c d"])
+        );
+        assert_eq!(
+            read(r"x ~ ~\notes ~/notes"),
+            are(&[
+                "x",
+                r"C:\Users\me",
+                r"C:\Users\me\notes",
+                r"C:\Users\me/notes"
+            ])
+        );
+        // A quote goes on as another word, or as a quote; a comma makes a list; and a typeset
+        // quote is a quote.
+        for command in [
+            "x 'a'b",
+            "x 'it''s'",
+            "x \"a\"\"b\"",
+            "x a,b",
+            "x @them",
+            "x \u{201c}a b\u{201d}",
+            "x \"a\u{201d}",
+            "x \"`n\"",
+            "x $env:HOME",
+            "x a`b",
+            "x 'a",
+        ] {
+            assert_eq!(read(command), None, "{command}");
+        }
+        let word = |text: &str| shell_word(ShellKind::PowerShell, text);
+        assert_eq!(word(r"C:\notes"), r"C:\notes");
+        assert_eq!(word(r"C:\My notes"), r"'C:\My notes'");
     }
 
     #[cfg(unix)]
@@ -687,6 +788,7 @@ mod tests {
         }
         std::fs::write(drive.join("file.md"), "").expect("a file");
         let place = Place {
+            shell: ShellKind::Posix,
             folder: &work,
             home: home.to_str(),
         };
@@ -709,7 +811,10 @@ mod tests {
         );
         let other = whole("other");
         assert_eq!(
-            adds(&format!("claude --add-dir={}", shell_word(&other))),
+            adds(&format!(
+                "claude --add-dir={}",
+                shell_word(ShellKind::Posix, &other)
+            )),
             Some(vec![format!("--adds {other}")])
         );
         // Codex's takes one, and is said once for each.
@@ -732,13 +837,13 @@ mod tests {
             ),
             format!(
                 "claude --model opus --add-dir {} --add-dir {}",
-                shell_word(&other),
-                shell_word(&whole("me/My notes"))
+                shell_word(ShellKind::Posix, &other),
+                shell_word(ShellKind::Posix, &whole("me/My notes"))
             )
         );
         assert_eq!(
             again("codex --add-dir ../other", Agent::Codex),
-            format!("codex --add-dir {}", shell_word(&other))
+            format!("codex --add-dir {}", shell_word(ShellKind::Posix, &other))
         );
         // And started again as that command, it is the same conversation.
         let first = launched_in("claude --add-dir ~/My\\ notes", place);

@@ -8,6 +8,7 @@
 //! the same agent in one folder can't tell theirs apart, so neither resumes (`unclaimed`).
 
 use crate::terminal::agent::Agent;
+use crate::terminal::launch::{ShellKind, HOST_SHELL};
 
 /// A flag that carries over to the resumed agent.
 #[derive(Clone, Copy)]
@@ -173,8 +174,19 @@ pub fn command(
     folder: Option<&str>,
     launched: &[String],
 ) -> Option<Resume> {
+    command_in(HOST_SHELL, agent, conversation, folder, launched)
+}
+
+/// `command`, for a `shell` of either kind.
+fn command_in(
+    shell: ShellKind,
+    agent: Agent,
+    conversation: Option<&str>,
+    folder: Option<&str>,
+    launched: &[String],
+) -> Option<Resume> {
     if Agent::runs_bridge(launched) {
-        return bridged(conversation?, folder, launched);
+        return bridged(shell, conversation?, folder, launched);
     }
     let way = way(agent);
     let (picked, latest_in): (Vec<String>, _) = match conversation {
@@ -195,11 +207,11 @@ pub fn command(
     };
     let mut words = vec![agent.started_as(launched).to_owned()];
     words.extend(picked);
-    words.extend(carried(&way, launched));
+    words.extend(carried(shell, &way, launched));
     let run = words.join(" ");
     Some(Resume {
         command: match folder {
-            Some(folder) => format!("cd {} && {run}", quoted(folder)),
+            Some(folder) => shell.running_in(folder, &run),
             None => run,
         },
         latest_in,
@@ -208,7 +220,12 @@ pub fn command(
 
 /// How the app's bridge, started as `launched`, takes `conversation` up again: as it was
 /// started, each word quoted, told which conversation. `None` for an id that is not one.
-fn bridged(conversation: &str, folder: Option<&str>, launched: &[String]) -> Option<Resume> {
+fn bridged(
+    shell: ShellKind,
+    conversation: &str,
+    folder: Option<&str>,
+    launched: &[String],
+) -> Option<Resume> {
     if !is_conversation_id(conversation) {
         return None;
     }
@@ -223,16 +240,16 @@ fn bridged(conversation: &str, folder: Option<&str>, launched: &[String]) -> Opt
         .iter()
         .enumerate()
         .filter(|(at, _)| resumed.is_none_or(|resumed| *at != resumed && *at != resumed + 1))
-        .map(|(at, word)| quoted(own.as_ref().filter(|_| at == 0).unwrap_or(word)))
+        .map(|(at, word)| shell.quoted(own.as_ref().filter(|_| at == 0).unwrap_or(word)))
         .collect();
     words.extend([
         northroom_bridge::RESUMES.to_owned(),
         conversation.to_owned(),
     ]);
-    let run = words.join(" ");
+    let run = shell.starting(&words.join(" "));
     Some(Resume {
         command: match folder {
-            Some(folder) => format!("cd {} && {run}", quoted(folder)),
+            Some(folder) => shell.running_in(folder, &run),
             None => run,
         },
         latest_in: None,
@@ -281,7 +298,7 @@ pub fn again(agent: Agent, launched: &[String]) -> String {
     if Agent::runs_bridge(launched) {
         words.extend(crate::sessions::bridge::flags(agent, launched));
     } else {
-        words.extend(carried(&way(agent), launched));
+        words.extend(carried(HOST_SHELL, &way(agent), launched));
     }
     words.join(" ")
 }
@@ -333,7 +350,7 @@ pub fn kept_again(support: &std::path::Path) -> Option<String> {
 }
 
 /// The flags of `launched` that carry over (`Way::flags`), values quoted, in their order.
-fn carried(way: &Way, launched: &[String]) -> Vec<String> {
+fn carried(shell: ShellKind, way: &Way, launched: &[String]) -> Vec<String> {
     let mut kept = Vec::new();
     let mut arguments = launched.iter();
     while let Some(argument) = arguments.next() {
@@ -350,17 +367,12 @@ fn carried(way: &Way, launched: &[String]) -> Vec<String> {
             (Flag::Valued(name), inline) => {
                 if let Some(value) = inline.or_else(|| arguments.next().cloned()) {
                     kept.push(name.to_owned());
-                    kept.push(quoted(&value));
+                    kept.push(shell.quoted(&value));
                 }
             }
         }
     }
     kept
-}
-
-/// `text` as one shell word: in single quotes, each quote in it closed and escaped.
-fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]
@@ -380,7 +392,7 @@ mod tests {
         folder: Option<&str>,
         launched: &[&str],
     ) -> String {
-        command(agent, id, folder, &words(launched))
+        command_in(ShellKind::Posix, agent, id, folder, &words(launched))
             .expect("a resume")
             .command
     }
@@ -447,7 +459,10 @@ mod tests {
             "/Users/some one/agents",
         ]);
         let id = "3f2a6c1e-0b7d-4e55-9a41-c91d2f6e8b10";
-        let resume = command(Agent::Claude, Some(id), Some("/p"), &launched).expect("resume");
+        let taken_up_in = |shell| {
+            command_in(shell, Agent::Claude, Some(id), Some("/p"), &launched).expect("resume")
+        };
+        let resume = taken_up_in(ShellKind::Posix);
         assert_eq!(
             resume.command,
             format!(
@@ -456,6 +471,16 @@ mod tests {
             )
         );
         assert_eq!(resume.latest_in, None);
+        assert_eq!(conversation_of(&resume.command), Some(id));
+        let resume = taken_up_in(ShellKind::PowerShell);
+        assert_eq!(
+            resume.command,
+            format!(
+                "cd -LiteralPath '/p' -ErrorAction Stop; \
+                 & '/Applications/Northroom.app/Contents/MacOS/northroom-bridge' \
+                 'claude-acp' '--keeps-in' '/Users/some one/agents' --resumes {id}"
+            )
+        );
         assert_eq!(conversation_of(&resume.command), Some(id));
         // One that was itself taken up is told its conversation once, the one it is in now.
         let mut taken_up = launched.clone();

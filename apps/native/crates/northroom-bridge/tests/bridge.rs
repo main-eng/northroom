@@ -1,7 +1,6 @@
 //! The real bridge, started as a session starts it, with a stand-in agent in place of a real
 //! one: the registry kept in its folder lists the stand-in as a package, and the runner on its
 //! `PATH` is a script that starts the stand-in.
-#![cfg(unix)]
 
 use northroom_bridge::order::Order;
 use northroom_bridge::prepare::{Stands, SIGN_IN};
@@ -20,7 +19,8 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// The stand-in agent's program, built beside the bridge's as an example.
 fn stand_in() -> PathBuf {
     let built = Path::new(BRIDGE).parent().expect("the build's folder");
-    built.join("examples").join("stand-in-agent")
+    let named = format!("stand-in-agent{}", std::env::consts::EXE_SUFFIX);
+    built.join("examples").join(named)
 }
 
 /// A folder the bridge keeps its files in, with a registry that lists the stand-in, and a
@@ -42,23 +42,67 @@ fn kept_as(id: &str, set: &str) -> tempfile::TempDir {
     fs::write(folder.path().join("registry.json"), registry.to_string()).expect("registry");
     let runners = folder.path().join("bin");
     fs::create_dir(&runners).expect("bin");
-    let runner = runners.join("npx");
     // What follows the runner's own four arguments is the agent's. It starts only as npm must
     // be started: with a folder of the bridge's as its project, not the session's, whose
     // settings could run a program of their own.
-    let script = format!(
-        "#!/bin/sh\n[ \"$2\" = --prefix ] && [ \"$3\" = '{}' ] && [ -d \"$3\" ] || exit 9\n\
-         shift 4\n{set} exec '{}' \"$@\"\n",
-        folder.path().join("no-project").display(),
-        stand_in().display()
+    let project = folder.path().join("no-project");
+    #[cfg(unix)]
+    write_runnable(
+        &runners.join("npx"),
+        &format!(
+            "#!/bin/sh\n[ \"$2\" = --prefix ] && [ \"$3\" = '{}' ] && [ -d \"$3\" ] || exit 9\n\
+             shift 4\n{set} exec '{}' \"$@\"\n",
+            project.display(),
+            stand_in().display()
+        ),
     );
-    write_runnable(&runner, &script);
+    #[cfg(windows)]
+    {
+        let sets: String = set
+            .split_whitespace()
+            .map(|set| format!("set \"{set}\"\r\n"))
+            .collect();
+        let script = format!(
+            "@echo off\r\nif not \"%~2\"==\"--prefix\" exit /b 9\r\n\
+             if /i not \"%~3\"==\"{}\" exit /b 9\r\nif not exist \"%~3\\\" exit /b 9\r\n\
+             {sets}\"{}\" %5 %6 %7 %8 %9\r\n",
+            project.display(),
+            stand_in().display()
+        );
+        fs::write(runners.join("npx.cmd"), script).expect("the runner");
+    }
     folder
+}
+
+/// The search path a bridge that keeps its files in `kept` is started with.
+fn search_path(kept: &Path) -> std::ffi::OsString {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let folders = std::iter::once(kept.join("bin")).chain(std::env::split_paths(&path));
+    std::env::join_paths(folders).expect("a path")
+}
+
+/// Whether the process whose number `file` holds is running.
+fn runs(file: &Path) -> bool {
+    let number = fs::read_to_string(file).expect("its number");
+    let number = number.trim();
+    #[cfg(unix)]
+    let mut asked = Command::new("kill");
+    #[cfg(unix)]
+    asked.args(["-0", number]);
+    #[cfg(windows)]
+    let mut asked = Command::new("powershell.exe");
+    #[cfg(windows)]
+    asked.args(["-NoProfile", "-Command"]).arg(format!(
+        "$null = Get-Process -Id {number} -ErrorAction Stop"
+    ));
+    asked.stderr(Stdio::null()).stdout(Stdio::null());
+    asked.status().is_ok_and(|status| status.success())
 }
 
 /// Writes the program `script` at `file`, by a program of its own. Were it open here, what
 /// another test starts at that moment would hold it too, and Linux runs no file that is held to
 /// be written.
+#[cfg(unix)]
 fn write_runnable(file: &Path, script: &str) {
     let written = Command::new("/bin/sh")
         .args(["-c", r#"printf %s "$1" > "$0" && chmod 755 "$0""#])
@@ -78,11 +122,10 @@ struct Running {
 
 impl Running {
     fn start(kept: &Path, arguments: &[&str]) -> Self {
-        let path = std::env::var("PATH").unwrap_or_default();
         let mut child = Command::new(BRIDGE)
             .args(arguments)
             .args([KEEPS_IN.as_ref(), kept.as_os_str()])
-            .env("PATH", format!("{}:{path}", kept.join("bin").display()))
+            .env("PATH", search_path(kept))
             .current_dir(kept)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -281,15 +324,9 @@ fn a_sign_in_that_waits_on_the_browser_is_stopped_from_the_conversation_and_ends
         assert!(tries.count() < 200, "waited ten seconds");
     };
     waits(&|| fs::read_to_string(&file).is_ok_and(|number| !number.is_empty()));
-    let number = fs::read_to_string(&file).expect("its number");
-    let runs = || {
-        let mut asked = Command::new("kill");
-        asked.args(["-0", number.trim()]).stderr(Stdio::null());
-        asked.status().is_ok_and(|status| status.success())
-    };
-    assert!(runs());
+    assert!(runs(&file));
     bridge.end();
-    waits(&|| !runs());
+    waits(&|| !runs(&file));
     let lines = logged(kept.path(), &conversation);
     let stopped = lines.iter().filter(|line| {
         line.pointer("/note/error/text") == Some(&json!("The sign-in was stopped."))
@@ -683,14 +720,10 @@ fn a_conversation_starts_with_the_options_it_was_asked_to_and_again_when_taken_u
 #[test]
 fn an_option_the_agent_can_t_start_with_ends_the_bridge_with_why() {
     let kept = kept();
-    let path = std::env::var("PATH").unwrap_or_default();
     let mut bridge = Command::new(BRIDGE)
         .args(["stand-in", SETS, "model=best", KEEPS_IN])
         .arg(kept.path())
-        .env(
-            "PATH",
-            format!("{}:{path}", kept.path().join("bin").display()),
-        )
+        .env("PATH", search_path(kept.path()))
         .current_dir(kept.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -751,7 +784,7 @@ fn listed_at(kept: &Path, version: &str, archive: &str) {
     let platform = northroom_bridge::registry::platform().expect("a platform the registry lists");
     let registry = json!({ "agents": [{ "id": PROGRAM_ID, "name": "Stand-in", "version": version,
         "distribution": { "binary": { platform: {
-            "archive": archive, "cmd": "./stand-in-agent", "sha256": "00" } } } }] });
+            "archive": archive, "cmd": format!("./stand-in-agent{}", std::env::consts::EXE_SUFFIX), "sha256": "00" } } } }] });
     fs::write(kept.join("registry.json"), registry.to_string()).expect("registry");
 }
 
@@ -760,7 +793,7 @@ fn listed_at(kept: &Path, version: &str, archive: &str) {
 fn fetched(kept: &Path, version: &str) -> PathBuf {
     let folder = kept.join("programs").join(PROGRAM_ID).join(version);
     fs::create_dir_all(&folder).expect("the version's folder");
-    let program = folder.join("stand-in-agent");
+    let program = folder.join(stand_in().file_name().expect("its name"));
     fs::copy(stand_in(), &program).expect("the program");
     program
 }
@@ -798,7 +831,9 @@ fn until(what: &str, true_now: impl Fn() -> bool) {
 }
 
 /// Has bridges in `kept` download with a `curl` that gives the stand-in, packed, for any
-/// address, once the file `arrives` is there; the sum of what it gives.
+/// address, once the file `arrives` is there; the sum of what it gives. On Windows the bridge
+/// runs the system's own `curl` and no other, so nothing stands in for it there.
+#[cfg(unix)]
 fn downloads(kept: &Path) -> String {
     use sha2::{Digest, Sha256};
     let packed = kept.join("packed.tar.gz");
@@ -826,6 +861,7 @@ fn downloads(kept: &Path) -> String {
 }
 
 /// `listed_at`, with what `downloads` gives, whose sum is `sum`.
+#[cfg(unix)]
 fn listed_to_download(kept: &Path, version: &str, sum: &str) {
     listed_at(kept, version, "https://127.0.0.1:9/stand-in.tar.gz");
     let file = kept.join("registry.json");
@@ -835,6 +871,7 @@ fn listed_to_download(kept: &Path, version: &str, sum: &str) {
     fs::write(&file, summed).expect("registry");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_session_never_waits_for_an_update_and_the_one_after_it_has_it() {
     let kept = kept_as_program();
@@ -873,6 +910,7 @@ fn a_session_never_waits_for_an_update_and_the_one_after_it_has_it() {
     assert_eq!(next.end(), 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_first_session_of_an_agent_waits_for_its_program_and_hears_what_was_said_meanwhile() {
     let kept = kept_as_program();
@@ -920,10 +958,19 @@ fn a_tidy_keeps_what_a_session_started_before_an_update_still_uses() {
     let older = fetched(kept, "0.8.0");
     let older_log = log::file(kept, "older-bridge");
     fs::write(&older_log, "{}\n").expect("its log");
-    let mut older = Command::new("/bin/sh")
+    #[cfg(unix)]
+    let mut runs_it = Command::new("/bin/sh");
+    #[cfg(unix)]
+    runs_it
         .args(["-c", r#"exec "$0" 3>>"$1""#])
         .arg(&older)
-        .arg(&older_log)
+        .arg(&older_log);
+    // Windows is asked of the log and not of who has it open, so there this holds it.
+    #[cfg(windows)]
+    let mut runs_it = Command::new(&older);
+    #[cfg(windows)]
+    let _held = fs::File::options().append(true).open(&older_log);
+    let mut older = runs_it
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -1046,11 +1093,10 @@ struct Preparing {
 
 impl Preparing {
     fn start(kept: &Path, agent: &str) -> Self {
-        let path = std::env::var("PATH").unwrap_or_default();
         let mut child = Command::new(BRIDGE)
             .args([PREPARES, agent, KEEPS_IN])
             .arg(kept)
-            .env("PATH", format!("{}:{path}", kept.join("bin").display()))
+            .env("PATH", search_path(kept))
             .current_dir(kept)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1153,16 +1199,10 @@ fn a_bridge_getting_an_agent_ready_ends_what_it_started_when_the_app_goes() {
     until("the sign-in waits", || {
         fs::read_to_string(&file).is_ok_and(|number| !number.is_empty())
     });
-    let number = fs::read_to_string(&file).expect("its number");
-    let runs = || {
-        let mut asked = Command::new("kill");
-        asked.args(["-0", number.trim()]).stderr(Stdio::null());
-        asked.status().is_ok_and(|status| status.success())
-    };
-    assert!(runs());
+    assert!(runs(&file));
     drop(preparing.orders.take());
     preparing.status();
-    until("the sign-in is ended", || !runs());
+    until("the sign-in is ended", || !runs(&file));
 }
 
 #[test]

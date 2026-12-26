@@ -33,7 +33,6 @@ use std::sync::{Arc, Mutex, TryLockError};
 #[cfg(unix)]
 pub(super) mod kept;
 mod replay;
-#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 const SCROLLBACK_LINES: usize = 10_000;
@@ -216,7 +215,7 @@ impl Engine {
         *self.side.relock() = Some(kept.side());
         let mut pty = TappedPty::new(Process::Kept(kept), Arc::clone(shared));
         // The agent is found before its earlier reports are heard, as it would have been.
-        pty.follow_agent();
+        pty.follow_agent(true);
         self.feed(&earlier);
         // What an agent asked of the app and had an answer to was done, and is not done again
         // (`activity::TOOL_ANSWERED_PREFIX`). What it asked while the app was away still waits.
@@ -231,7 +230,6 @@ impl Engine {
 
     /// Has the emulator read `pty` on a thread of its own.
     fn read_from(&self, shared: &Arc<Shared>, pty: TappedPty) -> MediaResult<()> {
-        #[cfg(unix)]
         watch_foreground(&pty.inner, shared);
         let event_loop = EventLoop::new(
             Arc::clone(&self.term),
@@ -903,6 +901,29 @@ enum Process {
     Kept(kept::Kept),
 }
 
+#[cfg(windows)]
+impl Process {
+    /// The shell's process.
+    fn shell(&self) -> i32 {
+        let Self::Own(pty) = self;
+        let id = pty.child_watcher().pid();
+        id.map_or(0, |id| id.get().cast_signed())
+    }
+
+    /// What the terminal's foreground is asked by: the shell's process.
+    fn terminal(&self) -> AppSide {
+        self.shell()
+    }
+}
+
+/// The app side of a terminal, by which its foreground is known.
+#[cfg(unix)]
+type AppSide = std::os::fd::RawFd;
+/// The shell's process, by which a terminal's foreground is known on Windows
+/// (`agent::foreground_group`).
+#[cfg(windows)]
+type AppSide = i32;
+
 #[cfg(unix)]
 impl Process {
     /// The shell's process.
@@ -914,7 +935,7 @@ impl Process {
     }
 
     /// The terminal's app side.
-    fn terminal(&self) -> std::os::fd::RawFd {
+    fn terminal(&self) -> AppSide {
         use std::os::fd::AsRawFd;
         match self {
             Self::Own(pty) => pty.file().as_raw_fd(),
@@ -931,26 +952,31 @@ impl Process {
 struct TappedPty {
     inner: Process,
     /// Which agent the person started in the shell, checked as output is read.
-    #[cfg(unix)]
     agent: crate::terminal::agent::Watch,
+    /// When it was last checked.
+    followed: Option<Instant>,
     shared: Arc<Shared>,
 }
 
 impl TappedPty {
     fn new(inner: Process, shared: Arc<Shared>) -> Self {
         Self {
-            #[cfg(unix)]
             agent: crate::terminal::agent::Watch::new(inner.shell()),
+            followed: None,
             inner,
             shared,
         }
     }
 
-    /// Checks which program holds the terminal now and tells the session. ConPTY exposes no
-    /// foreground program, so this does nothing on Windows.
-    #[cfg(unix)]
-    fn follow_agent(&mut self) {
+    /// Checks which program holds the terminal now and tells the session. Not again within
+    /// `FOLLOWED_EVERY`, but for a report in what is read (`reports`), which is the program's own.
+    fn follow_agent(&mut self, reports: bool) {
         use crate::terminal::agent::{arguments_of, folder_of, foreground_group};
+        let lately = |at: Instant| at.elapsed() < FOLLOWED_EVERY;
+        if !reports && self.followed.is_some_and(lately) {
+            return;
+        }
+        self.followed = Some(Instant::now());
         let Some(group) = foreground_group(self.inner.terminal()) else {
             return;
         };
@@ -1016,8 +1042,7 @@ impl std::io::Read for TappedPty {
         drop(followers);
         // Check before applying what was read, so an agent's first output is attributed to it,
         // not to the previous program.
-        #[cfg(unix)]
-        self.follow_agent();
+        self.follow_agent(buffer[..count].contains(&0x1b));
         self.tap(&buffer[..count]);
         Ok(count)
     }
@@ -1158,35 +1183,51 @@ fn process_options(launch: &Launch) -> tty::Options {
     }
 }
 
+/// How often a terminal's foreground is checked as its output is read. On a Mac and Linux that
+/// is one question to the system, asked each time. On Windows every process is looked through.
+const FOLLOWED_EVERY: Duration = if cfg!(windows) {
+    Duration::from_millis(250)
+} else {
+    Duration::ZERO
+};
+
 /// How often to check whether something the person started holds the terminal's foreground.
-#[cfg(unix)]
 const FOREGROUND_EVERY: Duration = Duration::from_secs(1);
 
 /// How often to check while the shell starts, so what is typed ahead for the person
 /// (`Terminal::type_ahead`) appears as the prompt does, not up to a second after it.
-#[cfg(unix)]
 const STARTING_EVERY: Duration = Duration::from_millis(10);
 
 /// The longest a shell counts as starting: one that never turns its echo off is then looked at
-/// as any other.
-#[cfg(unix)]
-const STARTING_MOST: Duration = Duration::from_secs(5);
+/// as any other. Windows types nothing ahead, so there none counts as starting.
+const STARTING_MOST: Duration = if cfg!(windows) {
+    Duration::ZERO
+} else {
+    Duration::from_secs(5)
+};
 
 /// Checks every `FOREGROUND_EVERY` whether something the person started holds the foreground,
 /// so a silent program is still noticed; output is also checked as it is read
 /// (`TappedPty::follow_agent`). Until the shell first waits at its prompt it checks every
 /// `STARTING_EVERY`. Stops once the session or its shell is gone.
-#[cfg(unix)]
 fn watch_foreground(process: &Process, shared: &Arc<Shared>) {
-    use std::os::fd::{AsRawFd, BorrowedFd};
-    // SAFETY: the process holds its terminal open for as long as it is borrowed here.
-    let terminal = unsafe { BorrowedFd::borrow_raw(process.terminal()) };
-    let Ok(terminal) = terminal.try_clone_to_owned() else {
-        return;
-    };
     let shell = process.shell();
     let shared = Arc::downgrade(shared);
-    let watching = move || follow_foreground(&shared, terminal.as_raw_fd(), shell);
+    #[cfg(windows)]
+    let watching = {
+        let terminal = process.terminal();
+        move || follow_foreground(&shared, terminal, shell)
+    };
+    #[cfg(unix)]
+    let watching = {
+        use std::os::fd::{AsRawFd, BorrowedFd};
+        // SAFETY: the process holds its terminal open for as long as it is borrowed here.
+        let terminal = unsafe { BorrowedFd::borrow_raw(process.terminal()) };
+        let Ok(terminal) = terminal.try_clone_to_owned() else {
+            return;
+        };
+        move || follow_foreground(&shared, terminal.as_raw_fd(), shell)
+    };
     if let Err(error) = std::thread::Builder::new()
         .name("northroom-terminal-foreground".into())
         .spawn(watching)
@@ -1197,7 +1238,6 @@ fn watch_foreground(process: &Process, shared: &Arc<Shared>) {
 
 /// How long to wait between looks: `STARTING_EVERY` while the shell is `starting`, then
 /// `FOREGROUND_EVERY`.
-#[cfg(unix)]
 fn foreground_pause(starting: bool) -> Duration {
     if starting {
         STARTING_EVERY
@@ -1210,10 +1250,9 @@ fn foreground_pause(starting: bool) -> Duration {
 /// shell's process, again and again (`look_at_foreground`) until the session (`shared`) or its
 /// shell is gone. The shell counts as starting until it first waits at its prompt, or
 /// `STARTING_MOST` has passed.
-#[cfg(unix)]
-fn follow_foreground(shared: &std::sync::Weak<Shared>, terminal: std::os::fd::RawFd, shell: i32) {
+fn follow_foreground(shared: &std::sync::Weak<Shared>, terminal: AppSide, shell: i32) {
     let started = Instant::now();
-    let mut starting = true;
+    let mut starting = !STARTING_MOST.is_zero();
     let mut read_a_password = false;
     loop {
         std::thread::sleep(foreground_pause(starting));
@@ -1229,6 +1268,7 @@ fn follow_foreground(shared: &std::sync::Weak<Shared>, terminal: std::os::fd::Ra
         shared.asks_password(seen.reads_a_password && read_a_password);
         read_a_password = seen.reads_a_password;
         // A keeper is given the screen as the shell writes on (`Engine::keep_head`).
+        #[cfg(unix)]
         if let Some(engine) = shared.engine() {
             engine.keep_head_if_due(&shared);
         }
@@ -1237,7 +1277,6 @@ fn follow_foreground(shared: &std::sync::Weak<Shared>, terminal: std::os::fd::Ra
 }
 
 /// What one look at a terminal's foreground found.
-#[cfg(unix)]
 struct Seen {
     /// Whether the shell is still alive.
     alive: bool,
@@ -1252,7 +1291,7 @@ struct Seen {
 /// app side is `terminal`, with `shell` as the shell's process, and sends what was typed ahead
 /// once the shell waits at its prompt.
 #[cfg(unix)]
-fn look_at_foreground(shared: &Shared, terminal: std::os::fd::RawFd, shell: i32) -> Seen {
+fn look_at_foreground(shared: &Shared, terminal: AppSide, shell: i32) -> Seen {
     // SAFETY: signal 0 only checks that the process exists; nothing is sent.
     let alive = unsafe { libc::kill(shell, 0) } == 0;
     let foreground = crate::terminal::agent::foreground_group(terminal);
@@ -1267,6 +1306,21 @@ fn look_at_foreground(shared: &Shared, terminal: std::os::fd::RawFd, shell: i32)
         alive,
         at_prompt,
         reads_a_password: busy && line.is_some_and(asks_for_a_password),
+    }
+}
+
+/// Records whether something the person started runs in the terminal of `shell`. A console says
+/// neither that its shell waits at a prompt nor that a program reads a password.
+#[cfg(windows)]
+fn look_at_foreground(shared: &Shared, terminal: AppSide, shell: i32) -> Seen {
+    let foreground = crate::terminal::agent::foreground_group(terminal);
+    let busy = foreground.is_some_and(|group| group != shell);
+    shared.foreground(None, busy, crate::terminal::activity::Launched::default());
+    shared.works_in(foreground, shell);
+    Seen {
+        alive: foreground.is_some(),
+        at_prompt: false,
+        reads_a_password: false,
     }
 }
 

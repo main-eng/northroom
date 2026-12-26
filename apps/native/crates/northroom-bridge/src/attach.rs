@@ -56,7 +56,32 @@ fn path_at(address: &str) -> Option<String> {
             _ => byte,
         });
     }
-    String::from_utf8(path).ok()
+    let path = String::from_utf8(path).ok()?;
+    Some(if cfg!(windows) {
+        on_windows(&path)
+    } else {
+        path
+    })
+}
+
+/// The path on Windows that an address says as `path`: `/C:/a` is `C:\a`, and one that begins
+/// with another computer's name is that computer's.
+fn on_windows(path: &str) -> String {
+    let turned = path.replace('/', r"\");
+    match turned.as_bytes() {
+        [b'\\', drive, b':', ..] if drive.is_ascii_alphabetic() => turned[1..].to_owned(),
+        [b'\\', ..] | [] => turned,
+        _ => format!(r"\\{turned}"),
+    }
+}
+
+/// How an address says the path `path` of Windows (`on_windows`).
+fn from_windows(path: &str) -> String {
+    let turned = path.replace('\\', "/");
+    match turned.strip_prefix("//") {
+        Some(share) => share.to_owned(),
+        None => format!("/{}", turned.trim_start_matches('/')),
+    }
 }
 
 /// The picture at `path` as a block. `None` when it is no picture agents take, is too large,
@@ -88,9 +113,17 @@ fn link(file: &str) -> Value {
 /// The `file://` address of `path`: each byte that is not plainly part of a path written as
 /// `%` and its two hexadecimal digits.
 fn address(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    let said = if cfg!(windows) {
+        from_windows(&path)
+    } else {
+        path.into_owned()
+    };
+    // A drive's colon is part of its name.
+    let plain: &[u8] = if cfg!(windows) { b"/-_.~:" } else { b"/-_.~" };
     let mut address = String::from("file://");
-    for byte in path.to_string_lossy().bytes() {
-        if byte.is_ascii_alphanumeric() || b"/-_.~".contains(&byte) {
+    for byte in said.bytes() {
+        if byte.is_ascii_alphanumeric() || plain.contains(&byte) {
             address.push(byte as char);
         } else {
             address.push_str(&format!("%{byte:02X}"));
@@ -184,5 +217,17 @@ mod tests {
             .to_string_lossy()
             .into_owned()];
         assert_eq!(blocks("", &gone, true)[0]["type"], "resource_link");
+    }
+
+    #[test]
+    fn a_windows_path_is_said_as_an_address_and_back() {
+        for (path, said) in [
+            (r"C:\a b\c.png", "/C:/a b/c.png"),
+            (r"\\server\share\c.png", "server/share/c.png"),
+        ] {
+            assert_eq!(from_windows(path), said);
+            assert_eq!(on_windows(said), path);
+        }
+        assert_eq!(on_windows("//server/share"), r"\\server\share");
     }
 }

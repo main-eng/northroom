@@ -11,6 +11,7 @@ use crate::registry::{How, Listed};
 use crate::start;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// The runner of an agent's Node package.
 pub(crate) const RUNNER: &str = "npx";
@@ -39,6 +40,14 @@ fn build(platform: Option<&str>) -> Option<(&'static str, &'static str)> {
             "linux-x64",
             "1866b4e5a0116e006cdffd40c32980429760613406df18fa5e8900efd0a662cd",
         ),
+        "windows-aarch64" => (
+            "win-arm64",
+            "41319cc1ed09ff2ec785fcc23343867d03e9479c5ebed3546a7fa50fb220729a",
+        ),
+        "windows-x86_64" => (
+            "win-x64",
+            "d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e",
+        ),
         _ => return None,
     })
 }
@@ -47,14 +56,20 @@ fn build(platform: Option<&str>) -> Option<(&'static str, &'static str)> {
 pub(crate) fn listed(platform: Option<&str>) -> Option<Listed> {
     let (build, sum) = build(platform)?;
     let folder = format!("node-v{VERSION}-{build}");
+    // Windows' is packed another way, with its programs beside each other.
+    let (packed, runner) = if build.starts_with("win-") {
+        ("zip", format!("{RUNNER}.cmd"))
+    } else {
+        ("tar.gz", format!("bin/{RUNNER}"))
+    };
     Some(Listed {
         id: ID.to_owned(),
         name: "Node.js".to_owned(),
         version: VERSION.to_owned(),
         how: How::Program {
-            archive: format!("https://nodejs.org/dist/v{VERSION}/{folder}.tar.gz"),
+            archive: format!("https://nodejs.org/dist/v{VERSION}/{folder}.{packed}"),
             sum: sum.to_owned(),
-            command: format!("{folder}/bin/{RUNNER}"),
+            command: format!("{folder}/{runner}"),
         },
         arguments: Vec::new(),
         environment: Vec::new(),
@@ -66,6 +81,26 @@ pub(crate) fn runner(keeps_in: &Path) -> Option<PathBuf> {
     let listed = listed(crate::registry::platform())?;
     let program = start::place(&listed, keeps_in).ok()?.program;
     program.is_file().then_some(program)
+}
+
+/// What npm's runner is under its folder on Windows, where `npx.cmd` starts it.
+const RUNNER_SCRIPT: &str = "node_modules/npm/bin/npx-cli.js";
+
+/// The command that runs `program`. On Windows npm's runner is a script for a shell, which reads
+/// some letters of what it is given as its own: Node is given what that script gives it, where it
+/// is beside it.
+pub(crate) fn running(program: PathBuf) -> Command {
+    let is_script = program.extension().is_some_and(|ending| ending == "cmd");
+    let is_runner = program.file_stem().is_some_and(|name| name == RUNNER);
+    if let Some(folder) = program.parent().filter(|_| is_script && is_runner) {
+        let (node, script) = (folder.join("node.exe"), folder.join(RUNNER_SCRIPT));
+        if node.is_file() && script.is_file() {
+            let mut command = Command::new(node);
+            command.arg(script);
+            return command;
+        }
+    }
+    Command::new(program)
 }
 
 /// The search path a package run by the runner at `runner` has: the runner's folder before
@@ -88,6 +123,8 @@ mod tests {
             "darwin-x86_64",
             "linux-aarch64",
             "linux-x86_64",
+            "windows-aarch64",
+            "windows-x86_64",
         ] {
             let listed = listed(Some(platform)).expect(platform);
             let How::Program {
@@ -105,19 +142,50 @@ mod tests {
             assert_eq!(sum.len(), 64, "{platform}");
             // Its folder in the archive is the archive's own name.
             let folder = command.split('/').next().expect("a folder");
-            assert!(archive.ends_with(&format!("/{folder}.tar.gz")), "{archive}");
-            assert!(command.ends_with("/bin/npx"), "{command}");
+            let (packed, runner) = match platform.starts_with("windows") {
+                true => ("zip", "/npx.cmd"),
+                false => ("tar.gz", "/bin/npx"),
+            };
+            assert!(
+                archive.ends_with(&format!("/{folder}.{packed}")),
+                "{archive}"
+            );
+            assert_eq!(command.strip_prefix(folder), Some(runner));
         }
-        assert_eq!(listed(Some("windows-x86_64")), None);
         assert_eq!(listed(None), None);
     }
 
     #[test]
     fn a_package_finds_node_beside_the_runner_before_any_other() {
         let runner = Path::new("/kept/node/bin/npx");
-        let path = |path: &str| search_path(runner, Some(path.into())).expect("a path");
-        assert_eq!(path("/usr/bin:/bin"), "/kept/node/bin:/usr/bin:/bin");
-        assert_eq!(path(""), "/kept/node/bin");
+        let joined = |folders: &[&str]| std::env::join_paths(folders).expect("a path");
+        let path = |path| search_path(runner, Some(path)).expect("a path");
+        assert_eq!(
+            path(joined(&["/usr/bin", "/bin"])),
+            joined(&["/kept/node/bin", "/usr/bin", "/bin"])
+        );
+        assert_eq!(path(OsString::new()), "/kept/node/bin");
         assert_eq!(search_path(runner, None).expect("a path"), "/kept/node/bin");
+    }
+
+    #[test]
+    fn windows_runner_is_run_by_the_node_beside_it() {
+        let folder = tempfile::tempdir().expect("folder");
+        let runner = folder.path().join("npx.cmd");
+        let runs = || {
+            let command = running(runner.clone());
+            let arguments: Vec<_> = command.get_args().map(PathBuf::from).collect();
+            (PathBuf::from(command.get_program()), arguments)
+        };
+        // One a version manager made, with no Node beside it, is run as it is.
+        assert_eq!(runs(), (runner.clone(), Vec::new()));
+        let script = folder.path().join(RUNNER_SCRIPT);
+        std::fs::create_dir_all(script.parent().expect("its folder")).expect("npm");
+        std::fs::write(&script, "").expect("the runner");
+        let node = folder.path().join("node.exe");
+        std::fs::write(&node, "").expect("node");
+        assert_eq!(runs(), (node, vec![script]));
+        let other = folder.path().join("agent.cmd");
+        assert_eq!(running(other.clone()).get_program(), other.as_os_str());
     }
 }

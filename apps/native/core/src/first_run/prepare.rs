@@ -141,7 +141,15 @@ fn spawned(agent: Agent, place: &Place) -> Result<Child, String> {
     let failed = || format!("{} can’t be started here.", agent.label());
     let named = agent.bridged().ok_or_else(failed)?;
     std::fs::create_dir_all(&place.keeps_in).map_err(|error| error.to_string())?;
-    Command::new(&place.program)
+    let mut bridge = Command::new(&place.program);
+    // It draws nothing. Windows would open a window for a program of a terminal, and what the
+    // bridge starts goes into the one it has.
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::os::windows::process::CommandExt::creation_flags(&mut bridge, CREATE_NO_WINDOW);
+    }
+    bridge
         .args([
             northroom_bridge::PREPARES,
             named,

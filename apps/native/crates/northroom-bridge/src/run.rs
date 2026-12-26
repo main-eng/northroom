@@ -7,7 +7,7 @@ use crate::log::{self, Log};
 use crate::order::Order;
 use crate::sign_in::Program;
 use crate::tools::{Call, Tools};
-use crate::{attach, next, ready, start, trust, tty};
+use crate::{attach, next, programs, ready, start, trust, tty};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -190,7 +190,7 @@ pub(crate) fn is_id(id: &str) -> bool {
 /// A new conversation's id, at random (a version 4 UUID).
 fn new_id() -> std::io::Result<String> {
     let mut bytes = [0u8; 16];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    programs::random(&mut bytes)?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -210,7 +210,7 @@ fn converse(conversation: &mut Conversation, asked: &Asked) -> Result<i32, Strin
     let (events, happened) = mpsc::channel();
     // Read from the start: what the person says while the agent's first program is fetched is
     // more than a terminal holds unread.
-    listen(std::io::stdin(), events.clone(), Event::AppGone, |line| {
+    listen(tty::orders(), events.clone(), Event::AppGone, |line| {
         Order::read(line).map(Event::Told)
     });
     let Some(meanwhile) = trusted(conversation, keeps_in, &happened)? else {
@@ -286,7 +286,7 @@ fn trusted(
     keeps_in: &Path,
     happened: &Receiver<Event>,
 ) -> Result<Option<Vec<Event>>, String> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = std::env::home_dir();
     let kept = trust::Kept::new(keeps_in, home.as_deref());
     let mut meanwhile = Vec::new();
     let Some(asked) = kept.untrusted(&conversation.folder) else {

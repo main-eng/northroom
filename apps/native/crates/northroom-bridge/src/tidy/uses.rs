@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 /// system can't list its programs, or can't say what one of the person's uses: then nobody
 /// knows what is in use.
 pub(super) fn under(folder: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut used = Vec::new();
+    let mut used = system::held_open(folder);
     for process in system::processes()? {
         let paths = system::paths_of(process)?;
         used.extend(paths.into_iter().filter(|path| path.starts_with(folder)));
@@ -19,6 +19,11 @@ pub(super) fn under(folder: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 /// Whether the process `id` is running, the person's or anyone's.
+#[cfg(windows)]
+pub(super) use system::is_running;
+
+/// Whether the process `id` is running, the person's or anyone's.
+#[cfg(unix)]
 pub(super) fn is_running(id: i32) -> bool {
     // SAFETY: signal 0 sends nothing; the call only says whether the process is there.
     let sent = unsafe { libc::kill(id, 0) };
@@ -27,6 +32,7 @@ pub(super) fn is_running(id: i32) -> bool {
 
 /// Whether `error` says the process went, or is someone else's: either way it holds nothing of
 /// the person's.
+#[cfg(unix)]
 fn holds_nothing(error: &io::Error) -> bool {
     matches!(
         error.raw_os_error(),
@@ -41,7 +47,7 @@ mod system {
     use std::io;
     use std::mem::size_of;
     use std::os::unix::ffi::OsStrExt;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     /// A file a process holds open, with its path: `struct vnode_fdinfowithpath` of
     /// `<sys/proc_info.h>`, which `libc` does not declare.
@@ -63,6 +69,11 @@ mod system {
 
     /// The `proc_pidfdinfo` flavour that answers an `OpenFile` (`PROC_PIDFDVNODEPATHINFO`).
     const OPEN_FILE: c_int = 2;
+    /// Nothing: what a process holds open is asked of the process (`paths_of`).
+    pub(super) fn held_open(_: &Path) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
     /// Room for the processes that start while they are being listed.
     const MORE_PROCESSES: usize = 256;
 
@@ -245,6 +256,11 @@ mod system {
     /// Where the system says what its processes are.
     const PROCESSES: &str = "/proc";
 
+    /// Nothing: what a process holds open is asked of the process (`paths_of`).
+    pub(super) fn held_open(_: &Path) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
     /// Every process on the computer.
     pub(super) fn processes() -> io::Result<Vec<i32>> {
         let listed = fs::read_dir(PROCESSES)?;
@@ -283,6 +299,116 @@ mod system {
     }
 }
 
+#[cfg(windows)]
+mod system {
+    //! Windows says which program a process was started from, but not which files it holds open.
+    //! A log is asked about itself: it can't be opened alone while a bridge has it open. A program
+    //! that works in a folder or holds a file of it has the folder stay by itself, since Windows
+    //! takes out none that is in use.
+
+    use crate::log;
+    use std::io;
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::path::{Path, PathBuf};
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, HANDLE, WAIT_TIMEOUT,
+    };
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_ACCESS_RIGHTS,
+        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    };
+
+    /// The longest path the system names a program by, in its letters.
+    const PATH_MOST: usize = 32 * 1024;
+
+    /// The logs in `folder`, the one the bridge keeps its files in, that a program has open.
+    pub(super) fn held_open(folder: &Path) -> Vec<PathBuf> {
+        let logs = std::fs::read_dir(log::folder(folder));
+        let logs = logs.into_iter().flatten().flatten().map(|log| log.path());
+        logs.filter(|log| {
+            let alone = std::fs::File::options().read(true).share_mode(0).open(log);
+            let busy = Some(ERROR_SHARING_VIOLATION.0 as i32);
+            alone.is_err_and(|error| error.raw_os_error() == busy)
+        })
+        .collect()
+    }
+
+    /// Every process on the computer.
+    pub(super) fn processes() -> io::Result<Vec<i32>> {
+        let mut listed = Vec::new();
+        // SAFETY: the snapshot is closed once, by `_closes`. Each entry says its own size, and
+        // the system writes only that much of it.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?;
+            let _closes = OwnedHandle::from_raw_handle(snapshot.0);
+            let mut entry = PROCESSENTRY32W {
+                dwSize: size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            Process32FirstW(snapshot, &mut entry)?;
+            loop {
+                listed.extend(i32::try_from(entry.th32ProcessID));
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    return Ok(listed);
+                }
+            }
+        }
+    }
+
+    /// The program the process `id` was started from; nothing when it went or is not the
+    /// person's to ask.
+    pub(super) fn paths_of(id: i32) -> io::Result<Vec<PathBuf>> {
+        let Ok(process) = opened(id, PROCESS_QUERY_LIMITED_INFORMATION) else {
+            return Ok(Vec::new());
+        };
+        let mut name = vec![0_u16; PATH_MOST];
+        let mut length = PATH_MOST as u32;
+        // SAFETY: the system writes at most `length` letters into `name`, which holds that many,
+        // and says how many it wrote.
+        let named = unsafe {
+            QueryFullProcessImageNameW(
+                HANDLE(process.as_raw_handle()),
+                PROCESS_NAME_WIN32,
+                PWSTR(name.as_mut_ptr()),
+                &mut length,
+            )
+        };
+        if named.is_err() {
+            return Ok(Vec::new());
+        }
+        let program = PathBuf::from(std::ffi::OsString::from_wide(&name[..length as usize]));
+        // As the folder it may be in is said, which is resolved.
+        Ok(vec![program.canonicalize().unwrap_or(program)])
+    }
+
+    /// Whether the process `id` is running, the person's or anyone's.
+    pub fn is_running(id: i32) -> bool {
+        match opened(id, PROCESS_SYNCHRONIZE) {
+            // SAFETY: looks at a process this holds the handle of, waiting for nothing.
+            Ok(process) => unsafe {
+                WaitForSingleObject(HANDLE(process.as_raw_handle()), 0) == WAIT_TIMEOUT
+            },
+            Err(error) => error.code() == ERROR_ACCESS_DENIED.to_hresult(),
+        }
+    }
+
+    fn opened(id: i32, to: PROCESS_ACCESS_RIGHTS) -> windows::core::Result<OwnedHandle> {
+        // SAFETY: opens the process by its number and touches no memory. The handle is this
+        // program's alone, so it is closed once, by what takes it.
+        unsafe {
+            let opened = OpenProcess(to, false, id.cast_unsigned())?;
+            Ok(OwnedHandle::from_raw_handle(opened.0))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,8 +418,10 @@ mod tests {
     fn a_file_this_program_holds_open_and_the_folder_it_works_in_are_in_use() {
         let folder = tempfile::tempdir().expect("folder");
         let folder = fs::canonicalize(folder.path()).expect("resolved");
-        let held = folder.join("held.jsonl");
-        let left = folder.join("left.jsonl");
+        let logs = crate::log::folder(&folder);
+        fs::create_dir(&logs).expect("the logs' folder");
+        let held = logs.join("held.jsonl");
+        let left = logs.join("left.jsonl");
         fs::write(&left, "").expect("a file");
         let open = File::create(&held).expect("held open");
         let used = under(&folder).expect("the system says");
@@ -311,9 +439,15 @@ mod tests {
     #[test]
     fn a_process_that_ended_is_not_running() {
         assert!(is_running(std::process::id() as i32));
-        let mut ended = std::process::Command::new("true").spawn().expect("started");
+        let program = if cfg!(windows) { "whoami" } else { "true" };
+        let mut ended = std::process::Command::new(program);
+        let mut ended = ended
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("started");
         let id = ended.id() as i32;
         ended.wait().expect("ended");
+        // Windows keeps the number while the handle to it is held, and says it has ended.
         assert!(!is_running(id));
     }
 }

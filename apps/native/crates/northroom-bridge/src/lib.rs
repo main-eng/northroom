@@ -32,7 +32,8 @@
 //! - **The bridge asks the app** to do what the agent calls one of the app's own tools for
 //!   (`tools`, `desk`), through the terminal as it reports; the app answers with an order.
 //!
-//! Only macOS and Linux have a bridge. On Windows this crate holds only the two sides' words.
+//! It is the same bridge on macOS, Linux and Windows. What the systems do differently is in
+//! `programs`, `tty`, `tools` and `tidy::uses`, each with a file or a part for each.
 
 pub mod guide;
 pub mod log;
@@ -42,32 +43,22 @@ pub mod prepare;
 pub mod registry;
 pub mod wire;
 
-#[cfg(unix)]
 pub mod attach;
-#[cfg(unix)]
 pub mod client;
-#[cfg(unix)]
 mod desk;
-#[cfg(unix)]
 mod node;
-#[cfg(unix)]
 pub mod preparing;
-#[cfg(unix)]
+mod programs;
 mod ready;
-#[cfg(unix)]
 pub mod run;
-#[cfg(unix)]
 mod sign_in;
-#[cfg(unix)]
 pub mod start;
-#[cfg(unix)]
 pub mod tidy;
-#[cfg(unix)]
 pub mod tools;
-#[cfg(unix)]
 mod trust;
-#[cfg(unix)]
 mod tty;
+
+pub use programs::resolved;
 
 /// The name the bridge's program is started under.
 pub const PROGRAM: &str = "northroom-bridge";

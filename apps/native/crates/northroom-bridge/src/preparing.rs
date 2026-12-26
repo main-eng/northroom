@@ -6,6 +6,7 @@
 use crate::client::{Client, Out, StartsWith};
 use crate::order::Order;
 use crate::prepare::{Stands, SIGN_IN};
+use crate::programs::{self, end};
 use crate::registry::Listed;
 use crate::sign_in::Program;
 use crate::{next, ready, start};
@@ -44,25 +45,12 @@ enum Event {
 /// stands until it is ready or can't be. The status is the program's: 0 when it is ready.
 pub fn prepare(agent: &str, keeps_in: &Path) -> i32 {
     // What this starts, and what that starts (a runner, a download), goes with it (`end`).
-    // SAFETY: `setpgid` takes two numbers and touches no memory; 0 and 0 are this process and a
-    // group of its own.
-    unsafe {
-        libc::setpgid(0, 0);
-    }
+    programs::begin();
     let mut says = Says::default();
     let last = prepared(agent, keeps_in, &mut says).unwrap_or_else(Stands::Failed);
     let status = i32::from(last != Stands::Ready);
     says.say(last);
     status
-}
-
-/// Ends this program and everything in its group.
-fn end() -> ! {
-    // SAFETY: `kill` takes two numbers and touches no memory. 0 is this process's own group.
-    unsafe {
-        libc::kill(0, libc::SIGTERM);
-    }
-    std::process::exit(1)
 }
 
 /// What was said last, so that only a change is said.

@@ -6,7 +6,6 @@
 //! conversation (`northroom_bridge::prepare`).
 //! The agent starts it too, as `northroom-bridge --tools <socket>`, for the app's own tools.
 
-#[cfg(unix)]
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if let [flag, socket] = arguments.as_slice() {
@@ -36,13 +35,4 @@ fn main() {
         std::process::exit(2);
     };
     std::process::exit(northroom_bridge::run::run(&asked));
-}
-
-#[cfg(not(unix))]
-fn main() {
-    eprintln!(
-        "{} runs on macOS and Linux only.",
-        northroom_bridge::PROGRAM
-    );
-    std::process::exit(2);
 }

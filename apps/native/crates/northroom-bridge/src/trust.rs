@@ -12,6 +12,7 @@
 //! `trusted`, a JSON string a line, which is only added to, so that two bridges lose neither's.
 
 use crate::order::Order;
+use crate::programs::resolved;
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -79,8 +80,12 @@ impl<'a> Kept<'a> {
     fn claude_trusts(&self, folder: &str) -> Option<bool> {
         let said = fs::read(self.claude.as_ref()?).ok()?;
         let said: Value = serde_json::from_slice(&said).ok()?;
-        said.get("projects")?
-            .get(folder)?
+        let projects = said.get("projects")?;
+        // On Windows it names a folder with either stroke.
+        let turned = || projects.get(folder.replace('\\', "/"));
+        projects
+            .get(folder)
+            .or_else(|| turned().filter(|_| cfg!(windows)))?
             .get("hasTrustDialogAccepted")?
             .as_bool()
     }
@@ -89,9 +94,8 @@ impl<'a> Kept<'a> {
     /// there is nothing to ask. The person's home holds their own settings and is never asked
     /// about.
     pub fn untrusted(&self, folder: &Path) -> Option<Untrusted> {
-        let whole = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
-        let folder = whole(folder);
-        let home = self.home.map(whole);
+        let folder = resolved(folder);
+        let home = self.home.map(resolved);
         let mut found = Untrusted {
             folders: Vec::new(),
             says: String::new(),

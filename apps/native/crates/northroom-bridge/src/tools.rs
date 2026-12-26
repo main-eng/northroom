@@ -11,25 +11,25 @@
 use crate::guide;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::Duration;
 
-/// The folder the sockets are in, in the one the bridge keeps its files in.
-const FOLDER: &str = "t";
-/// The longest a socket's path may be, in bytes: the least of what macOS and Linux take, with
-/// room for the byte that ends it.
-const MOST_PATH_BYTES: usize = 103;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+use windows as system;
+
 /// The longest a call may be, in bytes: a tool's name and a few paths.
 const CALL_MOST_BYTES: u64 = 64 * 1024;
 /// How long the app has to do what a call asks. It is long enough for a page to be drawn at
 /// each size; after it, the app is taken to be closed.
 const PATIENCE: Duration = Duration::from_secs(30);
-/// How old a socket nobody listens at is before it is removed.
-const LEFT: Duration = Duration::from_secs(60);
 /// The tools that change nothing the person has arranged.
 const SHOWS: [&str; 3] = [guide::OPEN_FILE, guide::WIDGET_GUIDE, guide::SEE_WIDGET];
 /// What the agent is told when the app did not answer.
@@ -46,38 +46,25 @@ pub struct Call {
     pub reply: Sender<Value>,
 }
 
-/// The socket calls come in through, open while this is held.
+/// The way calls come in through, open while this is held: a socket, or on Windows a pipe.
 pub struct Tools {
-    socket: PathBuf,
+    door: system::Door,
 }
 
 impl Tools {
-    /// Listens for calls at a socket of its own in the folder the bridge `keeps_in`, named
-    /// `name`, or in the system's folder for passing files when that path is too long for a
-    /// socket. Each call is handed to `called`.
+    /// Listens for calls at a way in of its own, named `name`, which only the person's programs
+    /// can use. Each call is handed to `called`.
     pub fn listen(
         keeps_in: &Path,
         name: &str,
         called: impl Fn(Call) + Clone + Send + 'static,
     ) -> io::Result<Self> {
         let short: String = name.chars().filter(|c| *c != '-').take(12).collect();
-        let folders = [
-            keeps_in.join(FOLDER),
-            std::env::temp_dir().join(format!("northroom-{short}")),
-        ];
-        let folder = folders
-            .into_iter()
-            .find(|folder| folder.as_os_str().len() + 1 + short.len() <= MOST_PATH_BYTES)
-            .ok_or(io::ErrorKind::InvalidFilename)?;
-        let socket = folder.join(&short);
-        let listener = open(&folder, &socket)?;
-        thread::spawn(move || {
-            for stream in listener.incoming().map_while(Result::ok) {
-                let called = called.clone();
-                thread::spawn(move || drop(pass_on(&stream, called)));
-            }
-        });
-        Ok(Self { socket })
+        let door = system::Door::open(keeps_in, &short, move |stream| {
+            let called = called.clone();
+            thread::spawn(move || drop(pass_on(&stream, called)));
+        })?;
+        Ok(Self { door })
     }
 
     /// The server of tools the agent is given, as the Agent Client Protocol names one, or why
@@ -87,49 +74,14 @@ impl Tools {
         Ok(json!({
             "name": guide::NAME,
             "command": program,
-            "args": [crate::TOOLS, self.socket],
+            "args": [crate::TOOLS, self.door.address],
             "env": [],
         }))
     }
 }
 
-impl Drop for Tools {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.socket);
-    }
-}
-
-/// Listens at `socket` in `folder`, which only the person can enter. The folder is a real one:
-/// a link in its place could lead to anything of theirs.
-fn open(folder: &Path, socket: &Path) -> io::Result<UnixListener> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(folder)?;
-    if !std::fs::symlink_metadata(folder)?.is_dir() {
-        return Err(io::ErrorKind::NotADirectory.into());
-    }
-    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
-    clear(folder, LEFT);
-    UnixListener::bind(socket)
-}
-
-/// Removes the sockets in `folder` that bridges which were killed left: nobody listens at one,
-/// and it is older than `left`, so it is not one another bridge is just making.
-fn clear(folder: &Path, left: Duration) {
-    for found in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-        let about = found.metadata().ok();
-        let about = about.filter(|about| about.file_type().is_socket());
-        let made = about.and_then(|about| about.modified().ok());
-        let old = made.is_some_and(|made| made.elapsed().is_ok_and(|age| age >= left));
-        if old && UnixStream::connect(found.path()).is_err() {
-            let _ = std::fs::remove_file(found.path());
-        }
-    }
-}
-
 /// Hands the call that comes over `stream` to `called`, and writes its answer back.
-fn pass_on(mut stream: &UnixStream, called: impl Fn(Call)) -> io::Result<()> {
+fn pass_on(mut stream: &system::Stream, called: impl Fn(Call)) -> io::Result<()> {
     let mut line = String::new();
     BufReader::new(stream.take(CALL_MOST_BYTES)).read_line(&mut line)?;
     let said: Value = serde_json::from_str(&line)?;
@@ -174,7 +126,7 @@ pub fn serve(socket: &Path) -> i32 {
 /// Asks the bridge at `socket` to do `tool` with what it is given.
 fn ask(socket: &Path, tool: &str, with: &Value) -> Value {
     let asked = || -> io::Result<Value> {
-        let mut stream = UnixStream::connect(socket)?;
+        let mut stream = system::enter(socket)?;
         writeln!(stream, "{}", json!({ "tool": tool, "with": with }))?;
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line)?;
@@ -585,63 +537,37 @@ mod tests {
     }
 
     #[test]
-    fn a_call_goes_through_the_socket_and_back() {
-        let folder = tempfile::Builder::new()
-            .prefix("t")
-            .tempdir_in("/tmp")
-            .expect("folder");
+    fn a_call_goes_to_the_bridge_and_back() {
+        let folder = tempfile::Builder::new();
+        #[cfg(unix)]
+        let folder = folder.tempdir_in("/tmp").expect("folder");
+        #[cfg(windows)]
+        let folder = folder.tempdir().expect("folder");
         let does = |call: Call| {
             let said = format!("{} {}", call.tool, call.with["path"]);
             let _ = call.reply.send(json!({ "did": said }));
         };
-        let tools = Tools::listen(folder.path(), "0a1b-2c3d-4e5f-6071", does).expect("listening");
-        let socket = tools.socket.clone();
-        assert_eq!(socket, folder.path().join("t/0a1b2c3d4e5f"));
-        assert_eq!(
-            ask(&socket, "open_file", &json!({ "path": "a b.html" }))["did"],
-            r#"open_file "a b.html""#
-        );
-        let server = tools.server().expect("a server");
-        assert_eq!(server["args"], json!([crate::TOOLS, socket]));
-
-        // A socket a killed bridge left is cleared; one in use is not.
-        let left = folder.path().join("t/left");
-        drop(UnixListener::bind(&left).expect("bound"));
-        let other = Tools::listen(folder.path(), "ffff", does).expect("listening");
-        assert!(left.exists(), "it may be one just being made");
-        // A program another test is just starting holds every open socket until it runs.
-        let until = std::time::Instant::now() + Duration::from_secs(5);
-        while left.exists() && std::time::Instant::now() < until {
-            clear(&folder.path().join("t"), Duration::ZERO);
-            thread::sleep(Duration::from_millis(5));
+        // One of its own for each test that runs at once.
+        let name = format!("{:x}-call", std::process::id());
+        let tools = Tools::listen(folder.path(), &name, does).expect("listening");
+        let address = tools.door.address.clone();
+        let calls = |at: usize| {
+            let address = address.clone();
+            thread::spawn(move || ask(&address, "open_file", &json!({ "path": at }))["did"].clone())
+        };
+        // Several at once, each answered its own.
+        let asked: Vec<_> = (0..8).map(calls).collect();
+        for (at, asked) in asked.into_iter().enumerate() {
+            assert_eq!(asked.join().expect("answered"), format!("open_file {at}"));
         }
-        assert!(!left.exists() && socket.exists());
-        drop((tools, other));
-        assert!(!socket.exists());
-        // With nobody there, the agent is told so.
-        assert_eq!(ask(&socket, "open_file", &json!({})), wrong(AWAY));
-    }
-
-    /// What stands where the sockets go may lead to the person's own files.
-    #[test]
-    fn a_link_is_not_followed_and_only_a_socket_is_ever_removed() {
-        let theirs = tempfile::tempdir().expect("theirs");
-        let kept = theirs.path().join("kept");
-        std::fs::write(&kept, "").expect("a file");
-        std::fs::set_permissions(theirs.path(), std::fs::Permissions::from_mode(0o755))
-            .expect("open to all");
-        let folder = tempfile::tempdir().expect("folder");
-        let link = folder.path().join("t");
-        std::os::unix::fs::symlink(theirs.path(), &link).expect("a link");
-        assert!(open(&link, &link.join("s")).is_err());
-        let refused = Tools::listen(folder.path(), "s", |_| {}).err();
-        assert_eq!(
-            refused.map(|why| why.kind()),
-            Some(io::ErrorKind::NotADirectory)
-        );
-        let mode = std::fs::metadata(theirs.path()).expect("about");
-        assert_eq!(mode.permissions().mode() & 0o777, 0o755);
-        clear(theirs.path(), Duration::ZERO);
-        assert!(kept.exists());
+        let server = tools.server().expect("a server");
+        assert_eq!(server["args"], json!([crate::TOOLS, address]));
+        // Nobody else listens there, and with nobody there the agent is told so.
+        assert!(Tools::listen(folder.path(), &name, does).is_err());
+        drop(tools);
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while ask(&address, "open_file", &json!({})) != wrong(AWAY) {
+            assert!(std::time::Instant::now() < until, "it is still open");
+        }
     }
 }

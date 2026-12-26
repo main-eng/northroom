@@ -94,7 +94,7 @@ jobs:
           installed="$RUNNER_TEMP/installed/Northroom"
           # Per-user install, so no administrator rights.
           MSYS2_ARG_CONV_EXCL='*' "$RUNNER_TEMP/setup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/DIR=$(cygpath -w "$installed")"
-          for file in Northroom.exe unins000.exe Resources/release.json Resources/SceneHost/vendor; do
+          for file in Northroom.exe northroom-bridge.exe unins000.exe Resources/release.json Resources/SceneHost/vendor; do
             [ -e "$installed/$file" ] || { echo "::error::the setup installed no $file"; exit 1; }
           done
           cmp acknowledgements/windows.txt "$installed/Resources/Acknowledgments.txt"

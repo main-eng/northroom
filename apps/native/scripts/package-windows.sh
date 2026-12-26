@@ -4,6 +4,8 @@
 #
 #   Northroom.exe                 northroom-gpui with the core linked in, plus its icon and
 #                                 version (gpui/shell/build.rs)
+#   northroom-bridge.exe          runs a session's agent over the Agent Client Protocol
+#                                 (ADR-0021)
 #   Resources/SceneHost/          the page host's pinned GSAP, three.js and fonts
 #                                 (gpui/webhost/resources)
 #   Resources/Acknowledgments.txt  the licence of every package and work the app is built
@@ -22,7 +24,7 @@
 #                       com.northroom.app.dev, installed separately as "Northroom Dev" so it
 #                       never updates a release install.
 #   NR_SIGN_IDENTITY    SHA-1 thumbprint of a code-signing certificate in the user's store. Signs
-#                       the app, the setup and its uninstaller. Unset: nothing is signed.
+#                       the programs, the setup and its uninstaller. Unset: nothing is signed.
 #   NR_SIGN_ALSO        a second thumbprint whose signature is appended, for a certificate
 #                       renewal (DECISIONS.md, ADR-0010).
 #   NR_SIGN_TIMESTAMP   RFC 3161 timestamp server, default DigiCert's; empty for none.
@@ -35,7 +37,9 @@ out=${1:?usage: package-windows.sh <output folder>}
 . "$here/scripts/windows/tools.sh"
 build="$here/gpui/target/release"
 resources="$here/gpui/webhost/resources"
-[ -f "$build/northroom-gpui.exe" ] || { echo "no $build/northroom-gpui.exe: build first" >&2; exit 2; }
+for program in northroom-gpui northroom-bridge; do
+  [ -f "$build/$program.exe" ] || { echo "no $build/$program.exe: run scripts/build.sh first" >&2; exit 2; }
+done
 version=${NR_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$here/core/Cargo.toml" | head -1)}
 [ -n "$version" ] || { echo "no version in core/Cargo.toml" >&2; exit 2; }
 if [ "${NR_RELEASE:-}" = 1 ]; then identifier=com.northroom.app; else identifier=com.northroom.app.dev; fi
@@ -46,6 +50,7 @@ app="$out/app"
 rm -rf "$app"
 mkdir -p "$app/Resources"
 cp "$build/northroom-gpui.exe" "$app/Northroom.exe"
+cp "$build/northroom-bridge.exe" "$app/northroom-bridge.exe"
 cp -R "$resources" "$app/Resources/SceneHost"
 cp "$here/acknowledgements/windows.txt" "$app/Resources/Acknowledgments.txt"
 printf '{"version":"%s","identifier":"%s"}\n' "$version" "$identifier" > "$app/Resources/release.json"
@@ -63,8 +68,10 @@ is_foreign() {
   [ ! -f "${SYSTEMROOT:-/c/Windows}/System32/$1" ]
 }
 foreign=
-for library in $(loads "$app/Northroom.exe" | sort -u); do
-  if is_foreign "$library"; then foreign="$foreign $library"; fi
+for program in "$app/Northroom.exe" "$app/northroom-bridge.exe"; do
+  for library in $(loads "$program" | sort -u); do
+    if is_foreign "$library"; then foreign="$foreign $library"; fi
+  done
 done
 if [ -n "$foreign" ]; then
   echo "the programs load libraries that are not Windows's own:" >&2
@@ -74,8 +81,8 @@ fi
 
 signing=
 if [ -n "${NR_SIGN_IDENTITY:-}" ]; then
-  sign_files "$app/Northroom.exe"
-  for program in "$app/Northroom.exe"; do
+  sign_files "$app/Northroom.exe" "$app/northroom-bridge.exe"
+  for program in "$app/Northroom.exe" "$app/northroom-bridge.exe"; do
     windows_run "$(signtool_path)" verify /pa /q "$(cygpath -w "$program")" >/dev/null ||
       { echo "$program's signature does not verify" >&2; exit 1; }
   done

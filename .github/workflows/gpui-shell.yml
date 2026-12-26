@@ -169,8 +169,7 @@ jobs:
         run: cargo test --release --locked -j 4
 
       - name: Test the bridge that runs sessions' agents
-        # Runs the real bridge against a stand-in agent on macOS and Linux (ADR-0021). Windows
-        # has no bridge, so there it only checks that what the two sides say builds.
+        # Runs the real bridge against a stand-in agent (ADR-0021).
         if: ${{ !cancelled() }}
         working-directory: apps/native/crates/northroom-bridge
         run: cargo test --release --locked -j 4

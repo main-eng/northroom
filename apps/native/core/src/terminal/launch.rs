@@ -61,6 +61,46 @@ pub enum ShellKind {
     PowerShell,
 }
 
+impl ShellKind {
+    /// `text` as one word of this shell's command line: in single quotes, where a shell reads
+    /// every letter as that letter but the quote itself.
+    pub fn quoted(self, text: &str) -> String {
+        let held = match self {
+            Self::Posix => text.replace('\'', r"'\''"),
+            // PowerShell takes a typeset quote for a plain one, and either doubled for itself.
+            Self::PowerShell => text
+                .chars()
+                .flat_map(|letter| {
+                    let twice = matches!(letter, '\'' | '\u{2018}'..='\u{201b}');
+                    std::iter::repeat_n(letter, if twice { 2 } else { 1 })
+                })
+                .collect(),
+        };
+        format!("'{held}'")
+    }
+
+    /// The command line that starts the program its first word names in quotes, which PowerShell
+    /// takes for a text unless told to run it.
+    pub fn starting(self, words: &str) -> String {
+        match self {
+            Self::Posix => words.to_owned(),
+            Self::PowerShell => format!("& {words}"),
+        }
+    }
+
+    /// The command line that runs `command` in `folder`, and nothing when there is no such
+    /// folder. (Windows PowerShell has no `&&`.)
+    pub fn running_in(self, folder: &str, command: &str) -> String {
+        let folder = self.quoted(folder);
+        match self {
+            Self::Posix => format!("cd {folder} && {command}"),
+            Self::PowerShell => {
+                format!("cd -LiteralPath {folder} -ErrorAction Stop; {command}")
+            }
+        }
+    }
+}
+
 /// This platform's shell kind.
 pub const HOST_SHELL: ShellKind = if cfg!(windows) {
     ShellKind::PowerShell
@@ -121,11 +161,6 @@ pub fn runs_first(kind: ShellKind, shell: &str) -> bool {
     }
 }
 
-/// `text` as one word of a POSIX shell's command line.
-fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
-}
-
 impl Launch {
     /// This shell, of `kind`, running `command` before its first prompt, so a session that
     /// starts an agent shows the agent and not a prompt with its command typed at it. The
@@ -139,7 +174,7 @@ impl Launch {
                 "-l".to_owned(),
                 "-i".to_owned(),
                 "-c".to_owned(),
-                format!("{command}\nexec {} -l", quoted(&shell)),
+                format!("{command}\nexec {} -l", kind.quoted(&shell)),
             ],
             ShellKind::PowerShell => vec![
                 shell,
@@ -350,6 +385,24 @@ mod tests {
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn a_word_reaches_the_program_whole_through_either_shell() {
+        use ShellKind::{Posix, PowerShell};
+        assert_eq!(Posix.quoted("it's $HOME"), r"'it'\''s $HOME'");
+        assert_eq!(PowerShell.quoted("it's $HOME"), "'it''s $HOME'");
+        assert_eq!(
+            PowerShell.quoted("C:\\Aimee\u{2019}s"),
+            "'C:\\Aimee\u{2019}\u{2019}s'"
+        );
+        assert_eq!(Posix.starting("'/a b' c"), "'/a b' c");
+        assert_eq!(PowerShell.starting(r"'C:\a b' c"), r"& 'C:\a b' c");
+        assert_eq!(Posix.running_in("/a b", "claude"), "cd '/a b' && claude");
+        assert_eq!(
+            PowerShell.running_in(r"C:\a b", "claude"),
+            r"cd -LiteralPath 'C:\a b' -ErrorAction Stop; claude"
+        );
     }
 
     #[test]
