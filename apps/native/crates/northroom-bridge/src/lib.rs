@@ -58,7 +58,7 @@ pub mod tools;
 mod trust;
 mod tty;
 
-pub use programs::resolved;
+pub use programs::{resolved, whole_path};
 
 /// The name the bridge's program is started under.
 pub const PROGRAM: &str = "northroom-bridge";

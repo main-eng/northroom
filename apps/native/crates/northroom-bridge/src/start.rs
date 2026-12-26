@@ -12,7 +12,7 @@
 
 use crate::client::Runs;
 use crate::node;
-use crate::programs::{self, of_the_system, on_path, on_path_whole};
+use crate::programs::{of_the_system, on_path, on_path_whole};
 use crate::registry::{self, How, Listed};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -344,20 +344,20 @@ pub fn as_npm_shell(arguments: &[String]) -> Option<std::io::Error> {
 /// for a Node package the app's in `keeps_in` (`node`).
 fn runner_of(runner: &str, name: &str, keeps_in: &Path) -> Result<Command, String> {
     let is_node = runner == node::RUNNER;
-    let path = programs::path();
-    let (program, path) = if let Some(program) = on_path(runner) {
-        (program, path)
+    let mut command = if let Some(program) = on_path(runner) {
+        node::running(program)
     } else if let Some(program) = is_node.then(|| node::runner(keeps_in)).flatten() {
+        let path = std::env::var_os("PATH").unwrap_or_default();
         let path = node::search_path(&program, &path);
-        (program, path)
+        let mut command = node::running(program);
+        command.env("PATH", path);
+        command
     } else {
         let needs = if is_node { "Node.js" } else { "uv" };
         return Err(format!(
             "{name} needs {needs}: `{runner}` was not found. Install {needs}, then start the session again."
         ));
     };
-    let mut command = node::running(program);
-    command.env("PATH", path);
     if is_node {
         command.arg("--yes");
     }

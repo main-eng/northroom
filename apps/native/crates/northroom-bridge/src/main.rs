@@ -14,6 +14,7 @@ fn main() {
         eprintln!("the agent could not be started in its folder: {why}");
         std::process::exit(126);
     }
+    northroom_bridge::whole_path();
     if let [flag, socket] = arguments.as_slice() {
         if flag == northroom_bridge::TOOLS {
             std::process::exit(northroom_bridge::tools::serve(socket.as_ref()));

@@ -18,7 +18,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: gpui-shell-${{ github.ref }}
+  # A second look at one runner ends no run on the others.
+  group: gpui-shell-${{ github.ref }}-${{ inputs.runners }}
   cancel-in-progress: true
 
 env:

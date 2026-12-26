@@ -4,7 +4,6 @@
 //! ends as one. Windows has neither for programs with no window, so there the processes a program
 //! started are looked up and ended (`windows`).
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 
@@ -39,11 +38,14 @@ fn folders() -> impl Iterator<Item = PathBuf> {
     folders.into_iter().filter(|folder| folder.is_absolute())
 }
 
-/// The `PATH` with nothing but those folders in it. A program run by name in the session's folder,
-/// as the `node` a package's first line asks for, would be that folder's own otherwise.
-pub(crate) fn path() -> OsString {
+/// Leaves nothing but those folders in the `PATH` of this program and of all it starts. A program
+/// run by name in the session's folder, as the `node` the first line of many asks for, would be
+/// that folder's own otherwise. For the program's start, while nothing else reads its variables.
+pub fn whole_path() {
     // Each came out of a path that is put together the same way.
-    std::env::join_paths(folders()).unwrap_or_default()
+    if let Ok(path) = std::env::join_paths(folders()) {
+        std::env::set_var("PATH", path);
+    }
 }
 
 fn in_folder(folder: &Path, name: &str, endings: &[&str]) -> Option<PathBuf> {
