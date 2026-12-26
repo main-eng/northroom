@@ -949,6 +949,13 @@ unsafe extern "C" {
         flags: u32,
         requirement: *mut CFTypeRef,
     ) -> i32;
+    fn SecCodeCopySigningInformation(
+        code: CFTypeRef,
+        flags: u32,
+        information: *mut CFTypeRef,
+    ) -> i32;
+    /// The key of the sealed `Info.plist` in what `SecCodeCopySigningInformation` gives.
+    static kSecCodeInfoPList: CFTypeRef;
 }
 
 /// `kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate`.
@@ -1000,10 +1007,13 @@ pub extern "C" fn bundle_identifier(path: *const c_char, out: *mut u8, capacity:
 
 /// Validates the app at `app` strictly, nested code included, against `requirement` (in the
 /// requirement language) or, when empty, the running app's designated requirement, as
-/// Squirrel.Mac's `SQRLCodeSignature` does. Returns the result, the OS status and its message.
+/// Squirrel.Mac's `SQRLCodeSignature` does, and its signed version against the offered
+/// `version`: an older release is signed by the same team, so the signature alone would let a
+/// feed put one back (ADR-0010). Returns the result, the OS status and its message.
 pub fn signature(
     app: &str,
     requirement: &str,
+    version: &str,
 ) -> (northroom_core::update::ffi::NrSignature, i32, String) {
     use northroom_core::update::ffi::NrSignature;
     // SAFETY: every object created here is released here; the calls write the out-pointers.
@@ -1030,9 +1040,14 @@ pub fn signature(
             std::ptr::null_mut(),
         );
         CFRelease(wanted);
+        let signed = if status == 0 {
+            signed_version(code)
+        } else {
+            String::new()
+        };
         CFRelease(code);
         if status == 0 {
-            return (NrSignature::Passed, 0, String::new());
+            return as_offered(&signed, version);
         }
         // The system's message: "a sealed resource is missing or invalid".
         let words = SecCopyErrorMessageString(status, std::ptr::null());
@@ -1041,6 +1056,53 @@ pub fn signature(
             CFRelease(words);
         }
         (NrSignature::Failed, status, reason)
+    }
+}
+
+/// Passes an app whose signed version is the offered one.
+fn as_offered(
+    signed: &str,
+    offered: &str,
+) -> (northroom_core::update::ffi::NrSignature, i32, String) {
+    use northroom_core::update::ffi::NrSignature;
+    if !offered.is_empty() && signed == offered {
+        return (NrSignature::Passed, 0, String::new());
+    }
+    let signed = if signed.is_empty() { "unknown" } else { signed };
+    let reason = format!("it is version {signed}, not {offered}");
+    (NrSignature::Failed, 0, reason)
+}
+
+/// The version in the `Info.plist` sealed by `code`'s signature, empty when it has none. Read
+/// from the signature and not from the file, so it is the version that was checked.
+///
+/// # Safety
+/// `code` is a live `SecStaticCode`.
+unsafe fn signed_version(code: CFTypeRef) -> String {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    let mut information: CFTypeRef = std::ptr::null();
+    // SAFETY: the call writes `information`, which is released here with what it holds. A
+    // CFDictionary is an NSDictionary, and a message to nil answers nil.
+    unsafe {
+        if SecCodeCopySigningInformation(code, 0, &mut information) != 0 || information.is_null() {
+            return String::new();
+        }
+        let plist: *mut AnyObject = msg_send![
+            information as *mut AnyObject,
+            objectForKey: kSecCodeInfoPList as *mut AnyObject
+        ];
+        let mut version = String::new();
+        if !plist.is_null() {
+            let key = cf_string("CFBundleShortVersionString");
+            let value: *mut AnyObject = msg_send![plist, objectForKey: key as *mut AnyObject];
+            CFRelease(key);
+            if !value.is_null() && CFGetTypeID(value as CFTypeRef) == CFStringGetTypeID() {
+                version = string_of(value as CFTypeRef);
+            }
+        }
+        CFRelease(information);
+        version
     }
 }
 
@@ -1099,4 +1161,33 @@ pub fn system_version() -> (u32, u32, u32) {
     assert_eq!(read, 0, "the system says its version");
     let words = String::from_utf8_lossy(&buffer[..length.saturating_sub(1)]).into_owned();
     super::system::version_parts(&words)
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::signature;
+    use northroom_core::update::ffi::NrSignature;
+
+    /// An app every Mac has, signed by Apple.
+    const SIGNED: &str = "/System/Applications/Calculator.app";
+
+    fn checked(requirement: &str, offered: &str) -> (NrSignature, String) {
+        let (found, _, reason) = signature(SIGNED, requirement, offered);
+        (found, reason)
+    }
+
+    #[test]
+    fn an_update_passes_only_as_the_version_it_was_signed_as() {
+        let (refused, reason) = checked("anchor apple", "0.0.1");
+        assert!(refused == NrSignature::Failed, "an older release: {reason}");
+        let signed = reason
+            .strip_prefix("it is version ")
+            .and_then(|rest| rest.strip_suffix(", not 0.0.1"))
+            .expect("the reason names both versions");
+        assert_ne!(signed, "unknown");
+        assert!(checked("anchor apple", signed).0 == NrSignature::Passed);
+        assert!(checked("anchor apple", "").0 == NrSignature::Failed);
+        let other = checked("identifier \"com.example.other\"", signed).0;
+        assert!(other == NrSignature::Failed, "another signer's");
+    }
 }

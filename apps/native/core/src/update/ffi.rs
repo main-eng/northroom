@@ -492,8 +492,8 @@ pub fn checked_signature(file: &Path) -> (NrSignature, i32, String) {
     }
 }
 
-/// The chosen update's version, which its signed file must match (the shell checks the Windows
-/// setup's); empty before one is chosen.
+/// The chosen update's version, which its signed file must match (the shell checks a Mac app's
+/// and the Windows setup's); empty before one is chosen.
 pub fn chosen_version() -> String {
     with_updates(String::new(), |updates| {
         updates

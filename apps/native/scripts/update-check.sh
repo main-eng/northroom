@@ -29,8 +29,8 @@
 #   own-signature   no requirement given, so the running app's own signature decides (an ad-hoc
 #                   build's exact hash; on Windows its signer's key, offered the other signer's
 #                   update; on Linux the built-in key) and refuses the update
-#   downgrade       Windows and Linux: the feed offers 0.0.2 but serves a signed 0.0.0, refused
-#                   because the signature carries the version
+#   downgrade       the feed offers 0.0.2 but serves a signed 0.0.0, refused because the
+#                   signature carries the version
 #   unsigned-app    Windows: an unsigned build with no requirement given accepts no update
 #
 # Usage: scripts/update-check.sh <scratch folder under the system temp folder> [case ...]
@@ -48,11 +48,11 @@ case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) platform=windows ;;
   *) echo "update-check.sh: no packages for $(uname -s)" >&2; exit 2 ;;
 esac
-everywhere="update later background current menu tampered-zip tampered-app other-signer own-signature"
+everywhere="update later background current menu tampered-zip tampered-app other-signer own-signature downgrade"
 case "$platform" in
   mac) all="$everywhere" ;;
-  linux) all="$everywhere downgrade" ;;
-  windows) all="$everywhere downgrade unsigned-app" ;;
+  linux) all="$everywhere" ;;
+  windows) all="$everywhere unsigned-app" ;;
 esac
 cases=${*:-$all}
 port=${NR_UPDATE_CHECK_PORT:-18765}
@@ -71,8 +71,12 @@ case "$platform" in
     requirement='identifier "com.northroom.app.dev"'
     channel_file=native-mac.yml
     package() { echo "Northroom-$1-arm64.zip"; }
-    "$here/scripts/with-build-lock.sh" sh -c "NR_VERSION=0.0.1 sh '$here/scripts/bundle.sh' '$scratch/v1' >/dev/null && NR_VERSION=0.0.2 sh '$here/scripts/bundle.sh' '$scratch/v2' >/dev/null"
-    ditto -c -k --keepParent "$scratch/v2/Northroom.app" "$scratch/v2/$(package 0.0.2)"
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    "$here/scripts/with-build-lock.sh" sh -c 'for n in 0 1 2; do NR_VERSION=0.0.$n sh "$1/scripts/bundle.sh" "$2/v$n" >/dev/null || exit 1; done' sh "$here" "$scratch"
+    for version in 0.0.0 0.0.2; do
+      folder="$scratch/v${version##*.}"
+      ditto -c -k --keepParent "$folder/Northroom.app" "$folder/$(package "$version")"
+    done
     ;;
   windows)
     # Trusts its own certificates machine-wide, so CI only.
@@ -171,6 +175,7 @@ case "$platform" in
     codesign --force --sign - -i com.example.other "$work/other/Northroom.app" 2>/dev/null
     ditto -c -k --keepParent "$work/other/Northroom.app" "$work/other.zip"
     feed other-signer 0.0.2 "$work/other.zip"
+    feed downgrade 0.0.2 "$scratch/v0/$(package 0.0.0)"
     ;;
   windows)
     feed current 0.0.2 "$v2"
@@ -422,7 +427,7 @@ for name in $cases; do
       case "$name" in
         tampered-zip) expected='^sha512 checksum mismatch, expected ' ;;
         unsigned-app) expected="^This app's own code signature could not be read\\.$" ;;
-        downgrade) expected='did not pass validation: .*\(version 0\.0\.0\.0, not 0\.0\.2\.0\|not of version 0\.0\.2\)' ;;
+        downgrade) expected='did not pass validation: .*\(version 0\.0\.0\.0, not 0\.0\.2\.0\|version 0\.0\.0, not 0\.0\.2\|not of version 0\.0\.2\)' ;;
         # On Linux without a built-in key, the app refuses because it has no key of its own.
         own-signature) expected="did not pass validation\\|^This app's own code signature could not be read\\.$" ;;
         *) expected='did not pass validation' ;;

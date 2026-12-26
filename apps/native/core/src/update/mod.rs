@@ -7,7 +7,8 @@
 //! and schedule, plus the files: download path, reuse of a complete zip, the temporary name,
 //! cleanup on rejection, the unpack folder and the app found there. The shell does what needs
 //! the system: sending requests (`transport`), unpacking (`ditto`), checking the code signature
-//! against the running app's requirement, message boxes, and replacing and relaunching the app.
+//! against the running app's requirement and its signed version against the offer, message
+//! boxes, and replacing and relaunching the app.
 //!
 //! A Mac reads `native-mac.yml`. The feed's `latest-mac.yml` is for a different build and is
 //! never read.

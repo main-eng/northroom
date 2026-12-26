@@ -1,6 +1,6 @@
 //! App updates (`core/src/update`). The core decides the feed, whether an update exists, what to
 //! download, and what to tell the user when. This module does the platform work: unpacking the
-//! zip with `ditto`, reading a bundle identifier, checking the code signature
+//! zip with `ditto`, reading a bundle identifier, checking the code signature and signed version
 //! (`kit::platform::signature`), showing alerts, and swapping in and launching the new app. The
 //! title bar button and menu item follow the updater's status. In a check, alerts are printed to
 //! stderr and answered as the core scripts.
@@ -153,11 +153,15 @@ fn verify(app: String, cx: &mut App) {
     .detach();
 }
 
-/// Checks the signature of the app at `app` against the requirement a check sets, or else the
-/// running app's.
+/// Checks the signature of the app at `app` against the requirement a check sets (or else the
+/// running app's) and its version against the offered one.
 #[cfg(target_os = "macos")]
 fn signature(app: &str) -> (NrSignature, i32, String) {
-    kit::platform::signature(app, &text(&nr_update_requirement()))
+    kit::platform::signature(
+        app,
+        &text(&nr_update_requirement()),
+        &northroom_core::update::ffi::chosen_version(),
+    )
 }
 
 /// Checks the setup's Authenticode signer key against the one a check sets (or else the running
