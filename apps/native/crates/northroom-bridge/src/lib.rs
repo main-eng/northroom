@@ -65,6 +65,8 @@ pub mod tidy;
 #[cfg(unix)]
 pub mod tools;
 #[cfg(unix)]
+mod trust;
+#[cfg(unix)]
 mod tty;
 
 /// The name the bridge's program is started under.

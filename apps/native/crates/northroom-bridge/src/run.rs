@@ -1,18 +1,18 @@
 //! The bridge as it runs: it starts the agent, then passes on what the agent says and what
 //! the app orders, one thing at a time, until either is gone.
 
-use crate::client::{Client, Out, StartsWith};
+use crate::client::{self, Client, Out, StartsWith};
 use crate::desk::Desk;
 use crate::log::{self, Log};
 use crate::order::Order;
 use crate::sign_in::Program;
 use crate::tools::{Call, Tools};
-use crate::{attach, next, ready, start, tty};
+use crate::{attach, next, ready, start, trust, tty};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 /// What the bridge was started to do.
@@ -213,6 +213,9 @@ fn converse(conversation: &mut Conversation, asked: &Asked) -> Result<i32, Strin
     listen(std::io::stdin(), events.clone(), Event::AppGone, |line| {
         Order::read(line).map(Event::Told)
     });
+    let Some(meanwhile) = trusted(conversation, keeps_in, &happened)? else {
+        return Ok(0);
+    };
     let log = &mut conversation.log;
     let listed = ready::ready(&conversation.agent, keeps_in, |note| log.note(&note))?;
     let mut child = start::start(&listed, keeps_in, &conversation.folder)?;
@@ -263,7 +266,7 @@ fn converse(conversation: &mut Conversation, asked: &Asked) -> Result<i32, Strin
         events,
     };
     passing.perform(first);
-    let agent_gone = passing.pass_on(&happened);
+    let agent_gone = passing.pass_on(meanwhile.into_iter().chain(happened));
     let failed = passing.failed.take();
     Ok(ended(
         child,
@@ -272,6 +275,48 @@ fn converse(conversation: &mut Conversation, asked: &Asked) -> Result<i32, Strin
         &listed.name,
         &mut conversation.log,
     ))
+}
+
+/// Asks the person whether they trust the conversation's folder, when it has settings that an
+/// agent would take up and nobody has trusted them (`trust`), and waits for the answer: nothing
+/// is started in it before. What the person orders meanwhile, which is for the agent. `None`
+/// when the app has gone; an error when the folder is not trusted.
+fn trusted(
+    conversation: &mut Conversation,
+    keeps_in: &Path,
+    happened: &Receiver<Event>,
+) -> Result<Option<Vec<Event>>, String> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let kept = trust::Kept::new(keeps_in, home.as_deref());
+    let mut meanwhile = Vec::new();
+    let Some(asked) = kept.untrusted(&conversation.folder) else {
+        return Ok(Some(meanwhile));
+    };
+    let log = &mut conversation.log;
+    log.got(&asked.request());
+    tty::report(&format!("allow={};", client::on_a_line(&asked.title())));
+    tty::report("activity=needs-you");
+    for event in happened {
+        let answer = match &event {
+            Event::Told(order) => trust::answered(order),
+            Event::AppGone => return Ok(None),
+            _ => None,
+        };
+        let Some(answer) = answer else {
+            meanwhile.push(event);
+            continue;
+        };
+        log.sent(&trust::answer(answer));
+        if !answer {
+            return Err("The agent was not started: this folder is not trusted.".to_owned());
+        }
+        if let Err(why) = kept.trust(&asked) {
+            log.note(&json!({ "not-carried": why.to_string() }));
+        }
+        tty::report("activity=idle");
+        return Ok(Some(meanwhile));
+    }
+    Ok(None)
 }
 
 /// Brings `agent` up to date on a thread of its own, for the sessions begun after this one
@@ -328,7 +373,7 @@ struct Passing<'a> {
 impl Passing<'_> {
     /// Passes things on until a side is gone or the conversation has failed. True when it
     /// was the agent that went.
-    fn pass_on(&mut self, happened: &mpsc::Receiver<Event>) -> bool {
+    fn pass_on(&mut self, happened: impl Iterator<Item = Event>) -> bool {
         for event in happened {
             let outs = match event {
                 Event::Heard(message) => {

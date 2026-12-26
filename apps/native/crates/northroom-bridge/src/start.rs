@@ -256,8 +256,16 @@ pub(crate) fn has_runner(runner: &str, keeps_in: &Path) -> bool {
     on_path(runner).is_some() || (runner == node::RUNNER && node::runner(keeps_in).is_some())
 }
 
+/// The folder in `keeps_in` that npm takes for the project it runs a package in. Nothing is put
+/// in it: npm reads a project's settings (`.npmrc`) and its copies of packages
+/// (`node_modules`), and would look for them in the session's folder. A folder got from someone
+/// else could then name a shell or a registry of its own there, or hold a changed copy of the
+/// agent, and its code would run before the agent that asks for leave was there to ask.
+const NO_PROJECT: &str = "no-project";
+
 /// The command that has `runner` fetch and run `package`: the person's own, else for a Node
-/// package the app's in `keeps_in` (`node`).
+/// package the app's in `keeps_in` (`node`). The package still runs in the folder the command
+/// is started in.
 fn runner_of(runner: &str, package: &str, name: &str, keeps_in: &Path) -> Result<Command, String> {
     let is_node = runner == node::RUNNER;
     let mut command = if let Some(program) = on_path(runner) {
@@ -274,7 +282,10 @@ fn runner_of(runner: &str, package: &str, name: &str, keeps_in: &Path) -> Result
         ));
     };
     if is_node {
-        command.arg("--yes");
+        let project = keeps_in.join(NO_PROJECT);
+        fs::create_dir_all(&project)
+            .map_err(|error| format!("{name} could not be started: {error}."))?;
+        command.arg("--yes").arg("--prefix").arg(project);
     }
     command.arg(package);
     Ok(command)

@@ -1226,9 +1226,7 @@ impl Client {
             .filter(|of| self.agents.contains_key(*of))
             .map(str::to_owned);
         self.asks.push((id.clone(), wants, of));
-        let what = what.and_then(Value::as_str).unwrap_or("");
-        let what = shortened(&what.replace(';', ","), LINE_MOST_CHARS);
-        let what = escaped(&what.unwrap_or_default());
+        let what = on_a_line(what.and_then(Value::as_str).unwrap_or(""));
         let asks = match wants {
             Wants::Leave => format!("allow={what};"),
             Wants::Answers => format!("question={what}"),
@@ -1486,6 +1484,12 @@ fn set_to(option: &str, value: &Value) -> Value {
 /// A capability the agent names but says it has not.
 fn is_off(flag: &Value) -> bool {
     matches!(flag, Value::Null | Value::Bool(false))
+}
+
+/// `what` is asked, as a report says it: a line, cut where it is long.
+pub(crate) fn on_a_line(what: &str) -> String {
+    let what = shortened(&what.replace(';', ","), LINE_MOST_CHARS);
+    escaped(&what.unwrap_or_default())
 }
 
 /// The answer to a request for leave: the choice picked, or none.

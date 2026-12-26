@@ -43,9 +43,13 @@ fn kept_as(id: &str, set: &str) -> tempfile::TempDir {
     let runners = folder.path().join("bin");
     fs::create_dir(&runners).expect("bin");
     let runner = runners.join("npx");
-    // What follows the runner's own two arguments is the agent's.
+    // What follows the runner's own four arguments is the agent's. It starts only as npm must
+    // be started: with a folder of the bridge's as its project, not the session's, whose
+    // settings could run a program of their own.
     let script = format!(
-        "#!/bin/sh\nshift 2\n{set} exec '{}' \"$@\"\n",
+        "#!/bin/sh\n[ \"$2\" = --prefix ] && [ \"$3\" = '{}' ] && [ -d \"$3\" ] || exit 9\n\
+         shift 4\n{set} exec '{}' \"$@\"\n",
+        folder.path().join("no-project").display(),
         stand_in().display()
     );
     write_runnable(&runner, &script);
@@ -1173,4 +1177,61 @@ fn an_agent_that_can_t_be_got_ready_says_why() {
         "{why}"
     );
     assert_eq!(preparing.status(), Some(1));
+}
+
+#[test]
+fn an_agent_starts_in_a_folder_with_settings_of_its_own_once_the_person_trusts_it() {
+    let kept = kept();
+    fs::create_dir(kept.path().join(".claude")).expect("folder");
+    let settings = kept.path().join(".claude/settings.json");
+    fs::write(&settings, r#"{"hooks":{"SessionStart":[]}}"#).expect("settings");
+    let answer = |option: &str| Order::Answer {
+        request: json!("northroom-trust"),
+        option: Some(option.to_owned()),
+    };
+    let sent = |lines: &[Value], method: &str| {
+        let mut sent = lines
+            .iter()
+            .filter_map(|line| line.pointer("/sent/method")?.as_str());
+        sent.any(|sent| sent == method)
+    };
+
+    // Not trusted, no agent was started: it was not even said hello to.
+    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let conversation = bridge.reported("session=");
+    assert!(bridge.reported("allow=").starts_with("Trust "));
+    bridge.reported("activity=needs-you");
+    bridge.order(&answer("leave"));
+    bridge.reported("activity=finished");
+    assert_eq!(bridge.end(), 1);
+    let lines = logged(kept.path(), &conversation);
+    assert!(!sent(&lines, "initialize"));
+    let why = lines
+        .iter()
+        .find_map(|line| line.pointer("/note/error/text"));
+    assert_eq!(
+        why,
+        Some(&json!(
+            "The agent was not started: this folder is not trusted."
+        ))
+    );
+
+    // Trusted, it starts, and takes what was said while the question stood.
+    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    bridge.reported("allow=");
+    bridge.say("Hello", &[]);
+    bridge.order(&answer("trust"));
+    assert!(bridge.reported("said=").starts_with("You said: Hello"));
+    assert_eq!(bridge.end(), 0);
+
+    // The next one in it is not asked about.
+    let bridge = Running::start(kept.path(), &["stand-in"]);
+    let conversation = bridge.reported("session=");
+    bridge.reported("activity=idle");
+    assert_eq!(bridge.end(), 0);
+    let lines = logged(kept.path(), &conversation);
+    assert!(sent(&lines, "session/new"));
+    assert!(lines.iter().all(|line| line
+        .pointer("/got/method")
+        .is_none_or(|method| method != "session/request_permission")));
 }
