@@ -53,7 +53,7 @@ jobs:
         working-directory: apps/native
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install the pinned Rust toolchain
         run: |
@@ -69,7 +69,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends $LINUX_PACKAGES
 
       - name: Cache Rust build
-        uses: swatinem/rust-cache@v2
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: lint
           workspaces: |
@@ -107,7 +107,7 @@ jobs:
         working-directory: apps/native
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install the pinned Rust toolchain
         run: |
@@ -140,7 +140,7 @@ jobs:
           Get-WindowsFeature -Name Server-Media-Foundation -ErrorAction SilentlyContinue
 
       - name: Cache Rust build
-        uses: swatinem/rust-cache@v2
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             apps/native/gpui -> target

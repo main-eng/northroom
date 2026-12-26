@@ -13,6 +13,10 @@
 #     refusal. Output is marked NOT-FOR-RELEASE and the unzipped app is deleted, so Launch
 #     Services never finds a second com.northroom.app.
 #
+#   scripts/release-mac.sh [--ad-hoc] --built <output folder>
+#     Bundles the programs already in gpui/target/release instead of building them. The release
+#     workflow builds them in a job that holds no signing key (native-mac-release.yml).
+#
 # Where the files go and what this can't check: DECISIONS.md, ADR-0010.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -23,9 +27,14 @@ if [ "${1:-}" = --ad-hoc ]; then
   mode=ad-hoc
   shift
 fi
+built=no
+if [ "${1:-}" = --built ]; then
+  built=yes
+  shift
+fi
 out=${1:-}
-[ -n "$out" ] || refuse "usage: release-mac.sh [--ad-hoc] <output folder>"
-[ $# -eq 1 ] || refuse "usage: release-mac.sh [--ad-hoc] <output folder>"
+[ -n "$out" ] || refuse "usage: release-mac.sh [--ad-hoc] [--built] <output folder>"
+[ $# -eq 1 ] || refuse "usage: release-mac.sh [--ad-hoc] [--built] <output folder>"
 
 if [ "$mode" = release ]; then
   [ -n "${NR_SIGN_IDENTITY:-}" ] || refuse "NR_SIGN_IDENTITY is not set (\"Developer ID Application: <name> (<team id>)\")"
@@ -52,7 +61,11 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$here/core/Cargo.toml" | head -1)
 say "Northroom $version ($mode), $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 # --- Build and bundle -------------------------------------------------------------------------
-"$here/scripts/with-build-lock.sh" sh "$here/scripts/build.sh" >>"$log" 2>&1 || refuse "the build failed (see $log)"
+if [ "$built" = yes ]; then
+  say "bundling the programs already built"
+else
+  "$here/scripts/with-build-lock.sh" sh "$here/scripts/build.sh" >>"$log" 2>&1 || refuse "the build failed (see $log)"
+fi
 NR_RELEASE=1 NR_SIGN_IDENTITY=$identity "$here/scripts/with-build-lock.sh" sh "$here/scripts/bundle.sh" "$out" >>"$log" 2>&1 \
   || refuse "the bundle failed (see $log)"
 app="$out/Northroom.app"

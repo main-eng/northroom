@@ -38,7 +38,7 @@ jobs:
         working-directory: apps/native
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install the pinned Rust toolchain
         run: |
@@ -65,7 +65,7 @@ jobs:
           }
 
       - name: Cache Rust build
-        uses: swatinem/rust-cache@v2
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: packages
           workspaces: apps/native/gpui -> target
@@ -76,7 +76,7 @@ jobs:
           cat "$RUNNER_TEMP/windows-release/native-windows.yml.NOT-FOR-RELEASE"
 
       - name: Upload the setup
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: northroom-windows-setup
           path: |
@@ -102,7 +102,7 @@ jobs:
           echo "The installed app started and drew its window." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the build for the update check
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: northroom-windows-build
           path: |
@@ -112,7 +112,7 @@ jobs:
 
       - name: Upload what the install saw
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: northroom-windows-checks
           path: ${{ runner.temp }}/smoke/board
@@ -133,7 +133,7 @@ jobs:
         working-directory: apps/native
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Windows tools
         run: |
@@ -145,7 +145,7 @@ jobs:
           echo "$HOME/bin" >> "$GITHUB_PATH"
 
       - name: Download the build
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: northroom-windows-build
           path: apps/native/gpui/target/release
@@ -163,7 +163,7 @@ jobs:
 
       - name: Upload what the check saw
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: northroom-windows-update-check
           path: ${{ runner.temp }}/nr-update-check/cases/*/stderr.txt
@@ -194,7 +194,7 @@ jobs:
         libgtk-3-dev libwebkit2gtk-4.1-dev libsqlite3-dev squashfs-tools
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install the pinned Rust toolchain
         run: |
@@ -209,7 +209,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends $LINUX_PACKAGES
 
       - name: Cache Rust build
-        uses: swatinem/rust-cache@v2
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: packages
           workspaces: apps/native/gpui -> target
@@ -221,7 +221,7 @@ jobs:
           cat "$RUNNER_TEMP/linux-release/native-linux.yml.NOT-FOR-RELEASE"
 
       - name: Upload the AppImage
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: northroom-linux-appimage
           path: |
@@ -267,7 +267,7 @@ jobs:
 
       - name: Upload what the checks saw
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: northroom-linux-checks
           path: |
