@@ -188,6 +188,9 @@ fn unpack_bits(packed: &[u8], length: usize) -> Vec<u8> {
     out
 }
 
+/// The most channels a Photoshop document has.
+const CHANNELS_MAX: usize = 56;
+
 /// The planes of the flattened image, each `width × height` bytes at eight bits: the first
 /// `count` channels, the high byte of each sample in a 16-bit document.
 fn read_planes(
@@ -203,11 +206,11 @@ fn read_planes(
     let row = width * sample;
     let compression = reader.u16()?;
     let rows: Vec<Vec<u8>> = match compression {
-        0 => (0..channels * height)
+        0 => (0..count * height)
             .map(|_| reader.take(row).map(<[u8]>::to_vec))
             .collect::<Result<_>>()?,
         1 => {
-            let mut lengths = Vec::with_capacity(channels * height);
+            let mut lengths = Vec::new();
             for _ in 0..channels * height {
                 lengths.push(if wide {
                     reader.u32()? as usize
@@ -217,6 +220,7 @@ fn read_planes(
             }
             lengths
                 .into_iter()
+                .take(count * height)
                 .map(|length| reader.take(length).map(|packed| unpack_bits(packed, row)))
                 .collect::<Result<_>>()?
         }
@@ -224,7 +228,6 @@ fn read_planes(
     };
     let planes = rows
         .chunks(height)
-        .take(count)
         .map(|plane| {
             plane
                 .iter()
@@ -277,7 +280,7 @@ pub fn read_photoshop(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32)> {
     let (height, width) = (reader.u32()?, reader.u32()?);
     let depth = reader.u16()?;
     let mode = Mode::of(reader.u16()?)?;
-    if !matches!(depth, 8 | 16) || channels < mode.colour_channels() {
+    if !matches!(depth, 8 | 16) || !(mode.colour_channels()..=CHANNELS_MAX).contains(&channels) {
         return damaged("The Photoshop file's depth is not drawn.");
     }
     if u64::from(width) * u64::from(height) > PIXELS_MAX || width == 0 || height == 0 {

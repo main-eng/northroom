@@ -1270,6 +1270,29 @@ pub(crate) fn place_at<T: Clone + Default>(items: &mut Vec<T>, index: usize, ite
     items[index] = item;
 }
 
+/// The empty cells a sheet's rows hold up to each one's last cell, which take room and are not
+/// in the file: a few bytes there can put a cell in the last of 16,384 columns. A sheet is given
+/// `EMPTY_FREE` of them and `EMPTY_EACH` more for each cell that holds something, so a full one
+/// has all it needs.
+#[derive(Default)]
+pub(crate) struct Spread {
+    empty: usize,
+    full: usize,
+}
+
+const EMPTY_FREE: usize = 4_000_000;
+const EMPTY_EACH: usize = 32;
+
+impl Spread {
+    /// Counts a cell put in `column` of a row that is `length` long. False when the sheet is
+    /// spread wider than it is shown, and the cell is not to be put there.
+    pub(crate) fn takes(&mut self, length: usize, column: usize) -> bool {
+        self.full += 1;
+        self.empty += column.saturating_sub(length);
+        self.empty <= EMPTY_FREE + EMPTY_EACH * self.full
+    }
+}
+
 /// A row's zero-based index; a row without a number follows the previous one.
 fn read_row_index(sheet: &str, row: &XmlElement, next: usize) -> Result<usize> {
     let index = match row.attribute("r") {
@@ -1311,7 +1334,12 @@ fn read_cell(element: &XmlElement, context: &Context) -> Result<Cell> {
 
 /// A row's cells by column. A cell without a reference follows the previous one; empty cells
 /// are skipped.
-fn read_row_cells(sheet: &str, row: &XmlElement, context: &Context) -> Result<Vec<Option<Cell>>> {
+fn read_row_cells(
+    sheet: &str,
+    row: &XmlElement,
+    context: &Context,
+    spread: &mut Spread,
+) -> Result<Vec<Option<Cell>>> {
     let mut cells: Vec<Option<Cell>> = Vec::new();
     for element in row.children_named("c") {
         let column = column_index(element.attribute("r")).unwrap_or(cells.len() as f64);
@@ -1322,6 +1350,11 @@ fn read_row_cells(sheet: &str, row: &XmlElement, context: &Context) -> Result<Ve
         if column >= COLUMN_LIMIT {
             return fail(format!(
                 "Sheet \"{sheet}\" has a cell past the last column."
+            ));
+        }
+        if !spread.takes(cells.len(), column as usize) {
+            return fail(format!(
+                "Sheet \"{sheet}\" has cells too far apart for this reader."
             ));
         }
         place_at(&mut cells, column as usize, Some(cell));
@@ -1362,6 +1395,7 @@ fn read_sheet(
     reach: (usize, usize),
 ) -> Result<Sheet> {
     let mut rows: Vec<Vec<Option<Cell>>> = Vec::new();
+    let mut spread = Spread::default();
     let mut column_count = reach.1;
     let row_elements = worksheet
         .child("sheetData")
@@ -1369,7 +1403,7 @@ fn read_sheet(
         .flat_map(|data| data.children_named("row"));
     for row in row_elements {
         let index = read_row_index(name, row, rows.len())?;
-        let cells = read_row_cells(name, row, context)?;
+        let cells = read_row_cells(name, row, context, &mut spread)?;
         column_count = column_count.max(cells.len());
         place_at(&mut rows, index, cells);
     }
@@ -1525,11 +1559,13 @@ impl Charted<'_> {
 }
 
 /// The rows and columns a sheet reaches to hold `charts`: past the last cell each one reaches
-/// into.
+/// into, and no further than a sheet goes.
 fn reach_of(charts: &[Placed]) -> (usize, usize) {
     charts.iter().fold((0, 0), |(rows, columns), placed| {
         let (row, column) = placed.anchor.last_cell();
-        (rows.max(row + 1), columns.max(column + 1))
+        let row = row.saturating_add(1).min(ROW_LIMIT as usize);
+        let column = column.saturating_add(1).min(COLUMN_LIMIT as usize);
+        (rows.max(row), columns.max(column))
     })
 }
 
@@ -1638,6 +1674,11 @@ fn chart_value(element: &XmlElement, context: &Context) -> Option<chart::Value> 
 
 /// Reads the workbook at `path` for display.
 pub fn read(path: &std::path::Path) -> Result<Workbook> {
+    crate::contained::contained(|| read_file(path))
+        .unwrap_or_else(|| fail("The workbook could not be read."))
+}
+
+fn read_file(path: &std::path::Path) -> Result<Workbook> {
     // An archive lists from its index, however large it is.
     if crate::sheets::archive::is_archive_name(&extension_of(path).unwrap_or_default()) {
         return crate::sheets::archive::read(path);

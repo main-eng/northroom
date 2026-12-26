@@ -113,7 +113,7 @@ impl Shading {
         let space = super::image::named_space(document, dict.get("ColorSpace")?, resources)?;
         let function = dict
             .get("Function")
-            .and_then(|function| Function::read(document, function, 0));
+            .and_then(|function| Function::read(document, function));
         let kind = match document.entry(dict, "ShadingType").as_i64()? {
             1 => function_based(document, dict, function?, space)?,
             kind @ (2 | 3) => gradient(document, dict, kind, &function?, &space)?,

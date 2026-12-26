@@ -256,14 +256,14 @@ impl Space {
                 alternate: Box::new(
                     Space::read(document, &entry(2), depth + 1).unwrap_or(Space::Gray),
                 ),
-                function: Function::read(document, &entry(3), 0),
+                function: Function::read(document, &entry(3)),
             }),
             "DeviceN" => Some(Space::Tint {
                 components: entry(1).as_array().map_or(1, <[Object]>::len),
                 alternate: Box::new(
                     Space::read(document, &entry(2), depth + 1).unwrap_or(Space::Gray),
                 ),
-                function: Function::read(document, &entry(3), 0),
+                function: Function::read(document, &entry(3)),
             }),
             "Pattern" => Some(Space::Pattern(
                 Space::read(document, &entry(1), depth + 1).map(Box::new),
@@ -324,17 +324,35 @@ fn floats(document: &Document, object: Option<&Object>) -> Vec<f32> {
         .unwrap_or_default()
 }
 
+/// How deep functions made of functions go, and how much is read of them together: one a
+/// function, and one more for each `SAMPLES_EACH` samples of a table. A damaged file can list one
+/// within itself many times over.
+const FUNCTION_DEPTH_MAX: usize = 8;
+const FUNCTIONS_MAX: usize = 10_000;
+const SAMPLES_EACH: usize = 4096;
+
 impl Function {
-    pub fn read(document: &Document, object: &Object, depth: usize) -> Option<Function> {
-        if depth > 8 {
+    pub fn read(document: &Document, object: &Object) -> Option<Function> {
+        let mut left = FUNCTIONS_MAX;
+        Self::read_within(document, object, 0, &mut left)
+    }
+
+    fn read_within(
+        document: &Document,
+        object: &Object,
+        depth: usize,
+        left: &mut usize,
+    ) -> Option<Function> {
+        if depth > FUNCTION_DEPTH_MAX || *left == 0 {
             return None;
         }
+        *left -= 1;
         let object = document.resolve(object);
         if let Some(items) = object.as_array() {
             return Some(Function::Each(
                 items
                     .iter()
-                    .filter_map(|item| Function::read(document, item, depth + 1))
+                    .filter_map(|item| Self::read_within(document, item, depth + 1, left))
                     .collect(),
             ));
         }
@@ -362,7 +380,7 @@ impl Function {
                     .map(|items| {
                         items
                             .iter()
-                            .filter_map(|item| Function::read(document, item, depth + 1))
+                            .filter_map(|item| Self::read_within(document, item, depth + 1, left))
                             .collect()
                     })
                     .unwrap_or_default(),
@@ -370,7 +388,9 @@ impl Function {
                 encode: floats(document, dict.get("Encode")),
             }),
             0 => {
-                Samples::read(document, &object).map(|samples| Function::Sampled(Box::new(samples)))
+                let samples = Samples::read(document, &object)?;
+                *left = left.saturating_sub(samples.values.len() / SAMPLES_EACH);
+                Some(Function::Sampled(Box::new(samples)))
             }
             4 => {
                 let Object::Stream(stream) = &object else {
@@ -404,7 +424,8 @@ impl Function {
                 bounds,
                 encode,
             } => {
-                let x = x.clamp(domain[0], domain[1]);
+                // A domain may be written the wrong way round, which `clamp` panics on.
+                let x = x.max(domain[0]).min(domain[1]);
                 let index = bounds
                     .iter()
                     .take_while(|bound| x >= **bound)
@@ -485,7 +506,7 @@ impl Samples {
             .clamp(1, 32) as usize;
         let range = floats(document, dict.get("Range"));
         let outputs = range.len() / 2;
-        if sizes.is_empty() || outputs == 0 || count > SAMPLES_MAX {
+        if sizes.is_empty() || outputs == 0 || count.saturating_mul(outputs) > SAMPLES_MAX {
             return None;
         }
         let domain = pairs(&floats(document, dict.get("Domain")), sizes.len(), |_| {
@@ -603,15 +624,25 @@ pub enum Operation {
     Branch(Vec<Operation>, Option<Vec<Operation>>),
 }
 
-fn parse_block(tokens: &mut std::iter::Peekable<std::vec::IntoIter<String>>) -> Vec<Operation> {
+/// The blocks of a calculator program within one another, past which it is not one.
+const BLOCKS_MAX: usize = 32;
+
+fn parse_block(
+    tokens: &mut std::iter::Peekable<std::vec::IntoIter<String>>,
+    depth: usize,
+) -> Vec<Operation> {
     let mut block = Vec::new();
+    if depth > BLOCKS_MAX {
+        tokens.by_ref().for_each(drop);
+        return block;
+    }
     while let Some(token) = tokens.next() {
         match token.as_str() {
             "{" => {
-                let inner = parse_block(tokens);
+                let inner = parse_block(tokens, depth + 1);
                 if tokens.peek().map(String::as_str) == Some("{") {
                     tokens.next();
-                    let other = parse_block(tokens);
+                    let other = parse_block(tokens, depth + 1);
                     tokens.next();
                     block.push(Operation::Branch(inner, Some(other)));
                 } else {
@@ -643,7 +674,7 @@ fn parse_calculator(program: &[u8]) -> Vec<Operation> {
     if tokens.peek().map(String::as_str) == Some("{") {
         tokens.next();
     }
-    parse_block(&mut tokens)
+    parse_block(&mut tokens, 0)
 }
 
 /// Runs a calculator program on `inputs`. Taking from an empty stack gives no number (NaN),
@@ -659,7 +690,7 @@ fn run_calculator(program: &[Operation], inputs: &[f32]) -> Vec<f32> {
 }
 
 fn execute(program: &[Operation], stack: &mut Vec<f32>, depth: usize) {
-    if depth > 32 {
+    if depth > BLOCKS_MAX {
         return;
     }
     for operation in program {
@@ -718,7 +749,11 @@ fn binary(name: &str, a: f32, b: f32) -> Option<f32> {
         "and" => flag(a != 0.0 && b != 0.0),
         "or" => flag(a != 0.0 || b != 0.0),
         "xor" => flag((a != 0.0) != (b != 0.0)),
-        "bitshift" => ((a as i64) << (b as i64).clamp(-31, 31)) as f32,
+        // To the right when the shift is negative.
+        "bitshift" => match (b as i64).clamp(-31, 31) {
+            left @ 0.. => ((a as i64) << left) as f32,
+            right => ((a as i64) >> -right) as f32,
+        },
         _ => return None,
     })
 }
@@ -807,8 +842,9 @@ fn pop_pair(stack: &mut Vec<f32>) -> (usize, i64) {
 
 fn roll(stack: &mut [f32], (count, shift): (usize, i64)) {
     let start = stack.len().saturating_sub(count);
-    if count > 0 {
-        stack[start..].rotate_right(shift.rem_euclid(count as i64) as usize);
+    let rolled = &mut stack[start..];
+    if !rolled.is_empty() {
+        rolled.rotate_right(shift.rem_euclid(rolled.len() as i64) as usize);
     }
 }
 

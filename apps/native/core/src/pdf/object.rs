@@ -278,9 +278,11 @@ impl<'a> Lexer<'a> {
         // Some writers put several signs or a trailing point.
         let cleaned = text.trim_start_matches(['+', '-']);
         let negative = text.starts_with('-');
+        // Rust reads "inf" and "nan" as numbers, and a PDF has none such.
         let value: f64 = cleaned
             .parse()
             .ok()
+            .filter(|value: &f64| value.is_finite())
             .or_else(|| (cleaned == "." || cleaned.is_empty()).then_some(0.0))?;
         Some(Token::Real(if negative { -value } else { value }))
     }
@@ -423,6 +425,10 @@ enum Place {
     InStream(u32, usize),
 }
 
+/// How many objects are read for one another: a stream for its length, an object for the stream
+/// it is in. A damaged file can make that a loop, or a chain as long as the file.
+const LOADING_MAX: usize = 16;
+
 /// A PDF file in memory: its bytes, where each object is, its trailer, and the objects read so
 /// far.
 pub struct Document {
@@ -432,6 +438,8 @@ pub struct Document {
     cache: std::cell::RefCell<HashMap<u32, Rc<Object>>>,
     /// Object streams decoded once, by their object number.
     object_streams: std::cell::RefCell<HashMap<u32, Rc<ObjectStream>>>,
+    /// The objects being read now, each for the one before it, at most `LOADING_MAX`.
+    loading: std::cell::RefCell<Vec<u32>>,
     pub(super) crypt: Option<super::crypt::Crypt>,
     /// Whether its cross-reference table was unreadable and its objects were found by scanning.
     pub(super) repaired: bool,
@@ -524,6 +532,7 @@ impl Document {
             trailer: Dict::new(),
             cache: Default::default(),
             object_streams: Default::default(),
+            loading: Default::default(),
             crypt: None,
             repaired: false,
         };
@@ -850,12 +859,20 @@ impl Document {
         numbers
     }
 
-    /// Object `number`, read once.
+    /// Object `number`, read once; null when it takes itself to read.
     pub fn get(&self, number: u32) -> Rc<Object> {
         if let Some(known) = self.cache.borrow().get(&number) {
             return known.clone();
         }
+        {
+            let mut loading = self.loading.borrow_mut();
+            if loading.len() >= LOADING_MAX || loading.contains(&number) {
+                return Rc::new(Object::Null);
+            }
+            loading.push(number);
+        }
         let object = Rc::new(self.load(number).unwrap_or(Object::Null));
+        self.loading.borrow_mut().pop();
         self.cache.borrow_mut().insert(number, object.clone());
         object
     }

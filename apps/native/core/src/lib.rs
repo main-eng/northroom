@@ -13,6 +13,7 @@ pub mod colour_picker;
 pub mod columns;
 pub mod commands;
 pub mod compound;
+mod contained;
 pub mod deck;
 pub mod diagnostics;
 pub mod diagram;

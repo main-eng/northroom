@@ -350,7 +350,11 @@ fn read_page_runs(page: &[u8], kind: Kind, runs: &mut Vec<Formatted>) {
     let offsets_end = (count + 1) * 4;
     for index in 0..count {
         let (start, end) = (u32_at(page, index * 4), u32_at(page, index * 4 + 4));
-        let at = usize::from(page[offsets_end + index * entry_length]) * 2;
+        // A damaged page can count more runs than it has room for.
+        let Some(&place) = page.get(offsets_end + index * entry_length) else {
+            break;
+        };
+        let at = usize::from(place) * 2;
         let (style, instructions) = if at == 0 {
             (0, Vec::new())
         } else {
@@ -467,8 +471,10 @@ fn piece_character(document: &[u8], place: u32, index: u32) -> Placed {
     }
 }
 
-/// The first `length` characters of the text, read through the piece table.
+/// The first `length` characters of the text, read through the piece table. A character takes a
+/// byte or two of the document, so there are no more than it has bytes, whatever it says.
 fn read_text(document: &[u8], clx: &[u8], length: usize) -> Result<Vec<Placed>> {
+    let length = length.min(document.len());
     let table = piece_table(clx)?;
     let pieces = table.len().saturating_sub(4) / 12;
     let mut text = Vec::with_capacity(length);

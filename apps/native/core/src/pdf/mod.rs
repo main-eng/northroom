@@ -164,18 +164,32 @@ fn inherited_from(document: &Document, dict: &Dict, inherited: Inherited) -> Inh
     }
 }
 
+/// The most nodes of a page tree that are read. A damaged tree can list itself twice over at
+/// every level.
+const NODES_MAX: usize = 200_000;
+
+/// The pages found so far, and what is known of the tree they are in.
+#[derive(Default)]
+struct Found {
+    pages: Vec<Page>,
+    /// The nodes with others under them that were read. Each is read once.
+    read: std::collections::HashSet<object::Ref>,
+    nodes: usize,
+}
+
 fn collect_pages(
     document: &Document,
     node: &Object,
     inherited: Inherited,
     depth: usize,
-    pages: &mut Vec<Page>,
+    found: &mut Found,
 ) {
     let reference = match node {
         Object::Ref(reference) => Some(*reference),
         _ => None,
     };
-    if depth > TREE_DEPTH_MAX {
+    found.nodes += 1;
+    if depth > TREE_DEPTH_MAX || found.nodes > NODES_MAX {
         return;
     }
     let node = document.resolve(node);
@@ -185,13 +199,16 @@ fn collect_pages(
     let inherited = inherited_from(document, dict, inherited);
     match document.entry(dict, "Kids") {
         Object::Array(kids) => {
+            if reference.is_some_and(|reference| !found.read.insert(reference)) {
+                return;
+            }
             for kid in kids {
-                collect_pages(document, &kid, inherited.clone(), depth + 1, pages);
+                collect_pages(document, &kid, inherited.clone(), depth + 1, found);
             }
         }
         _ => {
             let media = inherited.media.unwrap_or(LETTER);
-            pages.push(Page {
+            found.pages.push(Page {
                 reference,
                 crop: inherited.crop.map_or(media, |crop| intersect(crop, media)),
                 rotate: inherited.rotate.unwrap_or(0).rem_euclid(360) / 90 * 90,
@@ -226,17 +243,17 @@ fn intersect(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
 
 fn pages_of(document: &Document) -> Vec<Page> {
     let catalog = document.entry(&document.trailer, "Root");
-    let mut pages = Vec::new();
+    let mut found = Found::default();
     if let Some(catalog) = catalog.as_dict() {
         collect_pages(
             document,
             catalog.get("Pages").unwrap_or(&Object::Null),
             Inherited::default(),
             0,
-            &mut pages,
+            &mut found,
         );
     }
-    pages
+    found.pages
 }
 
 /// A page's content: its streams joined.
@@ -366,7 +383,7 @@ fn slide_of(document: &Document, page: &Page, number: usize, pictures: &mut Vec<
 /// The pages of a document that lists none in its page tree: every page object in it, each
 /// inheriting from the parents it names, as pdf.js recovers them.
 fn loose_pages(document: &Document) -> Vec<Page> {
-    let mut pages = Vec::new();
+    let mut found = Found::default();
     for number in document.numbers() {
         let object = document.get(number);
         let Some(dict) = object.as_dict() else {
@@ -393,10 +410,10 @@ fn loose_pages(document: &Document) -> Vec<Page> {
             &Object::Ref(object::Ref(number, 0)),
             inherited,
             0,
-            &mut pages,
+            &mut found,
         );
     }
-    pages
+    found.pages
 }
 
 /// Opens a document and finds its pages: through its page tree; else after finding its
@@ -441,6 +458,12 @@ pub fn parse(bytes: Vec<u8>, password: Option<&[u8]>) -> Result<Deck> {
     })
 }
 
+/// What `read` finds in a PDF; a reader that panicked found it damaged.
+fn guarded<T>(read: impl FnOnce() -> Result<T>) -> Result<T> {
+    crate::contained::contained(read)
+        .unwrap_or_else(|| Err(PdfError::Damaged("The PDF could not be read.".into())))
+}
+
 /// Reads the PDF at `path` as a deck of its pages.
 pub fn read(path: &std::path::Path) -> Result<Deck> {
     let bytes = std::fs::read(path)
@@ -455,21 +478,23 @@ pub fn render_layer(
     number: usize,
     layer: usize,
 ) -> Result<Vec<u8>> {
-    let (document, pages) = open_pages(bytes, password)?;
-    let page = pages
-        .get(number)
-        .ok_or_else(|| PdfError::Damaged("The PDF has no such page.".into()))?;
-    let scale = scale_of(page);
-    let (width, height) = page.size();
-    let mut renderer = render::Renderer::new(
-        (width * scale).ceil() as usize,
-        (height * scale).ceil() as usize,
-        layer,
-    );
-    // The thinnest line is a pixel of a high-density display: half a point.
-    renderer.canvas.hairline = (scale / 2.0).max(1.0);
-    run_page(&document, page, &mut renderer, scale);
-    Ok(renderer.canvas.png())
+    guarded(|| {
+        let (document, pages) = open_pages(bytes, password)?;
+        let page = pages
+            .get(number)
+            .ok_or_else(|| PdfError::Damaged("The PDF has no such page.".into()))?;
+        let scale = scale_of(page);
+        let (width, height) = page.size();
+        let mut renderer = render::Renderer::new(
+            (width * scale).ceil() as usize,
+            (height * scale).ceil() as usize,
+            layer,
+        );
+        // The thinnest line is a pixel of a high-density display: half a point.
+        renderer.canvas.hairline = (scale / 2.0).max(1.0);
+        run_page(&document, page, &mut renderer, scale);
+        Ok(renderer.canvas.png())
+    })
 }
 
 /// A glyph of a page's text: what it says and where it is, in page points from the top left.
@@ -510,26 +535,30 @@ impl render::Sink for Reader {
 
 /// Page `number`'s text, glyph by glyph in the order the page shows them.
 pub fn page_text(bytes: Vec<u8>, password: Option<&[u8]>, number: usize) -> Result<Vec<TextGlyph>> {
-    let (document, pages) = open_pages(bytes, password)?;
-    let page = pages
-        .get(number)
-        .ok_or_else(|| PdfError::Damaged("The PDF has no such page.".into()))?;
-    let mut reader = Reader::default();
-    run_page(&document, page, &mut reader, 1.0);
-    Ok(reader.glyphs)
+    guarded(|| {
+        let (document, pages) = open_pages(bytes, password)?;
+        let page = pages
+            .get(number)
+            .ok_or_else(|| PdfError::Damaged("The PDF has no such page.".into()))?;
+        let mut reader = Reader::default();
+        run_page(&document, page, &mut reader, 1.0);
+        Ok(reader.glyphs)
+    })
 }
 
 /// Every page's text, from one reading of the document, for finding across it.
 pub fn document_text(bytes: Vec<u8>, password: Option<&[u8]>) -> Result<Vec<Vec<TextGlyph>>> {
-    let (document, pages) = open_pages(bytes, password)?;
-    Ok(pages
-        .iter()
-        .map(|page| {
-            let mut reader = Reader::default();
-            run_page(&document, page, &mut reader, 1.0);
-            reader.glyphs
-        })
-        .collect())
+    guarded(|| {
+        let (document, pages) = open_pages(bytes, password)?;
+        Ok(pages
+            .iter()
+            .map(|page| {
+                let mut reader = Reader::default();
+                run_page(&document, page, &mut reader, 1.0);
+                reader.glyphs
+            })
+            .collect())
+    })
 }
 
 /// A link on a page: where it sits, in page points from the top left, and where it leads.
@@ -556,34 +585,36 @@ fn shown_frame(matrix: Matrix, [x0, y0, x1, y1]: [f64; 4]) -> Rect {
 
 /// Page `number`'s links.
 pub fn page_links(bytes: Vec<u8>, password: Option<&[u8]>, number: usize) -> Result<Vec<Link>> {
-    let (document, pages) = open_pages(bytes, password)?;
-    let page = pages
-        .get(number)
-        .ok_or_else(|| PdfError::Damaged("The PDF has no such page.".into()))?;
-    let numbers: std::collections::HashMap<object::Ref, usize> = pages
-        .iter()
-        .enumerate()
-        .filter_map(|(index, page)| Some((page.reference?, index)))
-        .collect();
-    let matrix = page.matrix(1.0);
-    let links = page
-        .annotations
-        .as_array()
-        .unwrap_or(&[])
-        .iter()
-        .filter_map(|annotation| {
-            let annotation = document.resolve(annotation);
-            let dict = annotation.as_dict()?;
-            if document.entry(dict, "Subtype").as_name() != Some("Link") {
-                return None;
-            }
-            Some(Link {
-                frame: shown_frame(matrix, read_box(&document, dict.get("Rect")?)?),
-                target: links::target_of(&document, dict, &numbers)?,
+    guarded(|| {
+        let (document, pages) = open_pages(bytes, password)?;
+        let page = pages
+            .get(number)
+            .ok_or_else(|| PdfError::Damaged("The PDF has no such page.".into()))?;
+        let numbers: std::collections::HashMap<object::Ref, usize> = pages
+            .iter()
+            .enumerate()
+            .filter_map(|(index, page)| Some((page.reference?, index)))
+            .collect();
+        let matrix = page.matrix(1.0);
+        let links = page
+            .annotations
+            .as_array()
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|annotation| {
+                let annotation = document.resolve(annotation);
+                let dict = annotation.as_dict()?;
+                if document.entry(dict, "Subtype").as_name() != Some("Link") {
+                    return None;
+                }
+                Some(Link {
+                    frame: shown_frame(matrix, read_box(&document, dict.get("Rect")?)?),
+                    target: links::target_of(&document, dict, &numbers)?,
+                })
             })
-        })
-        .collect();
-    Ok(links)
+            .collect();
+        Ok(links)
+    })
 }
 
 /// The bytes of encoded picture `picture` on page `number`.
@@ -593,15 +624,17 @@ pub fn extract_picture(
     number: usize,
     picture: usize,
 ) -> Result<Vec<u8>> {
-    let (document, pages) = open_pages(bytes, password)?;
-    let page = pages
-        .get(number)
-        .ok_or_else(|| PdfError::Damaged("The PDF has no such page.".into()))?;
-    let mut extractor = render::Extractor::new(picture);
-    run_page(&document, page, &mut extractor, 1.0);
-    extractor
-        .found
-        .ok_or_else(|| PdfError::Damaged("The page has no such picture.".into()))
+    guarded(|| {
+        let (document, pages) = open_pages(bytes, password)?;
+        let page = pages
+            .get(number)
+            .ok_or_else(|| PdfError::Damaged("The PDF has no such page.".into()))?;
+        let mut extractor = render::Extractor::new(picture);
+        run_page(&document, page, &mut extractor, 1.0);
+        extractor
+            .found
+            .ok_or_else(|| PdfError::Damaged("The page has no such picture.".into()))
+    })
 }
 
 #[cfg(test)]

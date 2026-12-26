@@ -244,7 +244,8 @@ fn colour_on() {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         };
-        let runs = colour(&text, language, look).map(Arc::new);
+        let runs = crate::contained::contained(|| colour(&text, language, look));
+        let runs = runs.flatten().map(Arc::new);
         {
             let mut blocks = BLOCKS.relock();
             blocks.keep((look, language, text), runs);

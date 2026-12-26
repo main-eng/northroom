@@ -529,7 +529,7 @@ fn usd_mesh(block: &str, materials: &HashMap<String, [f32; 3]>) -> Mesh {
             .map(|index| *index as u32)
             .collect();
         fan(&corners, &mut mesh.triangles);
-        at += count;
+        at = at.saturating_add(count);
     }
     let bound = block
         .find("rel material:binding = <")

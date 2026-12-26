@@ -208,7 +208,7 @@ impl<'a> Compound<'a> {
             listed.extend((0..per_sector).filter_map(|index| u32_at(sector, index * 4)));
             extension = u32_at(sector, per_sector * 4).unwrap_or(END_OF_CHAIN);
         }
-        let mut table = Vec::with_capacity(count * self.sector / 4);
+        let mut table = Vec::new();
         for &id in listed.iter().take(count) {
             let sector = self.sector_bytes(id)?;
             table.extend(
@@ -253,7 +253,7 @@ impl<'a> Compound<'a> {
     }
 
     fn small_chain_bytes(&self, start: u32, size: usize) -> Result<Vec<u8>> {
-        let mut bytes = Vec::with_capacity(size);
+        let mut bytes = Vec::with_capacity(size.min(self.small_store.len()));
         for id in Self::chain(&self.small_table, start)? {
             let from = id as usize * self.small_sector;
             let Some(sector) = self.small_store.get(from..from + self.small_sector) else {

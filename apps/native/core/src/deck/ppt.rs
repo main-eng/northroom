@@ -603,14 +603,21 @@ fn body_of(text: &Text) -> Body {
     }
 }
 
+/// The containers within one another that shapes are looked for in: more than groups in groups
+/// come to.
+const NESTED_MAX: usize = 64;
+
 /// Every shape container under `data`, through groups and the drawing's own containers.
-fn shape_containers<'a>(data: &'a [u8], found: &mut Vec<&'a [u8]>) {
+fn shape_containers<'a>(data: &'a [u8], depth: usize, found: &mut Vec<&'a [u8]>) {
+    if depth > NESTED_MAX {
+        return;
+    }
     for record in children(data) {
         if record.kind == SHAPE_CONTAINER {
             found.push(record.data);
         }
         if record.container {
-            shape_containers(record.data, found);
+            shape_containers(record.data, depth + 1, found);
         }
     }
 }
@@ -618,7 +625,7 @@ fn shape_containers<'a>(data: &'a [u8], found: &mut Vec<&'a [u8]>) {
 fn read_slide(stream: &[u8], place: usize, texts: &[Text]) -> Slide {
     let mut containers = Vec::new();
     if let Some(slide) = record_at(stream, place).filter(|record| record.kind == SLIDE) {
-        shape_containers(slide.data, &mut containers);
+        shape_containers(slide.data, 0, &mut containers);
     }
     let items = containers
         .into_iter()

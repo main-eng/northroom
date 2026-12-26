@@ -975,14 +975,15 @@ struct RawAttribute<'a> {
     length: usize,
 }
 
+/// How long the attribute name at the start of `text` is.
+fn name_length(text: &str) -> usize {
+    text.find(|character| is_js_space(character) || character == '=' || character == '/')
+        .unwrap_or(text.len())
+}
+
 /// `([^\s=/]+)\s*=\s*(?:"([^"]*)"|'([^']*)')` matched at the start of `text`.
 fn match_attribute(text: &str) -> Option<RawAttribute<'_>> {
-    let is_name = |character: char| !is_js_space(character) && character != '=' && character != '/';
-    let name_length: usize = text
-        .chars()
-        .take_while(|&character| is_name(character))
-        .map(char::len_utf8)
-        .sum();
+    let name_length = name_length(text);
     if name_length == 0 {
         return None;
     }
@@ -1002,16 +1003,20 @@ fn match_attribute(text: &str) -> Option<RawAttribute<'_>> {
 }
 
 /// Every match of `([^\s=/]+)\s*=\s*(?:"([^"]*)"|'([^']*)')` in order; a repeated name replaces
-/// the earlier value.
+/// the earlier value. A name with no value is passed over whole: what follows it is the same
+/// from any of its letters.
 fn read_attributes(source: &str) -> Result<Vec<(String, String)>> {
     let mut attributes: Vec<(String, String)> = Vec::new();
     let mut at = 0;
     while at < source.len() {
         let rest = &source[at..];
         let Some(attribute) = match_attribute(rest) else {
-            at += rest.chars().next().map_or(1, char::len_utf8);
+            at += name_length(rest).max(rest.chars().next().map_or(1, char::len_utf8));
             continue;
         };
+        if attributes.len() >= ATTRIBUTES_MAX {
+            return fail("An element has too many attributes.");
+        }
         let value = decode_entities(attribute.value)?;
         set_by_name(&mut attributes, attribute.name.to_owned(), value);
         at += attribute.length;
@@ -1041,6 +1046,12 @@ fn find_tag_end(bytes: &[u8], tag_start: usize) -> Result<usize> {
     }
     fail(format!("Unclosed tag at offset {tag_start}."))
 }
+
+/// The elements within one another, past which a part is refused: every reader goes down them
+/// in calls of its own. It is what libxml2, which most programs read XML with, takes.
+const NESTED_MAX: usize = 256;
+/// The attributes of one element, past which a part is refused.
+const ATTRIBUTES_MAX: usize = 1_000;
 
 /// Parser state: the open elements, innermost last, and the root once closed.
 struct XmlParser<'a> {
@@ -1139,6 +1150,10 @@ impl XmlParser<'_> {
         };
         if self_closing {
             self.place(element);
+        } else if self.open.len() >= NESTED_MAX {
+            return fail(format!(
+                "Elements are nested too deep at offset {tag_start}."
+            ));
         } else {
             self.open.push(element);
         }

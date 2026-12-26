@@ -179,6 +179,11 @@ impl Kind {
 /// Reads the file at `path` as `kind`. `measure` sets text where a document is laid out into
 /// pages.
 pub fn read(path: &Path, kind: Kind, measure: &mut crate::dialog::layout::Measure) -> Result<Deck> {
+    crate::contained::contained(|| read_as(path, kind, measure))
+        .unwrap_or_else(|| Err(ReadError::Damaged("The file could not be read.".into())))
+}
+
+fn read_as(path: &Path, kind: Kind, measure: &mut crate::dialog::layout::Measure) -> Result<Deck> {
     match kind {
         Kind::Presentation => pptx::read(path),
         Kind::LegacyPresentation => ppt::read(path),

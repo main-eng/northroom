@@ -136,6 +136,9 @@ fn decompress(input: &[u8], capacity: usize) -> Result<Vec<u8>> {
             return fail("A chunk runs past its buffer.");
         };
         out.extend(lz4_block(chunk, capacity)?);
+        if out.len() > ITEMS_MAX {
+            return fail("A compressed buffer is larger than this reader reads.");
+        }
         at += 4 + size;
     }
     Ok(out)
@@ -285,6 +288,30 @@ struct PathTree<'a> {
     tokens: &'a [String],
 }
 
+/// The most the paths' texts take together: each holds the whole of the one it is under.
+const PATHS_BYTES_MAX: usize = 256 * 1024 * 1024;
+
+/// The items walked so far, and the bytes of their paths.
+struct Walked {
+    items: Vec<bool>,
+    bytes: usize,
+}
+
+impl Walked {
+    /// Notes that item `index` is come to, with its path's `text`. An item is one path's, so one
+    /// come to again is a loop, and the paths together take at most `PATHS_BYTES_MAX`.
+    fn come_to(&mut self, index: usize, text: &str) -> Result<()> {
+        if std::mem::replace(&mut self.items[index], true) {
+            return fail("The paths' tree loops.");
+        }
+        self.bytes += text.len();
+        if self.bytes > PATHS_BYTES_MAX {
+            return fail("The paths are longer than this reader reads.");
+        }
+        Ok(())
+    }
+}
+
 impl PathTree<'_> {
     /// The text of item `index` under `parent`.
     fn text_of(&self, index: usize, parent: &str) -> String {
@@ -308,7 +335,8 @@ impl PathTree<'_> {
         start: (usize, String),
         paths: &mut [String],
         pending: &mut Vec<(usize, String)>,
-    ) {
+        walked: &mut Walked,
+    ) -> Result<()> {
         let (mut index, mut parent) = start;
         while index
             < self
@@ -318,6 +346,7 @@ impl PathTree<'_> {
                 .min(self.elements.len())
         {
             let text = self.text_of(index, &parent);
+            walked.come_to(index, &text)?;
             if let Some(slot) = paths.get_mut(self.indexes[index] as usize) {
                 slot.clone_from(&text);
             }
@@ -329,10 +358,11 @@ impl PathTree<'_> {
             if child {
                 parent = text;
             } else if !sibling {
-                return;
+                return Ok(());
             }
             index += 1;
         }
+        Ok(())
     }
 }
 
@@ -351,11 +381,12 @@ fn read_paths(bytes: &[u8], at: usize, tokens: &[String]) -> Result<Vec<String>>
     };
     let mut paths = vec![String::new(); total];
     let mut pending: Vec<(usize, String)> = vec![(0, String::new())];
+    let mut walked = Walked {
+        items: vec![false; tree.indexes.len()],
+        bytes: 0,
+    };
     while let Some(start) = pending.pop() {
-        if pending.len() > ITEMS_MAX {
-            return fail("The paths' tree loops.");
-        }
-        tree.walk(start, &mut paths, &mut pending);
+        tree.walk(start, &mut paths, &mut pending, &mut walked)?;
     }
     Ok(paths)
 }

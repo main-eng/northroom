@@ -9,8 +9,8 @@
 use crate::compound::{Compound, Patch};
 use crate::sheets::spreadsheet::{self, Alignment, Cell, Sheet, Workbook};
 use crate::sheets::workbook::{
-    built_in_format, format_number, is_date_code, place_at, DateSystem, Result, WorkbookError,
-    COLUMN_LIMIT, ROW_LIMIT,
+    built_in_format, format_number, is_date_code, place_at, DateSystem, Result, Spread,
+    WorkbookError, COLUMN_LIMIT, ROW_LIMIT,
 };
 
 /// Record types read.
@@ -113,7 +113,8 @@ struct Strings<'a> {
 
 impl Strings<'_> {
     fn bytes(&mut self, count: usize) -> Vec<u8> {
-        let mut taken = Vec::with_capacity(count);
+        // Not made `count` long first: a damaged file can ask for more than there is.
+        let mut taken = Vec::new();
         while taken.len() < count {
             let Some(part) = self.parts.get(self.part) else {
                 break;
@@ -128,6 +129,15 @@ impl Strings<'_> {
             self.at = end;
         }
         taken
+    }
+
+    /// Whether every part is read to its end.
+    fn is_over(&self) -> bool {
+        self.parts
+            .iter()
+            .enumerate()
+            .skip(self.part)
+            .all(|(index, part)| index == self.part && self.at >= part.len())
     }
 
     /// `count` characters, single-byte or UTF-16 as `wide` says. A character run that crosses
@@ -157,10 +167,7 @@ impl Strings<'_> {
     /// An `XLUnicodeRichExtendedString`: a count, flags, then its characters, skipping the
     /// formatting runs and phonetic data after them.
     fn rich(&mut self) -> String {
-        let count = {
-            let two = self.bytes(2);
-            usize::from(u16::from_le_bytes([two[0], *two.get(1).unwrap_or(&0)]))
-        };
+        let count = usize::from(u16_at(&self.bytes(2), 0));
         let flags = self.bytes(1).first().copied().unwrap_or(0);
         let runs = if flags & 0x08 != 0 {
             usize::from(u16_at(&self.bytes(2), 0))
@@ -223,6 +230,10 @@ impl Globals {
         if u16_at(first.data(), 0) != BIFF8 {
             return fail("The workbook is older than Excel 97.");
         }
+        // What follows is encrypted, all but each record's kind and length.
+        if found.iter().any(|record| record.kind == FILE_PASSWORD) {
+            return fail("The workbook needs a password.");
+        }
         for record in &found {
             globals.take(record);
         }
@@ -246,8 +257,9 @@ impl Globals {
                     part: 0,
                     at: 8,
                 };
-                self.strings = (0..count.min(ROW_LIMIT as usize))
-                    .map(|_| strings.rich())
+                // A damaged count can be of more strings than there are.
+                self.strings = std::iter::from_fn(|| (!strings.is_over()).then(|| strings.rich()))
+                    .take(count.min(ROW_LIMIT as usize))
                     .collect();
             }
             FORMAT => self
@@ -331,6 +343,7 @@ struct Reading<'a> {
     widths: Vec<(usize, usize, f64)>,
     /// A formula whose text result follows in the next record.
     pending: Option<(usize, usize, u16)>,
+    spread: Spread,
 }
 
 impl Reading<'_> {
@@ -357,6 +370,9 @@ impl Reading<'_> {
         }
         if self.rows.len() <= row {
             self.rows.resize(row + 1, Vec::new());
+        }
+        if !self.spread.takes(self.rows[row].len(), column) {
+            return;
         }
         place_at(
             &mut self.rows[row],
@@ -469,6 +485,7 @@ fn read_sheet(stream: &[u8], listed: &Listed, globals: &Globals) -> Sheet {
         columns: 0,
         widths: Vec::new(),
         pending: None,
+        spread: Spread::default(),
     };
     for record in records(stream, listed.start).iter().skip(1) {
         reading.take(record);

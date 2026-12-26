@@ -202,13 +202,10 @@ fn keeps_frames() -> bool {
 }
 
 fn run(path: &Path, shared: &Shared) {
-    let drawn = Drawing::open(path);
-    let mut drawing = match drawn {
-        Ok(drawing) => drawing,
-        Err(why) => {
-            fail(shared, path, &why);
-            return;
-        }
+    let mut drawing = match crate::contained::contained(|| Drawing::open(path)) {
+        Some(Ok(drawing)) => drawing,
+        Some(Err(why)) => return fail(shared, path, &why),
+        None => return fail(shared, path, "its reader stopped"),
     };
     let mut last = Instant::now();
     while let Some(work) = next_work(shared, &mut last) {

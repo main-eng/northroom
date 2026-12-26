@@ -886,7 +886,11 @@ fn work() {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         };
-        let written = write_picture(&job.path, &job.source, &job.folder, &job.file, &job.prefix);
+        // One picture that stops its reader is that picture's loss, not every later one's.
+        let written = crate::contained::contained(|| {
+            write_picture(&job.path, &job.source, &job.folder, &job.file, &job.prefix)
+        })
+        .unwrap_or_else(|| Err("its reader stopped".into()));
         {
             let mut queue = QUEUE.relock();
             let queue = queue.get_or_insert_with(Queue::default);

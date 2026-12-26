@@ -55,8 +55,10 @@ impl Anchor {
                 width,
                 height,
             } => (
-                from.row + cells(from.down + height, EXCEL_ROW_POINTS),
-                from.column + cells(from.across + width, EXCEL_COLUMN_POINTS),
+                from.row
+                    .saturating_add(cells(from.down + height, EXCEL_ROW_POINTS)),
+                from.column
+                    .saturating_add(cells(from.across + width, EXCEL_COLUMN_POINTS)),
             ),
             Anchor::Fixed {
                 x,

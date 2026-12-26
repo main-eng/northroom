@@ -400,9 +400,10 @@ fn draw_as_wanted() {
     };
     loop {
         let version = next_wanted(shared);
-        match crate::model::still::draw(&version.path) {
-            Ok(png) => drawn(&version, &png),
-            Err(why) => failed(&version, &why.0),
+        match crate::contained::contained(|| crate::model::still::draw(&version.path)) {
+            Some(Ok(png)) => drawn(&version, &png),
+            Some(Err(why)) => failed(&version, &why.0),
+            None => failed(&version, "its reader stopped"),
         }
         if take_changed() {
             (shared.changed)();

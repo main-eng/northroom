@@ -1225,7 +1225,7 @@ impl<'a, S: Sink> Interpreter<'a, S> {
     /// A soft mask's transfer function (`TR`), sampled at each mask value; `None` for the
     /// identity.
     fn mask_transfer(&self, dict: &Dict) -> Option<[u8; 256]> {
-        let function = Function::read(self.document, dict.get("TR")?, 0)?;
+        let function = Function::read(self.document, dict.get("TR")?)?;
         Some(std::array::from_fn(|value| {
             let out = function.evaluate(&[value as f32 / 255.0]);
             (out.first().copied().unwrap_or(0.0).clamp(0.0, 1.0) * 255.0).round() as u8

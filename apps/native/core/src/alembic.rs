@@ -11,6 +11,8 @@
 //! normals and UVs the file gives (normals are worked out from the faces), and the older HDF5
 //! layout, which Alembic stopped writing by default in 2013.
 
+use std::collections::HashSet;
+
 /// Why an Alembic file can't be read; the words are for logs and tests.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AlembicError(pub String);
@@ -28,6 +30,8 @@ const DATA_BIT: u64 = 1 << 63;
 const SAMPLE_KEY_BYTES: usize = 16;
 /// How deep objects and compounds are followed; deeper is a loop or damage.
 const DEPTH_MAX: usize = 64;
+/// The most bytes of meshes read from one file.
+const SHAPES_BYTES_MAX: usize = 1 << 30;
 /// The most children a group is read with.
 const CHILDREN_MAX: usize = 1_000_000;
 /// The archive group's child holding the root object.
@@ -208,26 +212,58 @@ fn read_geometry(bytes: &[u8], at: usize) -> Option<Shape> {
     })
 }
 
-/// The meshes under the object group at `at`, its own first.
-fn read_object(bytes: &[u8], at: usize, depth: usize, shapes: &mut Vec<Shape>) {
-    if depth > DEPTH_MAX {
-        return;
-    }
-    let found = children(bytes, at);
-    if let Some(Child::Group(own)) = found.first().copied() {
+/// What is read of an archive so far: its object groups, each of which is one object's, and how
+/// many bytes its meshes took. A damaged file can list one group or one mesh many times over.
+#[derive(Default)]
+struct Read {
+    objects: HashSet<usize>,
+    bytes: usize,
+    shapes: Vec<Shape>,
+}
+
+impl Read {
+    /// Reads the meshes among the properties at `own`.
+    fn take_meshes(&mut self, bytes: &[u8], own: usize) {
         for (property, child) in properties(bytes, own) {
             if let (COMPOUND, ".geom", Child::Group(geometry)) =
                 (property.kind, property.name.as_str(), child)
             {
-                shapes.extend(read_geometry(bytes, geometry));
+                self.take(bytes, geometry);
             }
         }
+    }
+
+    /// Reads the mesh at `geometry` while all of them fit in `SHAPES_BYTES_MAX`.
+    fn take(&mut self, bytes: &[u8], geometry: usize) {
+        if self.bytes > SHAPES_BYTES_MAX {
+            return;
+        }
+        let Some(shape) = read_geometry(bytes, geometry) else {
+            return;
+        };
+        self.bytes += size_of_val(&shape.points[..])
+            + size_of_val(&shape.counts[..])
+            + size_of_val(&shape.corners[..]);
+        if self.bytes <= SHAPES_BYTES_MAX {
+            self.shapes.push(shape);
+        }
+    }
+}
+
+/// The meshes under the object group at `at`, its own first.
+fn read_object(bytes: &[u8], at: usize, depth: usize, read: &mut Read) {
+    if depth > DEPTH_MAX || read.bytes > SHAPES_BYTES_MAX || !read.objects.insert(at) {
+        return;
+    }
+    let found = children(bytes, at);
+    if let Some(Child::Group(own)) = found.first().copied() {
+        read.take_meshes(bytes, own);
     }
     // The children between the properties and the headers are objects.
     let inner = found.len().saturating_sub(1);
     for child in found.iter().take(inner).skip(1) {
         if let Child::Group(object) = child {
-            read_object(bytes, *object, depth + 1, shapes);
+            read_object(bytes, *object, depth + 1, read);
         }
     }
 }
@@ -241,9 +277,12 @@ pub fn read_shapes(bytes: &[u8]) -> Result<Vec<Shape>> {
     let Some(Child::Group(object)) = children(bytes, root).get(ROOT_OBJECT).copied() else {
         return fail("The Alembic file has no root object.");
     };
-    let mut shapes = Vec::new();
-    read_object(bytes, object, 0, &mut shapes);
-    Ok(shapes)
+    let mut read = Read::default();
+    read_object(bytes, object, 0, &mut read);
+    if read.bytes > SHAPES_BYTES_MAX {
+        return fail("The Alembic file's meshes are larger than this reader reads.");
+    }
+    Ok(read.shapes)
 }
 
 #[cfg(test)]

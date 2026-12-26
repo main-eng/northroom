@@ -400,7 +400,14 @@ fn jbig2(data: &[u8], parameters: &Dict, document: Option<&Document>) -> Result<
     let settings = hayro_jbig2::DecodeSettings::default();
     let globals_data = match (parameters.get("JBIG2Globals"), document) {
         (Some(globals), Some(document)) => match document.resolve(globals) {
-            Object::Stream(stream) => document.stream_data(&stream).ok(),
+            // Segments compressed as an image that shares segments would have no end.
+            Object::Stream(stream)
+                if filters(&stream, Some(document))
+                    .iter()
+                    .all(|(name, _)| name != "JBIG2Decode") =>
+            {
+                document.stream_data(&stream).ok()
+            }
             _ => None,
         },
         _ => None,
