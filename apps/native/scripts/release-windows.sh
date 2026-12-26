@@ -10,7 +10,8 @@
 #     scripts/release-windows.sh <output folder>
 #
 #   scripts/release-windows.sh --unsigned <output folder>
-#     Skips signing, for CI and dry runs. Output is marked NOT-FOR-RELEASE.
+#     Skips signing. The setup may be released; native-windows.yml is marked NOT-FOR-RELEASE,
+#     since an unsigned app would download every update and refuse it.
 #
 # Where the files go and what this can't check: DECISIONS.md, ADR-0010.
 set -eu
@@ -91,8 +92,8 @@ YML
 say "ok    $setup ($size bytes) and native-windows.yml"
 
 if [ "$mode" = unsigned ]; then
-  for file in "$out/$setup" "$out/native-windows.yml"; do mv "$file" "$file.NOT-FOR-RELEASE"; done
-  say "unsigned: the setup and channel file are marked NOT-FOR-RELEASE"
+  mv "$out/native-windows.yml" "$out/native-windows.yml.NOT-FOR-RELEASE"
+  say "unsigned: upload $setup alone; the channel file is marked NOT-FOR-RELEASE (DECISIONS.md, ADR-0010)"
 else
   say "Done. Upload $setup and native-windows.yml to the newest release, beside the other platforms' files (DECISIONS.md, ADR-0010)."
 fi
