@@ -788,9 +788,10 @@ pub enum Answered {
 
 /// Answers what the agent of terminal `number` asks with row `index` of those the list
 /// shows for it while `typed` is in the message box: a choice it gave with a request for
-/// leave, or an answer to the question it asks now (`screen::OnScreen::answer`).
-pub fn conversation_answer(number: u64, index: usize, typed: &str) -> Answered {
-    let answer = screen::shown(number, |shown| shown.answer(index, typed));
+/// leave, or an answer to the question it asks now. `chosen` is whether the person went to
+/// that row themself (`screen::OnScreen::answer`).
+pub fn conversation_answer(number: u64, index: usize, typed: &str, chosen: bool) -> Answered {
+    let answer = screen::shown(number, |shown| shown.answer(index, typed, chosen));
     let Some((picked, order)) = answer else {
         return Answered::Nothing;
     };

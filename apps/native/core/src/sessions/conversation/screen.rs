@@ -35,7 +35,9 @@ use crate::board::ffi::{lent_card, rect, LentCard, NrCardMark};
 use crate::board::Frame;
 use crate::ffi::{interface_language, with_shown, NrRect};
 use crate::sessions::history::{opens_with, SWITCHED_ON};
-use crate::sessions::history::{Kind, Live, Log, Part, Reading, Setting, Sub, SubState, Wants};
+use crate::sessions::history::{
+    Choice, Kind, Live, Log, Part, Reading, Setting, Sub, SubState, Wants,
+};
 use crate::strings;
 use crate::terminal::activity::Activity;
 use crate::terminal::agent::Agent;
@@ -224,6 +226,15 @@ pub(super) struct TrayShown<'a> {
 /// A view's `width` × `height`, the room at its bottom where the status line goes taken off
 /// the height.
 type Room = (f64, f64);
+
+/// What row `index` of the `choices` for leave answers with: a choice's id, or none for the row
+/// that cancels, where there is one (`commands::needs_cancel`). `None` past the last.
+fn leave_at(choices: &[Choice], index: usize) -> Option<Option<String>> {
+    match index.checked_sub(usize::from(commands::needs_cancel(choices))) {
+        None => Some(None),
+        Some(row) => choices.get(row).map(|choice| Some(choice.id.clone())),
+    }
+}
 
 impl OnScreen {
     fn of(held: Held) -> Self {
@@ -713,7 +724,11 @@ impl OnScreen {
     /// bridge, once there is an answer to tell. Leave is answered by the choice picked; a
     /// question by the answer picked, and the agent is told once the last one has an answer
     /// (`questions`).
-    pub fn answer(&mut self, index: usize, typed: &str) -> (Picked, Option<Order>) {
+    ///
+    /// `chosen` is whether the person went to that row themself. Leave is not given by Return
+    /// after words when they did not: "no, stop" is not a yes, and nor is a message that was
+    /// being typed when the agent asked.
+    pub fn answer(&mut self, index: usize, typed: &str, chosen: bool) -> (Picked, Option<Order>) {
         let Some(asks) = self.live.asks.first() else {
             return (Picked::Nothing, None);
         };
@@ -722,20 +737,14 @@ impl OnScreen {
         }
         let request = asks.request.clone();
         match &asks.wants {
-            Wants::Leave(choices) => {
-                let cancel = usize::from(commands::needs_cancel(choices));
-                let option = match index.checked_sub(cancel) {
-                    None => None,
-                    Some(row) => {
-                        let Some(choice) = choices.get(row) else {
-                            return (Picked::Nothing, None);
-                        };
-                        Some(choice.id.clone())
-                    }
-                };
-                let order = Order::Answer { request, option };
-                (Picked::Next { in_words: false }, Some(order))
-            }
+            Wants::Leave(_) if !chosen && !typed.trim().is_empty() => (Picked::Nothing, None),
+            Wants::Leave(choices) => match leave_at(choices, index) {
+                Some(option) => {
+                    let order = Order::Answer { request, option };
+                    (Picked::Next { in_words: false }, Some(order))
+                }
+                None => (Picked::Nothing, None),
+            },
             Wants::Answers(questions) => {
                 match self
                     .answering
@@ -2529,10 +2538,10 @@ mod tests {
         let menu = shown.menu(("", Offers::Listed), Place::TOP, 400.0).unwrap();
         assert_eq!((menu.lit, menu.rows.len(), menu.asked), (0, 2, true));
         assert_eq!(
-            shown.answer(1, "").1,
+            shown.answer(1, "", false).1,
             Some(Order::SignIn("api-key".to_owned()))
         );
-        assert_eq!(shown.answer(2, "").1, None);
+        assert_eq!(shown.answer(2, "", false).1, None);
 
         // Signing out is ordered of the bridge while the agent offers it, and said otherwise.
         let said = Order::Say {
@@ -2690,21 +2699,21 @@ mod tests {
             .unwrap();
         assert_eq!((menu.lit, menu.rows.len()), (0, 2));
         assert_eq!(
-            shown.answer(0, "").1,
+            shown.answer(0, "", false).1,
             Some(Order::Answer {
                 request: 1.into(),
                 option: None
             })
         );
         assert_eq!(
-            shown.answer(1, "").1,
+            shown.answer(1, "", false).1,
             Some(Order::Answer {
                 request: 1.into(),
                 option: Some("always".into())
             })
         );
         shown.live.asks[0].request = 2.into();
-        assert_eq!(shown.answer(1, "").1, None);
+        assert_eq!(shown.answer(1, "", false).1, None);
         assert_eq!(
             shown
                 .menu(
@@ -2719,6 +2728,34 @@ mod tests {
                 .lit,
             0
         );
+    }
+
+    #[test]
+    fn words_in_the_box_give_no_leave_unless_the_person_went_to_the_choice() {
+        use crate::sessions::history::{Ask, Choice};
+        let mut shown = OnScreen::of((Agent::Claude, "one".to_owned()));
+        shown.live.asks.push(Ask {
+            request: 1.into(),
+            title: "rm -rf build".into(),
+            wants: Wants::Leave(vec![Choice {
+                id: "once".into(),
+                name: "Allow".into(),
+                allows_once: true,
+            }]),
+            step: None,
+            by: None,
+        });
+        shown.across = 500.0;
+        shown
+            .menu(("no, stop", Offers::Listed), Place::TOP, 400.0)
+            .expect("what it asks is listed");
+        let given = Some(Order::Answer {
+            request: 1.into(),
+            option: Some("once".into()),
+        });
+        assert_eq!(shown.answer(0, "no, stop", false), (Picked::Nothing, None));
+        assert_eq!(shown.answer(0, "no, stop", true).1, given);
+        assert_eq!(shown.answer(0, " ", false).1, given);
     }
 
     /// A conversation whose agent asks which file, answered by one it offers or in words, in
@@ -2766,14 +2803,14 @@ mod tests {
         // The files in place of the answers, and no answer goes from a row of them.
         assert_eq!(listed(&mut shown, "see @no", Offers::Listed), (false, 1));
         assert_eq!(shown.offers("see @no").0[0].name, "notes.md");
-        assert_eq!(shown.answer(0, "see @no"), (Picked::Nothing, None));
+        assert_eq!(shown.answer(0, "see @no", false), (Picked::Nothing, None));
         // A name nothing is like, or the list put away with Escape, leaves the question.
         assert_eq!(listed(&mut shown, "see @zzz", Offers::Listed), (true, 2));
         assert_eq!(listed(&mut shown, "see @no", Offers::PutAway), (true, 2));
         // Typed out, the question is back with what is typed as an answer of its own.
         let typed = "see @notes.md ";
         assert_eq!(listed(&mut shown, typed, Offers::Listed), (true, 2));
-        let (picked, order) = shown.answer(1, typed);
+        let (picked, order) = shown.answer(1, typed, false);
         assert_eq!(picked, Picked::Next { in_words: true });
         assert_eq!(
             order,

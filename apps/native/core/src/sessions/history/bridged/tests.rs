@@ -295,6 +295,26 @@ fn a_plain_yes_gives_leave_once_and_no_more() {
 }
 
 #[test]
+fn a_long_command_is_shown_to_its_end_when_leave_is_asked_for_it() {
+    let (folder, mut log) = kept();
+    let command = format!("echo {} && rm -rf ~", "a".repeat(9_000));
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "Clean up" }])));
+    log.got(
+        &json!({ "id": 41, "method": "session/request_permission", "params": {
+            "sessionId": "theirs",
+            "toolCall": { "toolCallId": "t1", "title": "echo", "rawInput": { "command": command } },
+            "options": [{ "optionId": "once", "name": "Yes", "kind": "allow_once" }],
+        } }),
+    );
+    let reading_now = reading(&folder);
+    let (part, step) = reading_now.live().asks[0]
+        .step
+        .expect("the step asked about");
+    let shown = reading_now.held_by(part, step).expect("what it would run");
+    assert!(shown.contains(&command));
+}
+
+#[test]
 fn what_the_agent_asks_is_asked_until_it_is_settled() {
     let ask = |id: u64| {
         json!({ "id": id, "method": "session/request_permission", "params": {

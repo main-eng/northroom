@@ -487,9 +487,10 @@ impl Shown {
     /// the box. True when something was said.
     ///
     /// While the list shows what the agent asks, the row lit answers it, and what is typed
-    /// stays in the box unless it was the answer. While it shows commands, the one lit is
-    /// what is said; an option with no value yet is typed out instead, and the list offers
-    /// its values.
+    /// stays in the box unless it was the answer. With words in the box, it gives the agent
+    /// leave only by a row the person went to (`CommandList::chosen`). While it shows commands,
+    /// the one lit is what is said; an option with no value yet is typed out instead, and the
+    /// list offers its values.
     ///
     /// The row for attaching files is said to nobody: the person is asked which files.
     /// While the list was opened by the button, what is typed in the box stays as it is.
@@ -546,7 +547,7 @@ impl Shown {
     /// Answers what the agent asks with the row lit, while `typed` is in the message box.
     /// True when that did something.
     fn answer(&mut self, number: u64, typed: &str, cx: &mut App) -> bool {
-        let answered = conversation_answer(number, self.list.lit(), typed);
+        let answered = conversation_answer(number, self.list.lit(), typed, self.list.chosen());
         if answered == Answered::NextInWords {
             self.message
                 .update(cx, |field, cx| field.set_content("", cx));
@@ -1750,6 +1751,8 @@ impl Shown {
         });
         match then {
             Then::Wait => {}
+            // Nothing was heard, which answers nothing the agent asks.
+            Then::AreSaid if words.trim().is_empty() && self.asked => {}
             Then::AreSaid => {
                 // The list a button opened is not what they said.
                 self.menu = None;

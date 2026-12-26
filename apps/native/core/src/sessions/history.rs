@@ -29,8 +29,9 @@ const TEXT_MOST_CHARS: usize = 64 * 1024;
 const STEP_MOST_CHARS: usize = 160;
 /// The most steps one part holds; the steps after them start another.
 const STEPS_MOST: usize = 200;
-/// The most characters kept of what a step was given, and of what came of it.
-const GIVEN_MOST_CHARS: usize = 2000;
+/// The most characters kept of what a step was given, and of what came of it. A command is what
+/// the person gives leave for, so the end of a long one is not to be missing from it.
+const GIVEN_MOST_CHARS: usize = 16_000;
 const CAME_MOST_CHARS: usize = 6000;
 /// The most parts one answer carries, and the most bytes of them: well inside the link's
 /// longest message.

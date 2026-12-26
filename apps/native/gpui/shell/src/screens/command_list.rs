@@ -13,6 +13,8 @@ pub struct CommandList {
     /// The row lit and the first row that shows, as the core last said.
     lit: usize,
     first: usize,
+    /// Whether the person went to the row lit: with the keys, or by pressing it.
+    chosen: bool,
     /// Its rows in the window as last drawn, none when it does not show.
     rows: Vec<Bounds<Pixels>>,
     /// What moved the list last (`Lead`), and the row lit before the pointer came on the
@@ -59,6 +61,7 @@ impl Default for CommandList {
         Self {
             lit: 0,
             first: 0,
+            chosen: false,
             rows: Vec::new(),
             lead: Lead::Keys,
             unpointed: None,
@@ -85,6 +88,12 @@ impl CommandList {
     /// The row lit, which Return picks.
     pub fn lit(&self) -> usize {
         self.lit
+    }
+
+    /// Whether the person went to the row lit, with the keys or by pressing it, since the list
+    /// was last listed anew. A pointer that only rests on a row has chosen nothing.
+    pub fn chosen(&self) -> bool {
+        self.chosen
     }
 
     /// How the list stands, for the core to lay it out.
@@ -144,6 +153,7 @@ impl CommandList {
     /// The list is listed again from its first row, unscrolled, the keys leading.
     pub fn start_over(&mut self) {
         (self.lit, self.first, self.lead, self.unpointed) = (0, 0, Lead::Keys, None);
+        self.chosen = false;
         self.scroll.scroll_to_long(0.0);
     }
 
@@ -155,6 +165,7 @@ impl CommandList {
         self.scroll = Scroller::default();
         self.gesture = None;
         (self.lead, self.unpointed) = (Lead::Keys, None);
+        self.chosen = false;
     }
 
     /// Up or Down while the list shows: the row lit is the one before, or after; Up from the
@@ -169,6 +180,7 @@ impl CommandList {
             self.lit.checked_sub(1).unwrap_or(usize::MAX)
         };
         (self.lead, self.unpointed) = (Lead::Keys, None);
+        self.chosen = true;
         true
     }
 
@@ -276,7 +288,7 @@ impl CommandList {
             return Some(PressedOn::Scrollbar);
         }
         if let Some(row) = self.row_at(at) {
-            self.lit = row;
+            (self.lit, self.chosen) = (row, true);
             return Some(PressedOn::Row);
         }
         self.is_on(at).then_some(PressedOn::Ground)
