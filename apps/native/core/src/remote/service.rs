@@ -1087,9 +1087,11 @@ impl Service {
         self.offer = None;
     }
 
-    /// Forgets the device with `key` and ends its links.
-    pub fn forget(&mut self, key: &Key, desk: &dyn Desk) -> std::io::Result<Vec<Out>> {
-        self.devices.forget(key)?;
+    /// Forgets the device with `key` and ends its links, whether or not the list without it
+    /// could be saved. One that was not saved is paired again at the next launch, which the
+    /// error is for.
+    pub fn forget(&mut self, key: &Key, desk: &dyn Desk) -> (Vec<Out>, std::io::Result<()>) {
+        let saved = self.devices.forget(key);
         self.pages.forget(key);
         let ended: Vec<u64> = self
             .links
@@ -1100,7 +1102,7 @@ impl Service {
         for link in &ended {
             self.closed(*link, desk);
         }
-        Ok(ended.into_iter().map(Out::Close).collect())
+        (ended.into_iter().map(Out::Close).collect(), saved)
     }
 
     /// The device with key `peer` connected on `link`.

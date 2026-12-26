@@ -102,6 +102,21 @@ fn read(path: &Path) -> Option<(Key, Vec<Device>)> {
 
 /// Writes `bytes` to `path` so that only the person can read them, replacing the file whole.
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let (_, staged) = stage_private(path, bytes)?;
+    std::fs::rename(staged, path)
+}
+
+/// As `write_private`, for a file with a key in it: the bytes are on the disk before they take
+/// the place of the last ones. A power cut can else leave an empty file, and with it a new key
+/// that no paired device knows.
+pub(crate) fn write_keys(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let (file, staged) = stage_private(path, bytes)?;
+    file.sync_all()?;
+    std::fs::rename(staged, path)
+}
+
+/// Writes `bytes` beside `path`, where only the person can read them.
+fn stage_private(path: &Path, bytes: &[u8]) -> std::io::Result<(std::fs::File, PathBuf)> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
@@ -110,8 +125,9 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    std::io::Write::write_all(&mut options.open(&staged)?, bytes)?;
-    std::fs::rename(staged, path)
+    let mut file = options.open(&staged)?;
+    std::io::Write::write_all(&mut file, bytes)?;
+    Ok((file, staged))
 }
 
 impl Devices {
@@ -233,7 +249,7 @@ impl Devices {
             secret: key_hex(&self.secret),
             devices: self.devices.clone(),
         };
-        write_private(&self.path, &serde_json::to_vec_pretty(&kept)?)
+        write_keys(&self.path, &serde_json::to_vec_pretty(&kept)?)
     }
 }
 

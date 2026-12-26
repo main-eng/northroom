@@ -26,7 +26,7 @@ mod orders;
 use crate::columns::DriveLook;
 use crate::commands::files::{Finds, Found, Kind, Walk};
 use crate::remote::alike::{Alike, Exchange, Wearer};
-use crate::remote::devices::{key_hex, parse_key_hex, write_private};
+use crate::remote::devices::{key_hex, parse_key_hex, write_keys};
 use crate::remote::host::{MISSING, OLDER};
 use crate::remote::install::{self, Ssh};
 use crate::remote::logs::Copies;
@@ -1470,7 +1470,7 @@ impl Inner {
         };
         let saved = serde_json::to_vec_pretty(&kept)
             .map_err(std::io::Error::other)
-            .and_then(|bytes| write_private(&self.path, &bytes));
+            .and_then(|bytes| write_keys(&self.path, &bytes));
         if let Err(failed) = saved {
             eprintln!("computers\tthe paired computers were not saved: {failed}");
         }

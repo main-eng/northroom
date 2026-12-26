@@ -1076,9 +1076,28 @@ fn a_forgotten_phone_is_cut_off_and_must_pair_again() {
     let mut fixture = fixture(&[("s1", Activity::Working)]);
     fixture.paired(1);
     fixture.ask(1, WATCH_S1);
-    let out = fixture.service.forget(&PHONE, &fixture.desk).unwrap();
+    let (out, saved) = fixture.service.forget(&PHONE, &fixture.desk);
+    assert!(saved.is_ok());
     assert_eq!(out, [Out::Close(1)]);
     assert_eq!(fixture.desk.done().last().unwrap(), "fit s1 own size");
+
+    fixture.service.opened(2, PHONE);
+    assert_eq!(
+        fixture.ask(2, r#"{"type":"hello"}"#),
+        refused(2, Refusal::NotPaired)
+    );
+}
+
+#[test]
+fn a_forgotten_phone_is_cut_off_though_that_can_t_be_saved() {
+    let mut fixture = fixture(&[]);
+    fixture.paired(1);
+    // A folder where the file is written takes no bytes.
+    let staged = fixture._folder.path().join(FILE).with_extension("writing");
+    std::fs::create_dir(staged).unwrap();
+    let (out, saved) = fixture.service.forget(&PHONE, &fixture.desk);
+    assert!(saved.is_err());
+    assert_eq!(out, [Out::Close(1)]);
 
     fixture.service.opened(2, PHONE);
     assert_eq!(

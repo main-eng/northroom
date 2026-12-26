@@ -23,8 +23,8 @@ pub(crate) const UNWATCHED_EVERY: Duration = Duration::from_secs(3);
 /// more. A list this long may not be of all that is there.
 pub(crate) const LISTED_MOST: usize = 50_000;
 /// How the files end that hold what is being written until it is whole
-/// (`run::waiting_path`, `Workspace::write_bytes`).
-const WAITING: [&str; 2] = [".nrwrite", ".northroom-writing"];
+/// (`run::waiting_path`, `drive::replace`).
+const WAITING: [&str; 2] = [".nrwrite", crate::drive::replace::WRITING];
 
 /// A file or folder in a folder, by the name it has there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

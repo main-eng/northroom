@@ -1452,12 +1452,14 @@ fn do_asked(ask: Ask, name: &str) -> Effect {
         Ask::StartCommand(choice) => approve_and_start(&choice),
         Ask::AddAgent => add_agent(name),
         Ask::AddMachine => add_machine(name),
-        Ask::ForgetPhone(key) => {
-            if let Err(why) = crate::remote::app::forget(&key) {
-                eprintln!("phone link\ta phone was not forgotten: {why}");
+        Ask::ForgetPhone(key) => match crate::remote::app::forget(&key) {
+            Ok(()) => changed(None),
+            Err(why) => {
+                watch_open_columns();
+                let title = crate::strings::text(language(), crate::strings::key::FORGET_UNSAVED);
+                Effect::Toast(title, why)
             }
-            changed(None)
-        }
+        },
         Ask::Quit => Effect::Quit,
         Ask::Unlock(_) | Ask::Pair => changed(None),
     }

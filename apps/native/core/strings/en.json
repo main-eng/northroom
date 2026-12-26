@@ -224,6 +224,7 @@
   "menu_connect_machine": "Connect Over SSH…",
   "menu_stay_reachable": "Stay Reachable When Closed",
   "stay_failed": "This computer can't stay reachable",
+  "forget_unsaved": "Forgotten only until Northroom opens again",
   "device_connected": "connected",
   "computer_connecting": "Connecting…",
   "computer_out_of_reach": "Out of reach",

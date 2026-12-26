@@ -8,6 +8,7 @@
 use crate::columns::DriveLook;
 use crate::commands::files::{DotNames, Walk};
 use crate::deck::{Deck, Kind};
+use crate::drive::replace::{keep_nature, place_of};
 use crate::long::ffi::LongTable;
 use crate::places::with_own;
 use crate::remote::alike::Wearer;
@@ -1042,6 +1043,7 @@ impl Desk for AppDesk {
         ends: Option<Ends>,
     ) -> Option<Wrote> {
         let path = writable_path(file).or_else(|| writable_place(file))?;
+        let path = with_own(|columns| place_of(&path, columns.workspace().root()))?;
         let wrote = write_piece(&path, link, from, bytes, ends);
         note_waiting(&path, link, ends.is_some() || wrote.is_err());
         match wrote {
@@ -1222,10 +1224,7 @@ fn put_in_place(
             Wrote::Kept(now)
         });
     }
-    // The file keeps who may read and run it.
-    if let Ok(details) = std::fs::metadata(path) {
-        std::fs::set_permissions(waiting, details.permissions())?;
-    }
+    keep_nature(path, &out)?;
     std::fs::rename(waiting, path)?;
     Ok(Wrote::Done(stamp))
 }
@@ -1580,11 +1579,12 @@ impl Link {
         self.forget(key, &AppDesk::default())
     }
 
-    /// Forgets the device with `key` and ends its links.
+    /// Forgets the device with `key` and ends its links. An error says it could not be saved
+    /// (`Service::forget`).
     pub fn forget(&self, key: &Key, desk: &dyn Desk) -> std::io::Result<()> {
-        let out = self.service.relock().forget(key, desk)?;
+        let (out, saved) = self.service.relock().forget(key, desk);
         send(&self.carriers, &self.fetchers, out);
-        Ok(())
+        saved
     }
 }
 

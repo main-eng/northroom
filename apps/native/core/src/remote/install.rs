@@ -193,21 +193,32 @@ fn system_here() -> Result<String, String> {
     Ok(String::from_utf8_lossy(&ran.stdout).trim().to_owned())
 }
 
-/// The line that takes a program's bytes on its input and puts them at `name` in the copies'
-/// folder, in one step once they have all arrived, so a host that runs is never half written.
-fn put_line(name: &str) -> String {
+/// The words that keep what comes on the input in `file` there, and go on only when it is all
+/// `length` bytes: a connection cut on the way ends the input as its end does.
+fn all_of(file: &str, length: usize) -> String {
+    format!("cat > \"{file}\" && test $(wc -c < \"{file}\") -eq {length}")
+}
+
+/// The line that takes a program's `length` bytes on its input and puts them at `name` in the
+/// copies' folder, in one step once they have all arrived, so a host that runs is never half
+/// written.
+fn put_line(name: &str, length: usize) -> String {
+    let arrived = all_of(&format!("$d/{name}.new"), length);
     for_sh(&format!(
-        "d=\"$HOME/{COPY_FOLDER}\" && mkdir -p \"$d\" && cat > \"$d/{name}.new\" && \
+        "d=\"$HOME/{COPY_FOLDER}\" && mkdir -p \"$d\" && {arrived} && \
          chmod 755 \"$d/{name}.new\" && mv -f \"$d/{name}.new\" \"$d/{name}\""
     ))
 }
 
-/// The line that takes a tar archive on its input and unpacks it as `folder` in the copies'
-/// folder, in place of what was there only once it has all arrived.
-fn put_folder_line(folder: &str) -> String {
+/// The line that takes a tar archive of `length` bytes on its input and unpacks it as `folder`
+/// in the copies' folder, in place of what was there only once it has all arrived: `tar` takes
+/// an archive cut between two files for a whole one.
+fn put_folder_line(folder: &str, length: usize) -> String {
+    let arrived = all_of("$d.tar", length);
     for_sh(&format!(
         "d=\"$HOME/{COPY_FOLDER}/{folder}\" && rm -rf \"$d.new\" && mkdir -p \"$d.new\" && \
-         tar -xf - -C \"$d.new\" && rm -rf \"$d\" && mv \"$d.new\" \"$d\""
+         {arrived} && tar -xf \"$d.tar\" -C \"$d.new\" && rm -rf \"$d.tar\" \"$d\" && \
+         mv \"$d.new\" \"$d\""
     ))
 }
 
@@ -297,7 +308,8 @@ fn split_tar_name(name: &str) -> Option<(&str, &str)> {
 /// Copies the page host's libraries and fonts in `resources` to `target`, into the copies'
 /// folder beside the host, in place of any copied before.
 fn install_resources(ssh: &Ssh, target: &str, resources: &Path) -> Result<(), String> {
-    ssh.run(target, &put_folder_line(RESOURCES), &archive_of(resources)?)
+    let archive = archive_of(resources)?;
+    ssh.run(target, &put_folder_line(RESOURCES, archive.len()), &archive)
         .map(|_| ())
 }
 
@@ -366,7 +378,7 @@ pub fn install_from(
         let program = folder.join(name);
         let bytes = std::fs::read(&program)
             .map_err(|failed| format!("{} could not be read: {failed}", program.display()))?;
-        ssh.run(target, &put_line(name), &bytes)?;
+        ssh.run(target, &put_line(name, bytes.len()), &bytes)?;
     }
     if let Err(failed) = install_resources(ssh, target, resources) {
         eprintln!("ssh\t{target} has no copy of the live pages' libraries and fonts: {failed}");
@@ -464,7 +476,7 @@ pub(crate) mod tests {
         assert!(line.contains(&format!("connect --wants {VERSION}")));
         assert!(line.ends_with("exit 127'"));
         assert_eq!(line.matches('\'').count(), 2);
-        assert_eq!(put_line("northroom-host").matches('\'').count(), 2);
+        assert_eq!(put_line("northroom-host", 9).matches('\'').count(), 2);
     }
 
     /// A stand-in for `ssh` that runs the line on this computer with `home` as its home
@@ -511,6 +523,40 @@ pub(crate) mod tests {
             .mode();
         assert_eq!(mode & 0o777, 0o755);
         assert!(!copies.join(format!("{PROGRAM}.new")).exists());
+    }
+
+    /// A connection cut on the way ends what is sent early, and half a host took the place of
+    /// the one that ran there.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_cut_on_its_way_leaves_what_was_there() {
+        let folder = tempfile::tempdir().unwrap();
+        let copies = folder.path().join(COPY_FOLDER);
+        std::fs::create_dir_all(copies.join(RESOURCES)).unwrap();
+        std::fs::write(copies.join(PROGRAM), b"the host before").unwrap();
+        std::fs::write(copies.join(RESOURCES).join("before.js"), b"before").unwrap();
+        let ssh = local_ssh(folder.path(), folder.path());
+
+        let whole = b"the host after";
+        let line = put_line(PROGRAM, whole.len());
+        assert!(ssh.run("far", &line, &whole[..5]).is_err());
+        let there = || std::fs::read(copies.join(PROGRAM)).unwrap();
+        assert_eq!(there(), b"the host before");
+        ssh.run("far", &line, whole).unwrap();
+        assert_eq!(there(), whole);
+
+        // Cut where one file ends and the next begins, which `tar` takes for the end.
+        let from = folder.path().join("from");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join("a.js"), b"a").unwrap();
+        std::fs::write(from.join("b.js"), b"b").unwrap();
+        let archive = archive_of(&from).unwrap();
+        let line = put_folder_line(RESOURCES, archive.len());
+        assert!(ssh.run("far", &line, &archive[..2 * TAR_BLOCK]).is_err());
+        assert!(copies.join(RESOURCES).join("before.js").exists());
+        ssh.run("far", &line, &archive).unwrap();
+        assert!(copies.join(RESOURCES).join("b.js").exists());
+        assert!(!copies.join(format!("{RESOURCES}.tar")).exists());
     }
 
     /// A device's live page reads the pinned libraries and fonts through the host it reaches.

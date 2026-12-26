@@ -5,6 +5,7 @@
 //! Nothing about the drive's files is stored; ids live in memory only. Listing never walks a
 //! subtree.
 
+use crate::drive::replace::{place_of, replace};
 use crate::strings::{key, Key, Message};
 use crate::threads::{each_on_threads, Spread};
 use std::collections::{HashMap, HashSet};
@@ -1729,8 +1730,8 @@ impl Workspace {
         self.write_bytes(id, text.as_bytes())
     }
 
-    /// Replaces a listed file's contents, keeping its name and id. Writes beside the file and
-    /// renames over it, so a crash leaves the old file intact.
+    /// Replaces a listed file's contents, keeping its name and id, and all else it is
+    /// (`replace::replace`).
     pub fn write_bytes(&mut self, id: &str, bytes: &[u8]) -> DriveResult<()> {
         self.write_bytes_within(id, None, bytes)
     }
@@ -1746,14 +1747,10 @@ impl Workspace {
         let record = self.require_record(id)?;
         if let Some(name) = within {
             require_name(name)?;
-            let path = record.path.join(name);
-            let staged = path.with_extension("northroom-writing");
-            fs::write(&staged, bytes).map_err(|cause| io_error("write", &staged, &cause))?;
-            return fs::rename(&staged, &path).map_err(|cause| io_error("replace", &path, &cause));
+            let path = place_of(&record.path.join(name), self.root());
+            return replace(&path, bytes).map_err(|cause| io_error("replace", &path, &cause));
         }
-        let staged = record.path.with_extension("northroom-writing");
-        fs::write(&staged, bytes).map_err(|cause| io_error("write", &staged, &cause))?;
-        fs::rename(&staged, &record.path)
+        replace(&place_of(&record.path, self.root()), bytes)
             .map_err(|cause| io_error("replace", &record.path, &cause))?;
         // The file has a new inode but is the same listed file.
         let stat = fs::symlink_metadata(&record.path)

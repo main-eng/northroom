@@ -1461,7 +1461,7 @@ fn names_in(folder: &Path) -> HashSet<String> {
 /// How the names end of files a program holds something in for a moment, as many do while they
 /// save, and which are none of the person's.
 const PASSING: [&str; 9] = [
-    ".northroom-writing",
+    crate::drive::replace::WRITING,
     ".nrwrite",
     ".part",
     ".tmp",
