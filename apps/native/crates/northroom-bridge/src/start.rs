@@ -406,7 +406,9 @@ pub(crate) fn fetch_program(
     // sessions start at once when the app opens, and none of them runs a program another is
     // still writing, or one a full disk cut short.
     let apart = apart(&place.home, &listed.version);
-    let fetched = fetched(archive, sum, &apart)
+    let program = place.program.strip_prefix(&place.home);
+    let program = program.map_err(|_| unusable(listed))?;
+    let fetched = fetched(archive, sum, &apart, program)
         .and_then(|()| keep(&apart))
         .and_then(|()| placed(&apart, &place.home, &place.program));
     let _ = fs::remove_dir_all(&apart);
@@ -466,13 +468,16 @@ fn size_said(headers: &str) -> Option<u64> {
 }
 
 /// Downloads `archive` into the folder `apart`, made anew, checks it against `sum` and
-/// unpacks it there.
-fn fetched(archive: &str, sum: &str, apart: &Path) -> Result<(), String> {
+/// unpacks it there, with the agent's own at `program`.
+fn fetched(archive: &str, sum: &str, apart: &Path, program: &Path) -> Result<(), String> {
     let _ = fs::remove_dir_all(apart);
     let packed = apart.join(packed_name(archive));
     let unpacked = fetch(archive, &packed, None)
         .and_then(|()| checked(&packed, sum))
-        .and_then(|()| unpack(&packed, apart));
+        .and_then(|()| match is_program(&packed) {
+            true => put(&packed, &apart.join(program)).map_err(|error| error.to_string()),
+            false => unpack(&packed, apart),
+        });
     let _ = fs::remove_file(&packed);
     let _ = fs::remove_file(apart.join(HEADERS));
     unpacked
@@ -553,6 +558,35 @@ fn checked(packed: &Path, sum: &str) -> Result<(), String> {
     }
 }
 
+/// What a program's file begins with: one for Windows, for Linux, for a Mac (for one kind of
+/// processor, and for two), and a script.
+const PROGRAM_BEGINS: [&[u8]; 5] = [
+    b"MZ",
+    b"\x7fELF",
+    b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe",
+    b"#!",
+];
+
+/// Whether what was downloaded to `file` is the program itself, in no archive, as the registry
+/// lists some: Antigravity for Windows is one (2026-12-26).
+fn is_program(file: &Path) -> bool {
+    let mut begins = Vec::new();
+    let read = fs::File::open(file).and_then(|file| file.take(4).read_to_end(&mut begins));
+    read.is_ok() && PROGRAM_BEGINS.iter().any(|by| begins.starts_with(by))
+}
+
+/// Moves the program `from` to `to`, for the person to run.
+fn put(from: &Path, to: &Path) -> std::io::Result<()> {
+    if let Some(folder) = to.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    fs::rename(from, to)?;
+    #[cfg(unix)]
+    fs::set_permissions(to, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    Ok(())
+}
+
 fn unpack(packed: &Path, into: &Path) -> Result<(), String> {
     // The `tar` of Windows opens a zip too, and there is no `unzip` there.
     if !cfg!(windows) && packed.extension().is_some_and(|ending| ending == "zip") {
@@ -628,6 +662,30 @@ mod tests {
         let sum = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
         assert_eq!(checked(&packed, sum), Ok(()));
         assert!(checked(&packed, &sum.replace('B', "C")).is_err());
+    }
+
+    #[test]
+    fn a_program_in_no_archive_is_put_where_the_registry_says_and_runs() {
+        let folder = tempfile::tempdir().expect("folder");
+        let packed = folder.path().join("fetched.tar.gz");
+        for archive in [&b"PK\x03\x04"[..], b"\x1f\x8b\x08\x00", b"", b"M"] {
+            fs::write(&packed, archive).expect("written");
+            assert!(!is_program(&packed), "{archive:?}");
+        }
+        fs::write(&packed, "MZ\u{90}").expect("written");
+        assert!(is_program(&packed));
+        fs::write(&packed, "#!/bin/sh\nexit 7\n").expect("written");
+        assert!(is_program(&packed));
+        let program = folder.path().join("bin/agent");
+        put(&packed, &program).expect("put");
+        assert!(!packed.exists());
+        #[cfg(unix)]
+        assert!(Command::new("/bin/sh")
+            .args(["-c", r#"[ -x "$0" ]"#])
+            .arg(&program)
+            .status()
+            .expect("a shell")
+            .success());
     }
 
     #[test]

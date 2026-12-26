@@ -17,8 +17,7 @@ Download the installer for your computer from the
 - **Mac (Apple chip):** `Northroom-<version>-arm64.zip`. Unzip it and move `Northroom.app` to
   Applications.
 - **Windows (x64):** `Northroom-<version>-x64.exe`. It installs for your user only. It is
-  unsigned, so Windows may warn first, and you update it by installing the new version. Install
-  your AI's command-line program yourself: on Windows, Northroom doesn't get it for you.
+  unsigned, so Windows may warn first, and you update it by installing the new version.
 - **Linux (x86_64):** `Northroom-<version>-x86_64.AppImage`. Make it executable and run it.
   It needs `curl` to get your AIs, which a new Ubuntu leaves out: `sudo apt install curl`.
 
@@ -26,9 +25,9 @@ Each release's `native-mac.yml` and `native-linux.yml` list every file's SHA-512
 check a download against; GitHub shows the Windows installer's SHA-256 beside it. Intel Macs
 aren't supported; build from source.
 
-Open it and pick a theme, the AIs you use and the folder your work is in. On a Mac and Linux,
-Northroom gets each AI ready and opens your browser to sign in to it, so there is nothing else to install. Later, if you
-want one set of rules and a memory every agent shares, [SETUP.md](./SETUP.md) has optional
+Open it and pick a theme, the AIs you use and the folder your work is in. Northroom gets each
+AI ready and opens your browser to sign in to it, so there is nothing else to install. Later, if
+you want one set of rules and a memory every agent shares, [SETUP.md](./SETUP.md) has optional
 steps an agent can follow with you.
 
 ## Workspace icons
@@ -51,9 +50,9 @@ so a slow or missing data source cannot block switching indefinitely.
 
 ## Conversations
 
-On macOS and Linux, start a local session with `claude`, `codex`, `agy`, `opencode`, `gemini`,
-`grok` or `copilot` to open a conversation. You'll need a working sign-in and a model your account can
-use. Cursor, commands with extra arguments, remote sessions and Windows use the terminal.
+Start a local session with `claude`, `codex`, `agy`, `opencode`, `gemini`, `grok` or `copilot`
+to open a conversation. You'll need a working sign-in and a model your account can use. Cursor,
+commands with extra arguments and remote sessions use the terminal.
 
 Type `/` to see the commands and settings available in this session. Use the arrow keys to
 choose a row. Return selects it, Tab fills in the command, and Escape dismisses the list.

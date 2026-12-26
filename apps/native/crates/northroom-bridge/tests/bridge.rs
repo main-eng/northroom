@@ -326,12 +326,12 @@ fn a_sign_in_that_waits_on_the_browser_is_stopped_from_the_conversation_and_ends
     // Stopped, the ways are listed again.
     bridge.order(&Order::Stop);
     assert_eq!(bridge.reported("question="), "Sign in");
-    // One still waiting as the session ends is ended with it.
-    bridge.order(&Order::SignIn("claude-ai-login".to_owned()));
-    bridge.reported("activity=working");
-    // The program says which process it is as it begins to wait.
+    // One still waiting as the session ends is ended with it. The program says which process it is
+    // as it begins to wait, which may be before the bridge is heard to say that it works.
     let file = signing_in(kept.path(), "");
     let _ = fs::remove_file(&file);
+    bridge.order(&Order::SignIn("claude-ai-login".to_owned()));
+    bridge.reported("activity=working");
     let waits = |until: &dyn Fn() -> bool| {
         let tries = (0..200).take_while(|_| {
             std::thread::sleep(Duration::from_millis(50));
@@ -339,8 +339,7 @@ fn a_sign_in_that_waits_on_the_browser_is_stopped_from_the_conversation_and_ends
         });
         assert!(tries.count() < 200, "waited ten seconds");
     };
-    waits(&|| fs::read_to_string(&file).is_ok_and(|number| !number.is_empty()));
-    assert!(runs(&file));
+    waits(&|| fs::read_to_string(&file).is_ok_and(|number| !number.is_empty()) && runs(&file));
     bridge.end();
     waits(&|| !runs(&file));
     let lines = logged(kept.path(), &conversation);
