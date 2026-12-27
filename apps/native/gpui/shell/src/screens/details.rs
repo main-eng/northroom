@@ -5,6 +5,8 @@
 //! above its name, kind and size. A theme's file has a button under them that puts it on: a
 //! press on its row shows the file, as a press on any row does, and changes nothing.
 //!
+//! Edit ▸ Copy and a right click's menu copy a picture as a picture, to paste elsewhere.
+//!
 //! Video and sound play in the core's preview. Its player (`preview`) sits where the layout puts
 //! the media (`Layout::media`), laid out again at the video's own size once it opens.
 
@@ -13,14 +15,17 @@ use super::{Ask, Screen};
 use crate::script::probe::Probe;
 use gpui::{
     App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Render, Styled, Window, canvas, point, px, size,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Render, Styled,
+    Window, canvas, point, prelude::FluentBuilder, px, size,
 };
 use kit::controls::button::{Button, Look, Pressed, Words};
+use kit::controls::input::Copy;
 use kit::controls::{Drawn, Frame, at_window_frames, placed};
 use kit::core::{text, zeroed};
 use kit::icons::{self, Glyph};
 use kit::lists::thumbs;
 use kit::nr::*;
+use kit::platform::{COPIES_PICTURES, copy_picture};
 use kit::theme::{Token, color};
 use northroom_core::app_ffi::{theme_at, use_theme};
 use northroom_core::preview::details::{Layout, Media};
@@ -266,10 +271,37 @@ impl Screen for Details {
     }
 }
 
+/// A picture is copied.
+impl Details {
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        copy_picture(&self.path, cx);
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.secondary(cx) && event.keystroke.key == "c" {
+            self.copy(&Copy, window, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// A right click on the picture opens its menu.
+    fn right_click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let laid = self.laid(self.picture().as_ref(), cx);
+        let shown = laid
+            .and_then(|laid| laid.media)
+            .map(|media| media.at(self.frame.origin));
+        if shown.is_some_and(|shown| kit::core::contains(&shown, event.position)) {
+            kit::text_menu::open_picture(self.path.clone(), event.position, window, cx);
+        }
+    }
+}
+
 impl Render for Details {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let details = cx.entity();
-        let laid = self.laid(self.picture().as_ref(), cx);
+        let picture = self.picture();
+        let copies = COPIES_PICTURES && self.shows == NrDetailsShows::Picture && picture.is_some();
+        let laid = self.laid(picture.as_ref(), cx);
         self.place_theme(laid.as_ref(), cx);
         let media = laid
             .and_then(|laid| laid.media)
@@ -284,6 +316,11 @@ impl Render for Details {
         let theme = theme.map(|button| at_window_frames(self.frame).child(button));
         placed("details", cx.entity_id(), self.frame)
             .track_focus(&self.focus)
+            .when(copies, |pane| {
+                pane.on_action(cx.listener(Self::copy))
+                    .on_key_down(cx.listener(Self::key_down))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::right_click))
+            })
             .child(
                 canvas(
                     |_, _, _| (),

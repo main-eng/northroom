@@ -98,7 +98,7 @@ impl HtmlPage {
         let size = (800, 600);
         let setup = Setup {
             files: files.clone(),
-            scripts: vec![core::page_errors_script()],
+            scripts: vec![core::page_errors_script(), core::page_menu_script()],
             width: size.0,
             height: size.1,
             silent: false,

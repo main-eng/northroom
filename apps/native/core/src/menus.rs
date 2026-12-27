@@ -355,6 +355,8 @@ pub struct BarState<'a> {
     pub stays: Option<bool>,
     /// What the tree has selected, which the File menu's items act on.
     pub files: BarFiles<'a>,
+    /// What the system does with selected words, for the Edit menu.
+    pub sends: text::Sends,
     /// The desktop the File menu's labels are for (`Desktop::this`).
     pub desktop: Desktop,
     /// The interface language code for the labels.
@@ -433,6 +435,8 @@ pub enum BarCommand {
     Zoom(Step),
     /// Opens the web page's address in the system's browser.
     OpenInBrowser,
+    /// Has the system do something with the words selected in the view that has the keys.
+    Send(text::Send),
 }
 
 /// Where Help → Northroom Help goes.
@@ -592,9 +596,14 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                 Entry::system(Role::Delete, say(key::MENU_DELETE)),
                 Entry::system(Role::SelectAll, say(key::MENU_SELECT_ALL))
                     .keys(Shortcut::command('a')),
+            ]
+            .into_iter()
+            .chain(state.sends.entries(state.language))
+            .chain([
                 Entry::separator(),
                 Entry::submenu(say(key::MENU_SPEECH), speech),
-            ],
+            ])
+            .collect(),
         ),
         Menu::new(
             say(key::MENU_VIEW),
@@ -826,6 +835,9 @@ fn last_connected(phone: &crate::remote::app::Paired) -> Option<String> {
 
 /// The action for a menu bar or tray item id.
 pub fn bar_command(id: &str) -> Option<BarCommand> {
+    if let Some(send) = text::Send::of(id) {
+        return Some(BarCommand::Send(send));
+    }
     if let Some(entry) = id.strip_prefix(FILE_ENTRY) {
         return folder_command(entry).map(BarCommand::File);
     }
@@ -1859,6 +1871,11 @@ mod tests {
         phones: &[],
         stays: None,
         files: NO_FILES,
+        sends: text::Sends {
+            looks_up: true,
+            translates: true,
+            shares: true,
+        },
         desktop: Desktop::Mac,
         language: "en",
     };
@@ -2180,7 +2197,7 @@ mod tests {
             [
                 "Northroom: About Northroom | Check for Updates… | - | Settings… | Change Folder… | Connect Device… | Connect Over SSH… | - | Services | - | Hide Northroom | Hide Others | Show All | - | Quit Northroom",
                 "File: New page | New folder | New session | Import… | - | Open in New Tab | - | Rename | Change Icon | Compress | Duplicate | - | Share… | Show in Finder | - | Move to Trash",
-                "Edit: Undo | Redo | - | Cut | Copy | Paste | Paste and Match Style | Delete | Select All | - | Speech",
+                "Edit: Undo | Redo | - | Cut | Copy | Paste | Paste and Match Style | Delete | Select All | - | Look Up | Translate | Share… | - | Speech",
                 view,
                 "Window: Minimize | Zoom | - | Bring All to Front",
                 "Help: Open Diagnostic Logs | Acknowledgments | - | Northroom Help",

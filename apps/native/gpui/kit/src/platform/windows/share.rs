@@ -19,13 +19,30 @@ use windows_collections::IIterable;
 /// Opens the share sheet for `paths` over `window`. Windows positions the sheet, so the anchor
 /// is ignored.
 pub fn share(paths: &[PathBuf], window: &gpui::Window, _at: gpui::Bounds<gpui::Pixels>) {
-    if let Err(error) = show_share_sheet(super::window_handle(window), paths.to_vec()) {
+    let paths = paths.to_vec();
+    show_share_sheet(window, move |request| offer_files(request, paths.clone()));
+}
+
+/// Opens the share sheet for `words` over `window`.
+pub fn share_words(words: &str, window: &gpui::Window) {
+    let words = words.to_owned();
+    show_share_sheet(window, move |request| offer_words(request, &words));
+}
+
+/// Answers a sheet's data request.
+type Offer = dyn Fn(&DataRequest) -> Result<()> + Send;
+
+/// Shows `window`'s share sheet, whose data request `offer` answers.
+fn show_share_sheet(
+    window: &gpui::Window,
+    offer: impl Fn(&DataRequest) -> Result<()> + Send + 'static,
+) {
+    if let Err(error) = open_share_sheet(super::window_handle(window), Box::new(offer)) {
         eprintln!("share\tthe share sheet did not open: {error}");
     }
 }
 
-/// Shows `window`'s share sheet and answers its single data request with `paths`.
-fn show_share_sheet(window: HWND, paths: Vec<PathBuf>) -> Result<()> {
+fn open_share_sheet(window: HWND, offer: Box<Offer>) -> Result<()> {
     let interop = windows::core::factory::<DataTransferManager, IDataTransferManagerInterop>()?;
     // SAFETY: the app's window, on its own thread.
     let manager: DataTransferManager = unsafe { interop.GetForWindow(window) }?;
@@ -37,7 +54,7 @@ fn show_share_sheet(window: HWND, paths: Vec<PathBuf>) -> Result<()> {
             if let (Some(manager), Some(&token)) = (sender.as_ref(), registration.get()) {
                 manager.RemoveDataRequested(token)?;
             }
-            offer_files(&args.ok()?.Request()?, paths.clone())
+            offer(&args.ok()?.Request()?)
         }
     });
     let token = manager.DataRequested(&handler)?;
@@ -50,6 +67,22 @@ fn show_share_sheet(window: HWND, paths: Vec<PathBuf>) -> Result<()> {
         return Err(error);
     }
     Ok(())
+}
+
+/// Answers `request` with `words`, titled by how they begin: a sheet with no title doesn't open.
+fn offer_words(request: &DataRequest, words: &str) -> Result<()> {
+    /// How many letters of the words the title has.
+    const TITLE: usize = 60;
+    let title: String = words
+        .lines()
+        .next()
+        .into_iter()
+        .flat_map(str::chars)
+        .take(TITLE)
+        .collect();
+    let data = request.Data()?;
+    data.Properties()?.SetTitle(&HSTRING::from(title))?;
+    data.SetText(&HSTRING::from(words))
 }
 
 /// Answers `request` with `paths`: their names as the title right away, and the files once

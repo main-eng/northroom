@@ -1200,6 +1200,29 @@ fn return_types_at_the_end_of_the_first_selected_block_or_below_a_player() {
     assert_eq!(texts(&pages), ["Hello", "·", "", "C"]);
 }
 
+/// The Edit menu had nothing to say to chosen blocks, so only their keys copied them.
+#[test]
+fn the_edit_menu_acts_on_the_chosen_blocks_as_their_keys_do() {
+    let mut pages = page(vec![words("A"), words("B"), words("C")]);
+    let mut editor = Editor::new();
+    editor.choose(0, 1, 0);
+    editor.answer(true);
+    let copied = Effect::Copy {
+        text: "A\n\nB".into(),
+    };
+    let answer = editor.words_command(&mut pages, WordsKey::Copy);
+    assert_eq!(answer.effects, std::slice::from_ref(&copied));
+    let answer = editor.words_command(&mut pages, WordsKey::Paste);
+    assert_eq!(answer.effects, [Effect::Paste]);
+    let answer = editor.words_command(&mut pages, WordsKey::Cut);
+    assert_eq!(answer.effects.first(), Some(&copied));
+    assert_eq!(texts(&pages), ["C"]);
+    // With nothing chosen it changes nothing.
+    let mut editor = Editor::new();
+    let answer = editor.words_command(&mut pages, WordsKey::Cut);
+    assert_eq!((answer.effects, texts(&pages).len()), (vec![], 1));
+}
+
 #[test]
 fn escape_lets_go_and_the_selection_copies_cuts_and_pastes_as_markdown() {
     let mut pages = page(vec![words("A"), bullet("B"), words("C")]);

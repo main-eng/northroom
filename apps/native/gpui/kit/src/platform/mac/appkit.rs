@@ -2,6 +2,7 @@
 
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 pub type Id = *mut AnyObject;
 
@@ -10,6 +11,14 @@ pub fn ns_string(words: &str) -> Id {
     let words = crate::core::c(words);
     // SAFETY: a NUL-terminated UTF-8 string, copied by the call.
     unsafe { msg_send![class!(NSString), stringWithUTF8String: words.as_ptr()] }
+}
+
+/// The AppKit view GPUI draws `window` in.
+pub fn view_of(window: &gpui::Window) -> Id {
+    match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
+        Ok(RawWindowHandle::AppKit(handle)) => handle.ns_view.as_ptr().cast(),
+        _ => panic!("a GPUI window on a Mac has an AppKit view"),
+    }
 }
 
 pub fn application() -> Id {

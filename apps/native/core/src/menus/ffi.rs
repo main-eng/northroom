@@ -71,6 +71,8 @@ enum Effect {
     Share(Vec<PathBuf>),
     /// Show these files in the system file manager.
     Reveal(Vec<PathBuf>),
+    /// Have the system do this with the selected words.
+    SendWords(menus::text::Send),
     /// Copy the clipboard's files into the drive (`nr_drive_paste`).
     Paste,
     /// The app quits.
@@ -120,6 +122,9 @@ pub enum NrEffect {
     Share,
     /// Show the files `text` in the system file manager.
     Reveal,
+    /// Have the system do `text` (`menus::text::Send::of`) with the words selected in the view
+    /// that has the keys.
+    SendWords,
     /// Read the clipboard's files and copy them in with `nr_drive_paste`.
     Paste,
     /// The app quits.
@@ -161,6 +166,7 @@ fn hand_over(effect: Effect) -> NrMenuEffect {
         Effect::CopyFiles(paths) => (NrEffect::CopyFiles, joined(&paths), String::new()),
         Effect::Share(paths) => (NrEffect::Share, joined(&paths), String::new()),
         Effect::Reveal(paths) => (NrEffect::Reveal, joined(&paths), String::new()),
+        Effect::SendWords(send) => (NrEffect::SendWords, send.id().to_owned(), String::new()),
         Effect::Paste => (NrEffect::Paste, String::new(), String::new()),
         Effect::Quit => (NrEffect::Quit, String::new(), String::new()),
     };
@@ -260,9 +266,23 @@ fn bar_state<'a>(
         web: crate::web::ffi::web_showing().then(|| crate::web::ffi::web_address().is_some()),
         locates: crate::web::ffi::web_locates(),
         files: menus::BarFiles::default(),
+        sends: *SENDS.relock(),
         desktop: menus::Desktop::this(),
         language: language(),
     }
+}
+
+/// What this computer's system does with selected words, as the shell found it (`system_sends`).
+static SENDS: Mutex<menus::text::Sends> = Mutex::new(menus::text::Sends {
+    looks_up: false,
+    translates: false,
+    shares: false,
+});
+
+/// The system does `sends` with selected words, which a text's menu and the Edit menu offer from
+/// now on. None until this is called.
+pub fn system_sends(sends: menus::text::Sends) {
+    *SENDS.relock() = sends;
 }
 
 /// What the tree has selected, for the menu bar's File menu: how many files, and of one alone
@@ -412,6 +432,7 @@ fn run_bar(command: BarCommand) -> Effect {
         BarCommand::OpenInBrowser => {
             crate::web::ffi::web_address().map_or(Effect::Nothing, Effect::OpenAddress)
         }
+        BarCommand::Send(send) => Effect::SendWords(send),
     }
 }
 
@@ -1160,13 +1181,35 @@ pub fn menu_page_table(block: usize, row: usize) -> menus::Menu {
 /// The menu for the text a right click is on (`menus::text`). The view the text is in carries
 /// its entries out, by their role.
 pub fn menu_text(text: menus::text::Text) -> menus::Menu {
-    menus::text::menu(text, language())
+    menus::text::menu(sent(text), language())
+}
+
+/// `text` with what this computer's system does with what is selected of it.
+fn sent(text: menus::text::Text) -> menus::text::Text {
+    menus::text::Text {
+        sends: *SENDS.relock(),
+        ..text
+    }
+}
+
+/// The menu for the picture a right click is on, where no words are.
+pub fn menu_picture() -> menus::Menu {
+    menus::text::picture_menu(language())
+}
+
+/// The notice's title and detail for a command that acts on selected words when there are none.
+pub fn nothing_selected() -> (&'static str, &'static str) {
+    let say = |key| strings::text(language(), key);
+    (
+        say(key::MENU_NOTHING_SELECTED),
+        say(key::MENU_NOTHING_SELECTED_DETAIL),
+    )
 }
 
 /// The menu for a right click on a cell in `row` of table `block` on the open page: what its
 /// words take (`menus::text`), then what the table does (`menu_page_table`).
 pub fn menu_page_cell(text: menus::text::Text, block: usize, row: usize) -> menus::Menu {
-    let mut entries = menus::text::entries(text, language());
+    let mut entries = menus::text::entries(sent(text), language());
     entries.push(menus::Entry::separator());
     entries.extend(menu_page_table(block, row).entries);
     menus::Menu::new("", entries)

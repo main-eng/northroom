@@ -1,16 +1,18 @@
 //! A picture large over the window, for a press on one the person sent in a conversation: it is
 //! no file of the drive, so it has no tab to open in. It is whole, in the window's middle and
 //! no larger than it is, on a darker veil than a dialog's. A press anywhere, Escape or Space
-//! puts it away, as in Quick Look.
+//! puts it away, as in Quick Look. Edit ▸ Copy and a right click's menu copy it.
 
+use crate::controls::input::Copy;
 use crate::core::{frame, inset};
 use crate::dialog::veil;
 use crate::draw::{cover, rounded};
 use crate::lists::thumbs::picture_file;
+use crate::platform::{COPIES_PICTURES, copy_picture};
 use crate::theme::{Token, color};
 use gpui::{
-    App, Bounds, Context, Corners, EventEmitter, FocusHandle, HitboxBehavior, IntoElement,
-    KeyDownEvent, MouseDownEvent, Pixels, Render, Window, canvas, div, point, prelude::*, px, size,
+    App, Bounds, Context, Corners, EventEmitter, FocusHandle, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, Pixels, Render, Window, canvas, div, point, prelude::*, px, size,
 };
 use northroom_core::sessions::conversation::ffi::Looked;
 
@@ -43,10 +45,25 @@ impl Look {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if matches!(event.keystroke.key.as_str(), "escape" | "space") {
-            cx.emit(Closed);
+        match event.keystroke.key.as_str() {
+            "escape" | "space" => cx.emit(Closed),
+            "c" if COPIES_PICTURES && event.keystroke.modifiers.secondary(cx) => {
+                copy_picture(&self.looked.path, cx);
+            }
+            _ => {}
         }
         cx.stop_propagation();
+    }
+
+    /// A right click opens the picture's menu, and any other press puts it away.
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        if event.button == MouseButton::Right {
+            let path = self.looked.path.clone();
+            crate::text_menu::open_picture(path, event.position, window, cx);
+        } else {
+            cx.emit(Closed);
+        }
     }
 
     fn paint(&self, window: &mut Window) {
@@ -81,25 +98,29 @@ fn shown((wide, tall): (u32, u32), room: Bounds<Pixels>) -> Bounds<Pixels> {
 }
 
 impl Render for Look {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.entity();
+        // Its own size, since a layer has none to fill: with none it would take no press.
+        let view = window.viewport_size();
         let layer = div()
             .id("look")
             .absolute()
             .top_0()
             .left_0()
-            .size_full()
+            .w(view.width)
+            .h(view.height)
+            .occlude()
             .track_focus(&self.keys)
             .on_key_down(cx.listener(Self::key_down))
-            .on_any_mouse_down(cx.listener(|_, _: &MouseDownEvent, _, cx| {
-                cx.emit(Closed);
-                cx.stop_propagation();
-            }))
+            .on_any_mouse_down(cx.listener(Self::mouse_down))
+            .when(COPIES_PICTURES, |layer| {
+                layer.on_action(cx.listener(|look, _: &Copy, _, cx| {
+                    copy_picture(&look.looked.path, cx);
+                }))
+            })
             .child(
                 canvas(
-                    |bounds, window, _| {
-                        window.insert_hitbox(bounds, HitboxBehavior::BlockMouse);
-                    },
+                    |_, _, _| {},
                     move |_, (), window, cx: &mut App| look.read(cx).paint(window),
                 )
                 .size_full(),
@@ -122,5 +143,51 @@ mod tests {
         // A window with no room for it shows nothing, and nothing fails.
         let none = shown((40, 20), frame(48.0, 48.0, -10.0, -10.0));
         assert_eq!((none.size.width, none.size.height), (px(0.0), px(0.0)));
+    }
+
+    /// What a large picture is over, which hears each press that reaches it.
+    struct Under {
+        look: gpui::Entity<Look>,
+        pressed: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl Render for Under {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let pressed = self.pressed.clone();
+            div()
+                .size_full()
+                .on_any_mouse_down(move |_, _, _| pressed.set(pressed.get() + 1))
+                .child(self.look.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn a_press_puts_a_picture_away_and_reaches_nothing_under_it(cx: &mut gpui::TestAppContext) {
+        crate::nr::nr_app_start();
+        let pressed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let closed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (under, count) = (pressed.clone(), closed.clone());
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let looked = Looked {
+                path: String::new(),
+                size: (40, 20),
+                drawn: 40,
+            };
+            let look = cx.new(|cx| Look::open(looked, window, cx));
+            cx.subscribe(&look, move |_, _, _: &Closed, _| count.set(count.get() + 1))
+                .detach();
+            Under {
+                look,
+                pressed: under,
+            }
+        });
+        let press = |button, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_mouse_down(point(px(9.0), px(9.0)), button, gpui::Modifiers::none());
+        };
+        // A right click is for the menu, and the picture stays.
+        press(MouseButton::Right, cx);
+        assert_eq!((closed.get(), pressed.get()), (0, 0));
+        press(MouseButton::Left, cx);
+        assert_eq!((closed.get(), pressed.get()), (1, 0));
     }
 }

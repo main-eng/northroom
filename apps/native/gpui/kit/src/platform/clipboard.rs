@@ -3,7 +3,8 @@
 //! `nr_launch`) it is private to the check: a named pasteboard on macOS, in-process elsewhere.
 
 use crate::nr::nr_launch;
-use gpui::{App, ClipboardItem};
+use gpui::{App, ClipboardItem, Image, ImageFormat};
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -12,6 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub struct ClaimedClipboard {
     asked: u64,
     held: u64,
+    /// The copy is caught, not kept (`catch_copy`).
+    heard: Option<Heard>,
 }
 
 impl ClaimedClipboard {
@@ -21,14 +24,91 @@ impl ClaimedClipboard {
         Self {
             asked,
             held: other_copies(cx),
+            heard: CATCHING.take(),
         }
     }
 
     /// Puts `text` on the clipboard, unless what is there or on its way was asked for later.
     pub fn write(self, text: &str, cx: &mut App) {
-        if ASKED.load(Ordering::Relaxed) == self.asked && other_copies(cx) == self.held {
+        if self.stands(cx) {
             write_clipboard(text, cx);
+        } else if let Some(heard) = self.heard {
+            heard(text.to_owned(), cx);
         }
+    }
+
+    fn stands(&self, cx: &App) -> bool {
+        self.heard.is_none()
+            && ASKED.load(Ordering::Relaxed) == self.asked
+            && other_copies(cx) == self.held
+    }
+}
+
+/// Hears the words of a copy that was caught.
+type Heard = Box<dyn FnOnce(String, &mut App)>;
+
+thread_local! {
+    /// Who hears the next copy in the clipboard's place; copies run on the main thread.
+    static CATCHING: Cell<Option<Heard>> = const { Cell::new(None) };
+}
+
+/// Has the next words copied go to `heard` and not to the clipboard, until `stop_catching`: any
+/// view says what is selected in it by copying it. Files and pictures copied meanwhile go
+/// nowhere, as they are no words.
+pub fn catch_copy(heard: Heard) {
+    CATCHING.set(Some(heard));
+}
+
+/// Copies go to the clipboard again. True when no words were copied, nor are being read.
+pub fn stop_catching() -> bool {
+    CATCHING.take().is_some()
+}
+
+/// Whether the next copy is to be caught (`catch_copy`).
+pub fn is_catching() -> bool {
+    let catching = CATCHING.take();
+    let is = catching.is_some();
+    CATCHING.set(catching);
+    is
+}
+
+/// Whether a picture copied here can be pasted in other programs. GPUI offers them words alone on
+/// Linux, X11 and Wayland.
+pub const COPIES_PICTURES: bool = cfg!(not(target_os = "linux"));
+
+/// Copies the picture file at `path` as a picture once it is read, off the window's thread,
+/// unless something was copied since.
+pub fn copy_picture(path: &str, cx: &mut App) {
+    if is_catching() {
+        return;
+    }
+    let copy = ClaimedClipboard::now(cx);
+    let path = path.to_owned();
+    let read = cx.background_executor().spawn(async move {
+        let png = super::picture::png_of(&path);
+        if png.is_none() {
+            eprintln!("clipboard\t{path} could not be read as a picture to copy");
+        }
+        png
+    });
+    cx.spawn(async move |cx| {
+        let Some(png) = read.await else { return };
+        cx.update(|cx| {
+            if copy.stands(cx) {
+                write_picture(png, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+fn write_picture(png: Vec<u8>, cx: &mut App) {
+    ASKED.fetch_add(1, Ordering::Relaxed);
+    if nr_launch().unattended {
+        check::write_picture(&png);
+    } else {
+        let picture = Image::from_bytes(ImageFormat::Png, png);
+        cx.write_to_clipboard(ClipboardItem::new_image(&picture));
     }
 }
 
@@ -76,6 +156,9 @@ fn of_what_is_held(item: Option<&ClipboardItem>) -> u64 {
 }
 
 pub fn write_clipboard(text: &str, cx: &mut App) {
+    if let Some(heard) = CATCHING.take() {
+        return heard(text.to_owned(), cx);
+    }
     ASKED.fetch_add(1, Ordering::Relaxed);
     if nr_launch().unattended {
         check::write(text);
@@ -97,6 +180,9 @@ pub fn read_clipboard(cx: &App) -> Option<String> {
 /// and text fields.
 #[cfg(not(target_os = "linux"))]
 pub fn write_clipboard_files(paths: &[PathBuf], _: &mut App) {
+    if is_catching() {
+        return;
+    }
     ASKED.fetch_add(1, Ordering::Relaxed);
     if nr_launch().unattended {
         check::write_files(paths);
@@ -110,6 +196,9 @@ pub fn write_clipboard_files(paths: &[PathBuf], _: &mut App) {
 /// remembers what it wrote (`Copied`) so its own folders can paste the files.
 #[cfg(target_os = "linux")]
 pub fn write_clipboard_files(paths: &[PathBuf], cx: &mut App) {
+    if is_catching() {
+        return;
+    }
     ASKED.fetch_add(1, Ordering::Relaxed);
     if nr_launch().unattended {
         check::write_files(paths);
@@ -122,11 +211,11 @@ pub fn write_clipboard_files(paths: &[PathBuf], cx: &mut App) {
 
 /// The picture the clipboard holds when it holds one and no words (a screenshot copied, not
 /// a page's words with their pictures): what it is made of, and the ending a file of its
-/// kind has. A check's own clipboard holds none.
+/// kind has.
 pub fn clipboard_picture(cx: &App) -> Option<(Vec<u8>, &'static str)> {
     use gpui::ClipboardEntry;
     if nr_launch().unattended {
-        return None;
+        return check::read_picture().map(|png| (png, "png"));
     }
     let item = cx.read_from_clipboard()?;
     if item.text().is_some_and(|words| !words.is_empty()) {
@@ -231,7 +320,9 @@ pub fn clipboard_holds_paste(_: &App) -> bool {
 #[cfg(not(target_os = "macos"))]
 pub fn clipboard_holds_paste(cx: &App) -> bool {
     if nr_launch().unattended {
-        return check::read().is_some() || !check::read_files().is_empty();
+        return check::read().is_some()
+            || !check::read_files().is_empty()
+            || check::read_picture().is_some();
     }
     let held = cx.read_from_clipboard();
     held.is_some_and(|item| !item.entries().is_empty())
@@ -243,7 +334,7 @@ pub fn clipboard_holds_paste(cx: &App) -> bool {
 #[cfg(target_os = "macos")]
 pub(crate) fn holds_paste() -> bool {
     if nr_launch().unattended {
-        check::read().is_some() || check::has_files()
+        check::read().is_some() || check::has_files() || check::read_picture().is_some()
     } else {
         use super::mac::pasteboard::{general_has_picture, general_has_words};
         general_has_words() || has_files() || general_has_picture()
@@ -264,7 +355,8 @@ fn has_files() -> bool {
 mod check {
     pub use super::super::mac::pasteboard::{
         check_has_files as has_files, check_read as read, check_read_files as read_files,
-        check_write as write, check_write_files as write_files,
+        check_read_picture as read_picture, check_write as write, check_write_files as write_files,
+        check_write_picture as write_picture,
     };
 }
 
@@ -273,11 +365,12 @@ mod check {
     use std::cell::RefCell;
     use std::path::PathBuf;
 
-    /// The check's clipboard contents: text, or files with their paths as text.
+    /// The check's clipboard contents: text, files with their paths as text, or a picture.
     #[derive(Default)]
     struct Kept {
         words: Option<String>,
         files: Vec<PathBuf>,
+        picture: Option<Vec<u8>>,
     }
 
     thread_local! {
@@ -289,7 +382,7 @@ mod check {
         KEPT.with(|kept| {
             *kept.borrow_mut() = Kept {
                 words: Some(text.to_owned()),
-                files: Vec::new(),
+                ..Kept::default()
             }
         });
     }
@@ -307,8 +400,22 @@ mod check {
             *kept.borrow_mut() = Kept {
                 words: Some(lines.join("\n")),
                 files: paths.to_vec(),
+                picture: None,
             }
         });
+    }
+
+    pub fn write_picture(png: &[u8]) {
+        KEPT.with(|kept| {
+            *kept.borrow_mut() = Kept {
+                picture: Some(png.to_vec()),
+                ..Kept::default()
+            }
+        });
+    }
+
+    pub fn read_picture() -> Option<Vec<u8>> {
+        KEPT.with(|kept| kept.borrow().picture.clone())
     }
 
     pub fn read_files() -> Vec<PathBuf> {
@@ -439,6 +546,36 @@ mod tests {
         });
         let words = |words: &str| Some(words.to_owned());
         assert_eq!(pasted, (words("second"), words("since")));
+    }
+
+    /// What is selected is heard by copying it, at once or once it is read, and the person's
+    /// clipboard keeps what they put there. Files are no words.
+    #[gpui::test]
+    fn a_caught_copy_is_heard_and_leaves_the_clipboard_alone(cx: &mut gpui::TestAppContext) {
+        use super::{ClaimedClipboard, catch_copy, read_clipboard, stop_catching};
+        use super::{write_clipboard, write_clipboard_files};
+        use std::{cell::RefCell, rc::Rc};
+        let _turn = TURN.lock().expect("no test panicked holding the turn");
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let hears = || {
+            let heard = heard.clone();
+            catch_copy(Box::new(move |words, _| heard.borrow_mut().push(words)));
+        };
+        cx.update(|cx| {
+            write_clipboard("theirs", cx);
+            hears();
+            write_clipboard("at once", cx);
+            assert!(!stop_catching(), "it was heard");
+            hears();
+            let slow = ClaimedClipboard::now(cx);
+            assert!(!stop_catching(), "it is being read");
+            slow.write("once read", cx);
+            hears();
+            write_clipboard_files(&[std::path::PathBuf::from("/drive/Notes")], cx);
+            assert!(stop_catching(), "no words were copied");
+            assert_eq!(read_clipboard(cx).as_deref(), Some("theirs"));
+        });
+        assert_eq!(*heard.borrow(), ["at once", "once read"]);
     }
 
     /// Linux counts no copies: one made in another program is known by its words.

@@ -30,7 +30,7 @@ use crate::core::inset;
 use crate::draw::{rounded, stroke};
 use crate::platform::{read_clipboard, write_clipboard};
 use crate::text::{self, Run, browser_baseline};
-use crate::text_menu::{self, Takes};
+use crate::text_menu::{self, On, Takes};
 use crate::theme::{Face, Token, color};
 use gpui::{
     App, Bounds, ContentMask, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
@@ -1011,7 +1011,7 @@ impl Field {
             all: !self.editing.content.is_empty(),
             ..text_menu::Text::default()
         };
-        text_menu::open(text, None, position, window, cx);
+        text_menu::open(text, On::text(position, None), window, cx);
     }
 
     /// A right click at window point `position`, on the box this field is in but beside it: the
@@ -1669,7 +1669,7 @@ mod tests {
         let ended = std::rc::Rc::new(std::cell::Cell::new(false));
         let (under, cx) = cx.add_window_view(|window, cx| {
             let menus = cx.new(crate::menu::Menus::new);
-            text_menu::install(&menus, cx);
+            text_menu::install(&menus, |_, _, _| (), cx);
             let field = cx.new(|cx| {
                 let mut field = Field::new("Name", "one two", window, cx);
                 let words = Bounds {

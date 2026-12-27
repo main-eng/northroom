@@ -475,7 +475,7 @@ impl Deck {
             Some(Target::Address(address)) => Some(address),
             Some(Target::Page(_)) | None => None,
         };
-        text_menu::open(text, link, at, window, cx);
+        text_menu::open(text, text_menu::On::text(at, link), window, cx);
     }
 
     /// The word window point `at` is on, from its first glyph to its last, unless it is on what

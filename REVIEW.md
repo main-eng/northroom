@@ -175,6 +175,12 @@ The Mac a review runs on never runs this code.
   kinds it knows, or an answer nobody waits for. Whoever hands it on hears what came of it, or
   it is said (1.16.0: web links went nowhere while Northroom was the default browser).
 - A press lands where the thing shows, after scrolling and clipping (1.8.0).
+- A layer over the window (`popover::layer`) that fills its parent, which has no size: it is drawn
+  whole and takes no press. Give it the window's size (after 1.19.0: a picture opened large let
+  every press through to the conversation).
+- A command run to learn something, with what it does held back meanwhile. What it does later, such
+  as an effect the window carries out, is not held back (after 1.19.0: Look Up copied the tree's
+  file).
 - A filtered or paged list must use the item shown for both selecting and sharing. Check the
   last partial page, keep the arrows in place and switch appearance while browsing another collection.
 - A select that clips its longest label after accounting for its swatch and caret.

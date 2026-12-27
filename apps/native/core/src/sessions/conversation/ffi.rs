@@ -1211,6 +1211,16 @@ pub fn conversation_address_at(number: u64, x: f64, y: f64) -> Option<String> {
     }
 }
 
+/// The picture drawn at (`x`, `y`) of the conversation terminal `number` shows, by its file, for
+/// the menu to copy. None on a film, which is no picture.
+pub fn conversation_picture_at(number: u64, x: f64, y: f64) -> Option<String> {
+    let (_, Target::Opens(path)) = target_at(number, x, y)? else {
+        return None;
+    };
+    crate::media::picture_size_once(std::path::Path::new(&path))?;
+    Some(path)
+}
+
 /// The pointer went to (`x`, `y`) with the button held: what is selected runs to there. True
 /// when it changed.
 pub fn conversation_dragged(number: u64, x: f64, y: f64) -> bool {

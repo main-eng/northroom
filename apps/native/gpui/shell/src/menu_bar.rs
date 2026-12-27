@@ -73,6 +73,7 @@ impl Global for Shown {}
 
 /// Sets up the menu bar, its command handlers and shortcut labels. Call once at launch.
 pub fn install(handle: WindowHandle<Workspace>, cx: &mut App) {
+    northroom_core::menus::ffi::system_sends(kit::platform::system_sends());
     cx.on_action(move |command: &RunCommand, cx| {
         let id = c(&command.id);
         // SAFETY: a NUL-terminated string.

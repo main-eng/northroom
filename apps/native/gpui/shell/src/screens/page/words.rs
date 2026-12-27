@@ -9,7 +9,7 @@ use super::{Page, marks};
 use crate::screens::drag_edge::{DragEdge, DragSelects, Room};
 use gpui::{App, Bounds, Context, Pixels, Point, Window, px};
 use kit::controls::edit::{from_utf16, range_from_utf16, to_utf16, word_at};
-use kit::core::{contains, frame, rect};
+use kit::core::{c, contains, frame, rect, text};
 use kit::nr::*;
 use kit::text::Layer;
 use kit::theme::{Token, mixed};
@@ -138,6 +138,21 @@ impl Page {
         };
         let has_letters = words.text[word.clone()].chars().any(char::is_alphanumeric);
         has_letters.then(|| (place(word.start), place(word.end)))
+    }
+
+    /// The file of the picture page point `at` is on.
+    pub(super) fn picture_at(&mut self, at: Point<Pixels>) -> Option<String> {
+        let mut slots = self.laid.as_ref()?.slots.iter().enumerate();
+        let (index, slot) = slots.find(|(_, slot)| contains(&slot.frame, at))?;
+        let slot = slot.clone();
+        let words = self
+            .resting
+            .field(index, &slot, &page_field_words(named(&slot)?)?);
+        let id = words.laid().picture_on(at - slot.frame.origin)?;
+        let id = c(id);
+        // SAFETY: a NUL-terminated id.
+        let path = text(&unsafe { nr_entry_path(id.as_ptr()) });
+        (!path.is_empty()).then_some(path)
     }
 
     /// Whether page point `at` is on a block that shows as a diagram, not as its words.

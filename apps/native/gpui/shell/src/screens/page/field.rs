@@ -741,6 +741,20 @@ impl Laid {
         self.index_on_line(self.line_at(f32::from(at.y)), f32::from(at.x))
     }
 
+    /// The id of the picture drawn at field point `at`.
+    pub fn picture_on(&self, at: Point<Pixels>) -> Option<&str> {
+        let line = &self.lines[self.line_at(f32::from(at.y))];
+        match self.stretches.get(line.stretch)? {
+            Stretch::Picture {
+                id, width, height, ..
+            } => {
+                let drawn = frame(0.0, line.top + 6.0, *width, *height);
+                contains(&drawn, at).then_some(id)
+            }
+            Stretch::Words { .. } => None,
+        }
+    }
+
     /// The image whose line is at field `y`, and its placeholder character.
     pub fn image_at(&self, y: f32) -> Option<(Range<usize>, usize)> {
         let covers = self.covers(self.line_at(y))?;

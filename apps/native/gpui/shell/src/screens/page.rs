@@ -42,7 +42,7 @@ use kit::platform::{read_clipboard, write_clipboard};
 use kit::text_menu::{self, Takes};
 use kit::theme::{Token, color};
 use northroom_core::ffi::{
-    page_read_only, page_select, page_type_over_words, page_words, page_words_key,
+    page_read_only, page_select, page_selects, page_type_over_words, page_words, page_words_key,
 };
 use northroom_core::menus::ffi::menu_page_cell;
 use northroom_core::page::editor::{Answer, Effect, TYPING_SAVED_AFTER, Typing};
@@ -1539,8 +1539,8 @@ impl Page {
 
     /// A right click opens the menu of the words it is on, which in a table's cell goes on with
     /// what the table does. What is selected stays when the click is in it; else the word there
-    /// is selected, in its line opened for typing, or an empty line opens below the last. Off the
-    /// words, on a picture, a player or a diagram, no menu opens.
+    /// is selected, in its line opened for typing, or an empty line opens below the last. On a
+    /// picture it copies that too. Off the words, on a player or a diagram, no menu opens.
     fn right_click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.lay_out(window, cx);
         let menu = self.slash_frame();
@@ -1554,7 +1554,15 @@ impl Page {
         let place = self.place_at(at);
         let in_words = page_words().zip(place);
         let kept = in_words.is_some_and(|(words, place)| words.holds(&place));
+        let on = text_menu::On {
+            picture: self.picture_at(at),
+            ..text_menu::On::text(event.position, link)
+        };
         if !kept && !self.right_press(at, window, cx) {
+            // On a page that is only read a picture is no words to take.
+            if let Some(path) = on.picture {
+                text_menu::open_picture(path, on.at, window, cx);
+            }
             return;
         }
         let read_only = page_read_only();
@@ -1571,8 +1579,8 @@ impl Page {
             ..text_menu::Text::default()
         };
         match self.cell_at(at, cx).filter(|_| !read_only) {
-            Some(cell) => self.cell_menu(text, link, cell, event.position, window, cx),
-            None => text_menu::open(text, link, event.position, window, cx),
+            Some(cell) => self.cell_menu(text, on, cell, window, cx),
+            None => text_menu::open(text, on, window, cx),
         }
     }
 
@@ -1666,16 +1674,16 @@ impl Page {
     fn cell_menu(
         &mut self,
         text: text_menu::Text,
-        link: Option<String>,
+        on: text_menu::On,
         (block, row, column): (usize, usize, usize),
-        at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = text_menu::as_it_stands(text, link.as_deref(), cx);
+        let text = text_menu::as_it_stands(text, &on, cx);
+        let at = on.at;
         let page = cx.weak_entity();
         let run: Run = Rc::new(move |entry, window, cx| {
-            if text_menu::choose(entry, link.as_deref(), window, cx) {
+            if text_menu::choose(entry, &on, window, cx) {
                 return;
             }
             let _ = page.update(cx, |page, cx| {
@@ -2179,7 +2187,7 @@ impl Render for Page {
         let mut placed = kit::controls::placed("page", cx.entity_id(), self.frame)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::page_key))
-            .when(page_words().is_some(), |placed| {
+            .when(page_selects(), |placed| {
                 use WordsKey::{Copy, Cut, Delete, Paste, SelectAll};
                 placed
                     .on_action(cx.listener(|page, _: &input::Copy, window, cx| {

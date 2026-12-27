@@ -17,6 +17,7 @@ use kit::lists::rename::Said;
 use kit::look::{Closed, Look};
 use kit::menu::{Again, Menus, Run};
 use kit::nr::*;
+use kit::text_menu::Told;
 use kit::toast::Toasts;
 use kit::tooltip::Tooltips;
 use northroom_core::sessions::conversation::ffi::Looked;
@@ -44,7 +45,20 @@ struct Looking {
 impl Overlay {
     pub fn new(cx: &mut Context<Workspace>) -> Self {
         let menus = cx.new(Menus::new);
-        kit::text_menu::install(&menus, cx);
+        let workspace = cx.weak_entity();
+        kit::text_menu::install(
+            &menus,
+            move |told, window, cx| {
+                let _ = workspace.update(cx, |workspace, cx| match told {
+                    Told::Opened => workspace.changed(window, cx),
+                    Told::NothingSelected => {
+                        let (title, detail) = northroom_core::menus::ffi::nothing_selected();
+                        workspace.overlay.toast(title, detail, window, cx);
+                    }
+                });
+            },
+            cx,
+        );
         Self {
             menus,
             dialogs: cx.new(Dialogs::new),

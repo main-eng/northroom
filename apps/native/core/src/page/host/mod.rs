@@ -73,6 +73,59 @@ pub fn asks_to_open(message: &str) -> Option<String> {
     let path = (body.get("type")?.as_str()? == "open").then(|| body.get("path")?.as_str())?;
     path.map(str::to_owned)
 }
+
+/// The script a live page drawn as pictures carries as well: it says what a right click was on.
+pub const PAGE_MENU: &str = include_str!("../../../assets/host/page-menu.js");
+
+/// What a right click on a live page was on, as the page says (`page-menu.js`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuAsked {
+    /// The selected words; empty for none.
+    pub selected: String,
+    /// They are in a field the person can type in.
+    pub typed: bool,
+    /// The address of the link there, when it is one that is followed.
+    pub link: Option<String>,
+}
+
+/// What `message` of a live page says a right click was on. `None` for any other message, and for
+/// a click on nothing a menu would act on.
+pub fn asks_for_menu(message: &str) -> Option<MenuAsked> {
+    let body: Value = serde_json::from_str(message).ok()?;
+    if body.get("type")?.as_str()? != "menu" {
+        return None;
+    }
+    let text = |key: &str| body.get(key).and_then(Value::as_str);
+    let link = text("link").filter(|link| crate::page::inline::is_safe_link(link));
+    let asked = MenuAsked {
+        selected: text("selected").unwrap_or_default().to_owned(),
+        typed: body.get("typed").and_then(Value::as_bool) == Some(true),
+        link: link.map(str::to_owned),
+    };
+    let acts = !asked.selected.is_empty() || asked.typed || asked.link.is_some();
+    acts.then_some(asked)
+}
+
+/// What a text's menu changes in a live page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuDoes<'a> {
+    /// Takes out the selected words, which the shell copied first.
+    Delete,
+    /// Puts these words in place of what is selected.
+    Insert(&'a str),
+    SelectAll,
+}
+
+/// The script that does it where the page was right clicked, undone as typing is.
+pub fn menu_script(does: MenuDoes) -> String {
+    let (command, words) = match does {
+        MenuDoes::Delete => ("delete", ""),
+        MenuDoes::Insert(words) => ("insertText", words),
+        MenuDoes::SelectAll => ("selectAll", ""),
+    };
+    let words = Value::from(words);
+    format!("window.__nrMenu && window.__nrMenu(\"{command}\", {words}), null")
+}
 /// What a shell evaluates in a live page's top window when something else changed a database it
 /// queried (`Host::data_changed`). It dispatches `nr:change` on every window of the page, the
 /// top's and each frame's of its own origin, so a page in a frame hears it too.

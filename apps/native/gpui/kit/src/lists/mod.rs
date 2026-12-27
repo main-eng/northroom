@@ -113,19 +113,24 @@ pub trait DriveCommands: InteractiveElement + Sized {
             editing(NrDriveEdit::Redo),
         );
         let pasting = focus.clone();
-        self.on_action(move |_: &input::Copy, window, cx| copy(window, cx))
-            .on_action(move |_: &Duplicate, window, cx| duplicate(window, cx))
-            .on_action(move |_: &input::Undo, window, cx| undo(window, cx))
-            .on_action(move |_: &input::Redo, window, cx| redo(window, cx))
-            .on_action(move |_: &input::Paste, window, cx| {
-                if !pasting.is_focused(window) {
-                    cx.propagate();
-                    return;
-                }
-                if let Some(pasted) = paste_files(cx) {
-                    said(pasted, window, cx);
-                }
-            })
+        self.on_action(move |_: &input::Copy, window, cx| {
+            // Files are no words to send on, and the window would copy them after the catching.
+            if !crate::platform::is_catching() {
+                copy(window, cx);
+            }
+        })
+        .on_action(move |_: &Duplicate, window, cx| duplicate(window, cx))
+        .on_action(move |_: &input::Undo, window, cx| undo(window, cx))
+        .on_action(move |_: &input::Redo, window, cx| redo(window, cx))
+        .on_action(move |_: &input::Paste, window, cx| {
+            if !pasting.is_focused(window) {
+                cx.propagate();
+                return;
+            }
+            if let Some(pasted) = paste_files(cx) {
+                said(pasted, window, cx);
+            }
+        })
     }
 }
 
@@ -330,5 +335,47 @@ fn terminal_icon(window: &mut Window, cx: &mut App, item: &Item, slot: Bounds<Pi
             at,
             theme::faded(theme::named(&dot), look.dot_fade),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::{catch_copy, stop_catching};
+    use gpui::{Context, IntoElement, Render, TestAppContext, div};
+    use std::cell::Cell;
+
+    struct Tree {
+        focus: FocusHandle,
+        said: OnSaid,
+    }
+
+    impl Render for Tree {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .track_focus(&self.focus)
+                .take_drive_commands(&self.focus, self.said.clone())
+        }
+    }
+
+    /// Looking words up asks the view with the keys for its Copy. Files are none, and the window
+    /// would put them on the clipboard once the asking was over.
+    #[gpui::test]
+    fn files_are_copied_when_asked_and_never_for_their_words(cx: &mut TestAppContext) {
+        crate::nr::nr_app_start();
+        let copied = Rc::new(Cell::new(0));
+        let count = copied.clone();
+        let (tree, cx) = cx.add_window_view(|_, cx| Tree {
+            focus: cx.focus_handle(),
+            said: Rc::new(move |_, _, _| count.set(count.get() + 1)),
+        });
+        tree.update_in(cx, |tree, window, cx| window.focus(&tree.focus, cx));
+        cx.dispatch_action(input::Copy);
+        assert_eq!(copied.get(), 1);
+
+        cx.update(|_, _| catch_copy(Box::new(|_, _| unreachable!("no words were copied"))));
+        cx.dispatch_action(input::Copy);
+        assert_eq!(copied.get(), 1);
+        assert!(stop_catching(), "nothing was heard");
     }
 }

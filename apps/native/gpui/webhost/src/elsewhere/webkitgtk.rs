@@ -323,6 +323,9 @@ impl Engine {
     /// Reports loads, and failures with their reason.
     fn listen_for_loads(&self, weak: &Weak<Self>) {
         let engine = weak.clone();
+        // Its own menu would open out of place, over a window no one sees. The page still says what
+        // the click was on (`page-menu.js`).
+        self.view.connect_context_menu(|_, _, _, _| true);
         self.view.connect_load_changed(move |_, event| {
             if event == LoadEvent::Finished
                 && let Some(engine) = engine.upgrade()

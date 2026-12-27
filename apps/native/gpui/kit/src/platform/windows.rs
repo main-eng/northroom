@@ -15,7 +15,7 @@ mod tray;
 
 pub use drag::drag_files_out;
 pub use explorer::{reveal, write_files};
-pub use share::share;
+pub use share::{share, share_words};
 pub use signature::signature;
 pub use thumbnail::system_thumbnail;
 pub use tray::{Tray, show_tray};

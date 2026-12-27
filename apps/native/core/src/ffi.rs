@@ -3909,7 +3909,13 @@ pub fn page_type_over_words(text: &str) -> crate::page::editor::Answer {
     with_page_editor(|editor, pages| editor.type_over_words(pages, text))
 }
 
-/// What the Edit menu asks of the words selected across the page's fields.
+/// Whether the page has something selected that the Edit menu acts on: words across its fields,
+/// or whole blocks.
+pub fn page_selects() -> bool {
+    with_page_editor(|editor, _| editor.words.is_some() || editor.chosen.is_some())
+}
+
+/// What the Edit menu asks of what is selected across the page's fields (`page_selects`).
 pub fn page_words_key(asked: crate::page::keys::WordsKey) -> crate::page::editor::Answer {
     with_page_editor(|editor, pages| editor.words_command(pages, asked))
 }

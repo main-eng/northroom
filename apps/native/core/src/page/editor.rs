@@ -849,9 +849,20 @@ impl Editor {
         self.answer(true)
     }
 
-    /// What the Edit menu asks of the words selected across fields.
+    /// What the Edit menu asks of the words selected across fields, or of the blocks chosen.
     pub fn words_command<P: Pages>(&mut self, pages: &mut P, asked: WordsKey) -> Answer {
-        self.words_key(pages, asked);
+        let of_blocks = match asked {
+            WordsKey::Delete => Some(BlocksKey::Delete),
+            WordsKey::Copy => Some(BlocksKey::Copy),
+            WordsKey::Cut => Some(BlocksKey::Cut),
+            WordsKey::Paste => Some(BlocksKey::Paste),
+            WordsKey::SelectAll => Some(BlocksKey::SelectAll),
+            WordsKey::Split | WordsKey::Caret { .. } | WordsKey::Clear => None,
+        };
+        match of_blocks.filter(|_| self.words.is_none()) {
+            Some(intent) => self.blocks_key(pages, intent),
+            None => self.words_key(pages, asked),
+        }
         self.answer(true)
     }
 

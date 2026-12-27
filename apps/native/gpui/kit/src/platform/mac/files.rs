@@ -1,8 +1,7 @@
 //! The share sheet, revealing files in Finder, and the name of a file's default app.
 
-use super::appkit::{Id, file_urls};
+use super::appkit::{Id, file_urls, view_of};
 use objc2::{class, msg_send};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::path::PathBuf;
 
 /// AppKit's `NSRect`, measured from the view's bottom left.
@@ -32,10 +31,12 @@ const BELOW: usize = 1;
 /// Opens the share sheet (`NSSharingServicePicker`) for `paths`, anchored at `at` (window points
 /// from the top left).
 pub fn share(paths: &[PathBuf], window: &gpui::Window, at: gpui::Bounds<gpui::Pixels>) {
-    let view: Id = match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
-        Ok(RawWindowHandle::AppKit(handle)) => handle.ns_view.as_ptr().cast(),
-        _ => panic!("a GPUI window on a Mac has an AppKit view"),
-    };
+    share_items(file_urls(paths), window, at);
+}
+
+/// Opens the share sheet for `items`, an `NSArray` of what AppKit shares: URLs, strings.
+pub fn share_items(items: Id, window: &gpui::Window, at: gpui::Bounds<gpui::Pixels>) {
+    let view = view_of(window);
     // GPUI's view isn't flipped; its origin is at the bottom left.
     let at = crate::zoom::system(at, crate::zoom::backing_scale(window));
     let place = Rect {
@@ -48,7 +49,7 @@ pub fn share(paths: &[PathBuf], window: &gpui::Window, at: gpui::Bounds<gpui::Pi
     // while the sheet is open.
     unsafe {
         let picker: Id = msg_send![class!(NSSharingServicePicker), alloc];
-        let picker: Id = msg_send![picker, initWithItems: file_urls(paths)];
+        let picker: Id = msg_send![picker, initWithItems: items];
         let _: () = msg_send![
             picker,
             showRelativeToRect: place,

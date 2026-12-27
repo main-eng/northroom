@@ -31,9 +31,14 @@ pub fn check_write(text: &str) {
 
 /// The text on the checks' pasteboard, if any.
 pub fn check_read() -> Option<String> {
+    words_on(check())
+}
+
+/// The text on `pasteboard`, if any.
+pub fn words_on(pasteboard: Id) -> Option<String> {
     // SAFETY: a live pasteboard; the UTF-8 bytes live as long as the returned `NSString`.
     unsafe {
-        let words: Id = msg_send![check(), stringForType: ns_string(WORDS)];
+        let words: Id = msg_send![pasteboard, stringForType: ns_string(WORDS)];
         if words.is_null() {
             return None;
         }
@@ -75,6 +80,32 @@ pub fn general_has_files() -> bool {
 /// Whether the general pasteboard holds a picture. Reads only the types.
 pub fn general_has_picture() -> bool {
     PICTURES.iter().any(|kind| holds(general(), kind))
+}
+
+/// Puts a picture, the bytes of a PNG, on the checks' pasteboard.
+pub fn check_write_picture(png: &[u8]) {
+    // SAFETY: a live pasteboard; the data copies the bytes and is autoreleased.
+    unsafe {
+        let pasteboard = check();
+        let bytes: *const std::ffi::c_void = png.as_ptr().cast();
+        let data: Id = msg_send![class!(NSData), dataWithBytes: bytes, length: png.len()];
+        let _: isize = msg_send![pasteboard, clearContents];
+        let _: bool = msg_send![pasteboard, setData: data, forType: ns_string(PICTURES[0])];
+    }
+}
+
+/// The picture on the checks' pasteboard, if any.
+pub fn check_read_picture() -> Option<Vec<u8>> {
+    // SAFETY: a live pasteboard; the bytes are copied while the data is.
+    unsafe {
+        let data: Id = msg_send![check(), dataForType: ns_string(PICTURES[0])];
+        if data.is_null() {
+            return None;
+        }
+        let (bytes, length): (*const std::ffi::c_void, usize) =
+            (msg_send![data, bytes], msg_send![data, length]);
+        Some(std::slice::from_raw_parts(bytes.cast::<u8>(), length).to_vec())
+    }
 }
 
 /// Whether the checks' pasteboard holds files.

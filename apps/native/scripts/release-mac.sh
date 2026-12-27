@@ -90,6 +90,9 @@ if echo "$entitlements" | grep -q 'disable-library-validation'; then fail "the a
 if [ "$mode" = release ]; then
   echo "$signature" | grep -q '^Timestamp=' || fail "the signature has no secure timestamp"
   team=$(echo "$signature" | sed -n 's/^TeamIdentifier=//p')
+  # Library validation lets the app load the translation library only when one team signed both.
+  codesign -d --verbose=4 "$app/Contents/Frameworks/NorthroomTranslate.dylib" 2>&1 | grep -qx "TeamIdentifier=$team" \
+    || fail "the translation library is missing or is not signed by team $team"
   say "ok    hardened runtime, secure timestamp and team $team throughout"
 else
   say "ok    hardened runtime throughout (ad hoc: no timestamp, no team)"

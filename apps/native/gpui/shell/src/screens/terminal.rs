@@ -996,7 +996,7 @@ impl Terminal {
     }
 
     /// A right click at window point `at` while the conversation shows opens the menu of what it
-    /// is on: the message box, or what was said.
+    /// is on: the message box, a picture, or what was said.
     fn right_click_said(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let (number, frame) = (self.shown, self.frame);
         if self.conversation.over_message(number, frame, at, cx) {
@@ -1004,19 +1004,23 @@ impl Terminal {
             message.update(cx, |field, cx| field.right_press_beside(at, window, cx));
             return;
         }
-        let Some((text, link)) = self.conversation.right_pressed(number, at, cx) else {
+        if let Some(path) = self.conversation.picture_at(number, at) {
+            kit::text_menu::open_picture(path, at, window, cx);
+            return;
+        }
+        let Some((text, on)) = self.conversation.right_pressed(number, at, cx) else {
             return;
         };
         cx.notify();
         // The message box has the keys, so what the menu does here is not sent to them.
         let screen = cx.weak_entity();
-        let menu = menu_text(text_menu::as_it_stands(text, link.as_deref(), cx));
+        let menu = menu_text(text_menu::as_it_stands(text, &on, cx));
         let run: Run = Rc::new(move |entry, window, cx| {
             let _ = screen.update(cx, |screen, cx| match entry.role {
                 Role::Copy => screen.copy_said(&FieldCopy, window, cx),
                 Role::SelectAll => screen.select_said(&FieldSelectAll, window, cx),
                 _ => {
-                    text_menu::choose(entry, link.as_deref(), window, cx);
+                    text_menu::choose(entry, &on, window, cx);
                 }
             });
         });
@@ -1043,7 +1047,7 @@ impl Terminal {
             ..text_menu::Text::default()
         };
         let link = terminal_address_at(self.shown, pixel);
-        text_menu::open(text, link, event.position, window, cx);
+        text_menu::open(text, text_menu::On::text(event.position, link), window, cx);
         true
     }
 

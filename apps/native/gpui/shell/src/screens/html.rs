@@ -176,15 +176,21 @@ impl Html {
         let acted = Rc::<Acts>::default();
         let (did, holds, shown_in) = (acted.clone(), focus.clone(), window.window_handle());
         page.on_said(move |message| {
+            #[cfg(not(target_os = "macos"))]
+            if let Some(asked) = northroom_core::page::host::asks_for_menu(message) {
+                let _ = shown_in.update(&mut async_cx.clone(), |_, window, cx| {
+                    let _ = woken.update(cx, |html, cx| html.open_menu(asked, window, cx));
+                });
+                return;
+            }
             let typed = typed_in(&holds, shown_in, &async_cx);
             let acted = [did.since(), typed].into_iter().flatten().min();
             let _ = woken.update(&mut async_cx.clone(), |html, cx| {
                 html.hear(message, acted, cx);
             });
-            if northroom_core::page::host::asks_to_open(message).is_none() {
-                return;
-            }
-            if !did.spent() && typed.is_none_or(|ago| ago >= ACTS_WITHIN) {
+            if northroom_core::page::host::asks_to_open(message).is_none()
+                || (!did.spent() && typed.is_none_or(|ago| ago >= ACTS_WITHIN))
+            {
                 return;
             }
             let message = c(message);
@@ -647,6 +653,61 @@ impl Html {
         });
     }
 
+    /// Opens the menu for what the person right clicked in the page, which says what that was
+    /// (`page-menu.js`). A widget has a menu of its own, and on a Mac the page's is WebKit's.
+    #[cfg(not(target_os = "macos"))]
+    fn open_menu(
+        &mut self,
+        asked: northroom_core::page::host::MenuAsked,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use kit::platform::{read_clipboard, write_clipboard};
+        use kit::text_menu::{self, On, Takes, Text};
+        use northroom_core::menus::Role;
+        use northroom_core::page::host::{MenuDoes, menu_script};
+        // The page's scripts can post what they like, so only a press of the person's opens one.
+        let pressed = self.drawn.shown.right_pressed.take();
+        let Some(at) = pressed.filter(|_| matches!(self.showing, Showing::Tab { .. })) else {
+            return;
+        };
+        let text = Text {
+            selected: !asked.selected.is_empty(),
+            takes: if asked.typed {
+                Takes::Typed
+            } else {
+                Takes::Nothing
+            },
+            all: true,
+            ..Text::default()
+        };
+        let on = On {
+            words: Some(asked.selected),
+            ..On::text(at, asked.link)
+        };
+        let menu = northroom_core::menus::ffi::menu_text(text_menu::as_it_stands(text, &on, cx));
+        let shown = self.drawn.shown.clone();
+        let run: kit::menu::Run = Rc::new(move |entry, window, cx| {
+            let words = on.words.as_deref().unwrap_or_default();
+            let pasted = read_clipboard(cx).unwrap_or_default();
+            let does = match entry.role {
+                Role::Copy => return write_clipboard(words, cx),
+                Role::Cut => {
+                    write_clipboard(words, cx);
+                    MenuDoes::Delete
+                }
+                Role::Paste => MenuDoes::Insert(&pasted),
+                Role::SelectAll => MenuDoes::SelectAll,
+                _ => {
+                    text_menu::choose(entry, &on, window, cx);
+                    return;
+                }
+            };
+            shown.evaluate(menu_script(does));
+        });
+        text_menu::show(menu, at, run, window, cx);
+    }
+
     /// Forwards presses, drags, releases and scrolls over the page.
     #[cfg(target_os = "macos")]
     fn listen(&self, hitbox: &Hitbox, window: &mut Window, cx: &mut Context<Self>) {
@@ -951,6 +1012,9 @@ pub mod drawn {
         busy_until: Cell<f64>,
         /// The button pressed over the page, for the drags and release that follow.
         pressed: Cell<Option<Button>>,
+        /// Where the person last pressed the right button, in window points, until the menu for it
+        /// opens or another button is pressed.
+        pub right_pressed: Cell<Option<gpui::Point<Pixels>>>,
         /// Where the page was last drawn, in window points.
         frame: Cell<Bounds<Pixels>>,
         /// Whether the snapshot kept now was drawn, and so has a place in the window's atlas.
@@ -989,6 +1053,7 @@ pub mod drawn {
                 ready: Cell::new(false),
                 busy_until: Cell::new(kit::motion::now() + BUSY_SECONDS),
                 pressed: Cell::new(None),
+                right_pressed: Cell::new(None),
                 frame: Cell::new(Bounds::default()),
                 painted: Cell::new(false),
                 retired: RefCell::default(),
@@ -1075,6 +1140,8 @@ pub mod drawn {
             };
             let (x, y) = self.at(event.position);
             self.pressed.set(Some(button));
+            let right = event.button == MouseButton::Right;
+            self.right_pressed.set(right.then_some(event.position));
             self.pass_on(Input::Focus(true));
             self.pass_on(Input::Press {
                 x,
@@ -1089,6 +1156,17 @@ pub mod drawn {
         pub fn pass_on(&self, input: Input) {
             self.busy_until.set(kit::motion::now() + BUSY_SECONDS);
             self.page.input(&input);
+        }
+
+        /// Runs `script` in the page, and makes snapshots frequent for a while to show what it did.
+        pub fn evaluate(&self, script: String) {
+            self.busy_until.set(kit::motion::now() + BUSY_SECONDS);
+            let page = self.page.clone();
+            webhost::run::spawn(async move {
+                if let Err(error) = page.evaluate(&script).await {
+                    eprintln!("html\tthe page did not do what its menu asked: {error}");
+                }
+            });
         }
 
         /// Converts `position` (window points) to page coordinates.

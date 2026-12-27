@@ -105,6 +105,12 @@ pub fn page_errors_script() -> String {
     text(nr::nr_host_page_errors_script())
 }
 
+/// The script a page drawn as pictures carries as well, which says what a right click was on.
+#[cfg(not(target_os = "macos"))]
+pub fn page_menu_script() -> String {
+    northroom_core::page::host::PAGE_MENU.to_owned()
+}
+
 /// The call that tells a live page a database it queried changed (`HostCore::data_changed`).
 pub fn data_changed_call() -> String {
     text(nr::nr_host_data_changed_call())

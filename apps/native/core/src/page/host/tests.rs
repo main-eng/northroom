@@ -1121,3 +1121,37 @@ fn every_page_is_given_the_database_call() {
     assert!(DATA_CHANGED_CALL.contains("tell(frame(win, index))"));
     assert!(DATA_CHANGED_CALL.trim_end().ends_with("undefined;"));
 }
+
+#[test]
+fn a_right_click_on_a_live_page_says_what_a_menu_would_act_on() {
+    let asked = |selected: &str, typed, link: Option<&str>| {
+        let message = json!({ "type": "menu", "selected": selected, "typed": typed, "link": link });
+        asks_for_menu(&message.to_string())
+    };
+    let on = |selected: &str, typed, link: Option<&str>| MenuAsked {
+        selected: selected.to_owned(),
+        typed,
+        link: link.map(str::to_owned),
+    };
+    assert_eq!(
+        asked("a word", false, None),
+        Some(on("a word", false, None))
+    );
+    assert_eq!(asked("", true, None), Some(on("", true, None)));
+    let address = Some("https://example.com/a");
+    assert_eq!(asked("", false, address), Some(on("", false, address)));
+    // Nothing to act on, and a link that is never followed is no link.
+    assert_eq!(asked("", false, None), None);
+    assert_eq!(asked("", false, Some("javascript:alert(1)")), None);
+    assert_eq!(asks_for_menu(r#"{"type":"open","path":"a.md"}"#), None);
+    assert_eq!(asks_for_menu("not json"), None);
+}
+
+#[test]
+fn what_is_pasted_in_a_live_page_stays_words() {
+    let pasted = menu_script(MenuDoes::Insert("\"); alert(1); (\"\n</script>"));
+    assert_eq!(
+        pasted,
+        r#"window.__nrMenu && window.__nrMenu("insertText", "\"); alert(1); (\"\n</script>"), null"#
+    );
+}

@@ -600,7 +600,7 @@ impl Table {
             takes: Takes::Pasted,
             ..text_menu::Text::default()
         };
-        text_menu::open(text, None, at, window, cx);
+        text_menu::open(text, text_menu::On::text(at, None), window, cx);
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {

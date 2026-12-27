@@ -193,15 +193,7 @@ impl Job {
 /// Reads the job's picture as BGRA pixels through the platform.
 fn read(job: &Job) -> Option<(u32, u32, Vec<u8>)> {
     let read_job = || match job.source {
-        Source::Image if crate::svg_picture::is_svg(&job.path) => {
-            crate::svg_picture::svg_picture(&job.path, job.pixels)
-        }
-        // A diagram's source, drawn by the core as an SVG file is drawn here.
-        Source::Image if northroom_core::diagram::is_diagram_file(Path::new(&job.path)) => {
-            let drawing = northroom_core::diagram::file_picture(Path::new(&job.path))?;
-            crate::svg_picture::diagram(&drawing.svg, Drawn::Long(job.pixels))
-        }
-        Source::Image => crate::platform::image_thumbnail(&job.path, job.pixels),
+        Source::Image => read_picture(&job.path, job.pixels, job.pixels),
         Source::Skin(mode) => read_skin(&job.path, mode, job.pixels),
         Source::Made => job.make.as_ref()?(),
         Source::VideoFrame { at_millis } => {
@@ -217,13 +209,38 @@ fn read(job: &Job) -> Option<(u32, u32, Vec<u8>)> {
             crate::svg_picture::diagram(&drawing.svg, Drawn::Scale(scale))
         }
     };
-    // Readers never exit, so drain the autorelease pool after each picture, or Image I/O,
-    // AVFoundation and Quick Look objects pile up.
+    drained(read_job).map(|pixels| (pixels.width, pixels.height, pixels.bgra))
+}
+
+/// Does `read` and drains the autorelease pool after it: readers never exit, and Image I/O,
+/// AVFoundation and Quick Look objects would pile up.
+fn drained<T>(read: impl FnOnce() -> T) -> T {
     #[cfg(target_os = "macos")]
-    let read = objc2::rc::autoreleasepool(|_| read_job());
+    return objc2::rc::autoreleasepool(|_| read());
     #[cfg(not(target_os = "macos"))]
-    let read = read_job();
-    read.map(|pixels| (pixels.width, pixels.height, pixels.bgra))
+    read()
+}
+
+/// The picture file at `path`, at most `pixels` on its long side; one made of shapes, which has
+/// no size of its own, `drawn` pixels.
+fn read_picture(path: &str, pixels: u32, drawn: u32) -> Option<crate::platform::Pixels> {
+    if crate::svg_picture::is_svg(path) {
+        return crate::svg_picture::svg_picture(path, drawn);
+    }
+    // A diagram's source, drawn by the core as an SVG file is drawn here.
+    if northroom_core::diagram::is_diagram_file(Path::new(path)) {
+        let drawing = northroom_core::diagram::file_picture(Path::new(path))?;
+        return crate::svg_picture::diagram(&drawing.svg, Drawn::Long(drawn));
+    }
+    crate::platform::image_thumbnail(path, pixels)
+}
+
+/// The picture file at `path` at its own size, or 2048 pixels long when it is made of shapes.
+/// Reads it on the thread it is called on.
+pub(crate) fn whole_picture(path: &str) -> Option<crate::platform::Pixels> {
+    // More than any camera's, so only a picture that would take gigabytes is made smaller.
+    const MOST: u32 = 16_384;
+    drained(|| read_picture(path, MOST, 2048))
 }
 
 /// Only built-in artwork takes this path, from the small copy of it the app carries

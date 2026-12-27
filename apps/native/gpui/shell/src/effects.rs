@@ -2,9 +2,10 @@
 //! answer, rename, drop or palette command.
 
 use crate::workspace::Workspace;
-use gpui::{Bounds, Context, Pixels, Window, size};
+use gpui::{Bounds, Context, Pixels, Point, Window, size};
 use kit::lists::rename::Said;
 use kit::nr::*;
+use kit::text_menu::Send;
 use std::path::{Path, PathBuf};
 
 pub fn carry_out(
@@ -48,6 +49,14 @@ pub fn carry_out(
             share(&paths_of(&said.text), at, window);
         }
         NrEffect::Reveal => reveal(&paths_of(&said.text)),
+        // Chosen in the menu bar, away from the words, so the panel opens in the window's middle.
+        NrEffect::SendWords => {
+            if let Some(what) = Send::of(&said.text) {
+                let middle = Bounds::new(Point::default(), window.viewport_size()).center();
+                kit::text_menu::send(what, middle, window, cx);
+            }
+            return;
+        }
         NrEffect::Paste => {
             if let Some(pasted) = kit::lists::paste_files(cx) {
                 carry_out(workspace, pasted, window, cx);

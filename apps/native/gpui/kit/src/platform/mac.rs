@@ -19,6 +19,7 @@ mod scripted;
 mod speech;
 mod thumbnail;
 mod tray;
+mod words;
 
 pub use accessibility::{
     forget_hosted, hosted_element, report_accessibility_focus, show_hosted, show_placeholder,
@@ -36,6 +37,7 @@ pub use scripted::{Button, Down, hosted_has_keys, post_key, post_press};
 pub use speech::{has_voice, speaks, start_speaking, stop_speaking};
 pub use thumbnail::system_thumbnail;
 pub use tray::{Tray, show_tray};
+pub use words::{hosted_words, send, sends};
 
 type CFTypeRef = *const c_void;
 type CFIndex = isize;
@@ -217,6 +219,22 @@ fn pixels_of(image: CFTypeRef) -> Option<Pixels> {
             height: height as u32,
             bgra,
         })
+    }
+}
+
+/// The ICC profile of the colour space `Pixels` are in, Display P3, for a file made of them.
+pub fn pixels_profile() -> Option<Vec<u8>> {
+    use objc2::{class, msg_send};
+    // SAFETY: AppKit's shared colour space; the bytes are copied while its profile is held.
+    unsafe {
+        let space: appkit::Id = msg_send![class!(NSColorSpace), displayP3ColorSpace];
+        let profile: appkit::Id = msg_send![space, ICCProfileData];
+        if profile.is_null() {
+            return None;
+        }
+        let (bytes, length): (*const c_void, usize) =
+            (msg_send![profile, bytes], msg_send![profile, length]);
+        Some(std::slice::from_raw_parts(bytes.cast::<u8>(), length).to_vec())
     }
 }
 

@@ -83,10 +83,10 @@ use northroom_core::sessions::conversation::ffi::{
     conversation_footer, conversation_gap, conversation_gap_take, conversation_given_back,
     conversation_keep_draft, conversation_latest, conversation_message, conversation_message_asks,
     conversation_next_mode, conversation_options, conversation_options_menu,
-    conversation_picks_files, conversation_picks_files_with, conversation_press_for_menu,
-    conversation_pressed, conversation_presses, conversation_put_away, conversation_read_out,
-    conversation_recalled, conversation_refer, conversation_released, conversation_say,
-    conversation_scroll_code, conversation_select_all, conversation_sends_back,
+    conversation_picks_files, conversation_picks_files_with, conversation_picture_at,
+    conversation_press_for_menu, conversation_pressed, conversation_presses, conversation_put_away,
+    conversation_read_out, conversation_recalled, conversation_refer, conversation_released,
+    conversation_say, conversation_scroll_code, conversation_select_all, conversation_sends_back,
     conversation_sheet_button, conversation_show_other, conversation_shown,
     conversation_source_button, conversation_speak, conversation_speak_button, conversation_stop,
     conversation_to_latest, conversation_tray, conversation_tray_point, conversation_tray_press,
@@ -1233,24 +1233,35 @@ impl Shown {
         kit::core::contains(&placed(&message.frame, frame), at)
     }
 
+    /// Whether window point `at` is on what was said, and not on the list over the box.
+    fn over_said(&self, at: Point<Pixels>) -> bool {
+        let on_list = self.list.frame();
+        kit::core::contains(&self.room, at)
+            && !on_list.is_some_and(|list| kit::core::contains(&list, at))
+    }
+
+    /// The file of the picture at window point `at` of terminal `number`'s conversation.
+    pub fn picture_at(&self, number: u64, at: Point<Pixels>) -> Option<String> {
+        let (x, y) = self.over_said(at).then(|| within(at, self.room))?;
+        conversation_picture_at(number, x, y)
+    }
+
     /// A right click at window point `at` on terminal `number`'s conversation, before its menu
-    /// opens (`conversation_press_for_menu`): what the menu is for, and the address of the link
-    /// there. None for one off the conversation, or on the list over the box.
+    /// opens (`conversation_press_for_menu`): what the menu is for, and what the click was on.
+    /// None for one off the conversation, or on the list over the box.
     pub fn right_pressed(
         &mut self,
         number: u64,
         at: Point<Pixels>,
         cx: &mut App,
-    ) -> Option<(text_menu::Text, Option<String>)> {
-        let on_list = self.list.frame();
-        if !kit::core::contains(&self.room, at)
-            || on_list.is_some_and(|list| kit::core::contains(&list, at))
-        {
+    ) -> Option<(text_menu::Text, text_menu::On)> {
+        if !self.over_said(at) {
             return None;
         }
         let (x, y) = within(at, self.room);
         conversation_press_for_menu(number, x, y);
-        let selected = conversation_copied(number).is_some();
+        let words = conversation_copied(number);
+        let selected = words.is_some();
         if selected {
             self.message.update(cx, |field, cx| field.deselect(cx));
         }
@@ -1259,7 +1270,12 @@ impl Shown {
             all: true,
             ..text_menu::Text::default()
         };
-        Some((text, conversation_address_at(number, x, y)))
+        // The message box has the keys, and is not asked for what is selected here.
+        let on = text_menu::On {
+            words,
+            ..text_menu::On::text(at, conversation_address_at(number, x, y))
+        };
+        Some((text, on))
     }
 
     // MARK: The box's buttons

@@ -1,7 +1,7 @@
 //! Platform services, one module per platform, each with the same calls: font tables, app
 //! folders, file kind names, image and video thumbnails, the OS version, and files on the
 //! clipboard (`write_files`), in the share sheet (`share`, not on Linux) and in the file manager
-//! (`reveal`). macOS adds Finder tags and the file index. Code shared by Windows and Linux lives
+//! (`reveal`), and what the system does with selected words (`words`). macOS adds Finder tags and the file index. Code shared by Windows and Linux lives
 //! in `portable`.
 
 #[cfg(target_os = "linux")]
@@ -18,16 +18,22 @@ mod windows;
 mod address;
 // Every copy and paste goes through this; unattended runs use a check's own clipboard.
 mod clipboard;
+// A picture's file as the bytes a copied picture is.
+mod picture;
 mod system;
 // The tray icon's menu, on platforms that have one.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod tray;
+// What the system does with selected words; unattended runs open no panel.
+mod words;
 
 pub use address::{follow_address, open_address};
 pub use clipboard::{
-    ClaimedClipboard, clipboard_holds_files, clipboard_holds_paste, clipboard_picture,
-    read_clipboard, read_clipboard_files, write_clipboard, write_clipboard_files,
+    COPIES_PICTURES, ClaimedClipboard, clipboard_holds_files, clipboard_holds_paste,
+    clipboard_picture, copy_picture, read_clipboard, read_clipboard_files, write_clipboard,
+    write_clipboard_files,
 };
+pub(crate) use clipboard::{catch_copy, is_catching, stop_catching};
 #[cfg(target_os = "linux")]
 pub use linux::*;
 #[cfg(target_os = "macos")]
@@ -36,3 +42,4 @@ pub use mac::*;
 pub use tray::{TrayMenu, TrayRow};
 #[cfg(target_os = "windows")]
 pub use windows::*;
+pub use words::{selected_in_a_web_page, send_words, system_sends};

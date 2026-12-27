@@ -304,7 +304,7 @@ impl LongText {
             all: true,
             ..text_menu::Text::default()
         };
-        text_menu::open(text, None, at, window, cx);
+        text_menu::open(text, text_menu::On::text(at, None), window, cx);
     }
 
     /// The word window point `at` is on, as a selection of it.

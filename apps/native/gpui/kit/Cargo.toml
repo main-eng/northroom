@@ -21,7 +21,8 @@ unicode-segmentation = "1"
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
 # Tells when a font is installed (`fonts/installed.rs`), as the core is told of changed files.
 notify = "8.2.2"
-# Image decoding off macOS, with the decoders GPUI already builds (`platform/portable.rs`).
+# Image decoding off macOS, with the decoders GPUI already builds (`platform/portable.rs`), and a
+# copied picture's PNG (`platform/picture.rs`).
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 # What GPUI's platform and window take and give, to pass it on (`zoom`). All of it is in the
 # build through GPUI.
