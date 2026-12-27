@@ -1479,8 +1479,9 @@ fn open_named_for_host(named: Option<&Path>) -> Result<(), String> {
         (None, Selection::Unavailable(chosen)) => {
             return Err(format!("{} is not there", chosen.display()));
         }
-        (None, Selection::Unconfigured) => crate::drive::selection::home()
-            .ok_or("no folder was named and there is no home folder")?,
+        (None, Selection::Unconfigured) => {
+            crate::paths::home().ok_or("no folder was named and there is no home folder")?
+        }
     };
     let chosen =
         crate::drive::selection::choose(&paths.settings_file, &folder, interface_language())?;

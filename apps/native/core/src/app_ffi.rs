@@ -5,7 +5,7 @@
 use crate::ffi::{text_of, NrColor, NrText};
 use crate::Relock;
 use std::ffi::c_char;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{LazyLock, Mutex};
 
 fn lend(text: String) -> NrText {
@@ -15,26 +15,8 @@ fn lend(text: String) -> NrText {
 
 // MARK: Folders and launch
 
-/// Sets the platform folders for app data (on a Mac `~/Library/Application Support`,
-/// `~/Library/Logs`, `~/Library/Caches`). Call this before anything that touches app files.
-///
-/// # Safety
-/// Each argument is a NUL-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn nr_paths_open(
-    application_support: *const c_char,
-    logs: *const c_char,
-    caches: *const c_char,
-) {
-    // SAFETY: the caller passes NUL-terminated strings.
-    let (application_support, logs, caches) =
-        unsafe { (text_of(application_support), text_of(logs), text_of(caches)) };
-    crate::paths::open(&crate::paths::Bases {
-        application_support: PathBuf::from(application_support),
-        logs: PathBuf::from(logs),
-        caches: PathBuf::from(caches),
-    });
-    // Off the launch's thread: the folder held up to 2 GB.
+/// Removes what change review left in the app's folder, off the launch's thread: it was up to 2 GB.
+pub fn remove_change_review_data() {
     let support = crate::paths::get().support;
     std::thread::spawn(move || {
         if let Err(error) = crate::paths::remove_change_review_data(&support) {

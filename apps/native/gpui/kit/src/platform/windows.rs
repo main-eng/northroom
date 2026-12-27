@@ -89,14 +89,6 @@ fn window_handle(window: &gpui::Window) -> windows::Win32::Foundation::HWND {
     }
 }
 
-/// The parent folders for the app's own: roaming app data for its files, local app data for
-/// logs and caches (`nr_paths_open`).
-pub fn app_folders() -> (String, String, String) {
-    let roaming = std::env::var("APPDATA").unwrap_or_default();
-    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
-    (roaming, local.clone(), local)
-}
-
 /// The frame `seconds` into the video at `path`, at most `pixels` on its long side and rotated
 /// for display. The core decodes it with Media Foundation (`northroom_core::ffi::video_still`).
 pub fn video_still(path: &str, seconds: f64, pixels: u32) -> Option<Pixels> {

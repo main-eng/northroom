@@ -1118,9 +1118,7 @@ impl Workspace {
             trash: None,
             moved: None,
             copies: None,
-            home: std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .unwrap_or_default(),
+            home: crate::paths::home().unwrap_or_default(),
             index: None,
             kind_describer: None,
         })

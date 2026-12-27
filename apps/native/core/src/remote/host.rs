@@ -320,7 +320,6 @@ pub fn run(arguments: &[String]) -> ExitCode {
         Some(Asked::Connect { wants }) => connect(wants.as_deref()),
         Some(Asked::Stay) => stay(),
         Some(Asked::Stop) => {
-            open_folders();
             let support = crate::paths::get().support;
             // Windows would not start it again, but it would start another host.
             #[cfg(windows)]
@@ -341,11 +340,6 @@ pub fn run(arguments: &[String]) -> ExitCode {
             ExitCode::from(2)
         }
     }
-}
-
-/// Gives the core this computer's folders, as the app's shell does on each system.
-fn open_folders() {
-    crate::paths::open(&crate::paths::Bases::here(|name| std::env::var(name).ok()));
 }
 
 #[cfg(unix)]
@@ -380,7 +374,6 @@ fn next_to_serve(support: &Path) -> std::io::Result<Vec<String>> {
 #[cfg(unix)]
 fn stay() -> ExitCode {
     use std::os::unix::process::CommandExt;
-    open_folders();
     let support = crate::paths::get().support;
     let serves = std::fs::create_dir_all(&support).and_then(|()| next_to_serve(&support));
     let failed = match serves.as_deref() {
@@ -403,7 +396,6 @@ fn stay() -> ExitCode {
     /// The host that runs now. It stays locked once this was told to stop: no other starts.
     static RUNS: Mutex<Option<u32>> = Mutex::new(None);
     let told = Told::here();
-    open_folders();
     let paths = crate::paths::get();
     let _ = std::fs::create_dir_all(&paths.support);
     let Some(_stays) = STAYS.take(&paths.support, Who::Host) else {
@@ -500,7 +492,6 @@ fn serve(drive: Option<&Path>) -> ExitCode {
     #[cfg(windows)]
     let told = Told::here();
     crate::start();
-    open_folders();
     let paths = crate::paths::get();
     if let Err(failed) = std::fs::create_dir_all(&paths.support) {
         eprintln!("the app's folder could not be made: {failed}");
@@ -681,7 +672,6 @@ fn connect(_: Option<&str>) -> ExitCode {
 #[cfg(unix)]
 fn connect(wants: Option<&str>) -> ExitCode {
     use std::net::Shutdown;
-    open_folders();
     let paths = crate::paths::get();
     if let Some(wants) = wants {
         if is_installed_copy() && older(VERSION, wants) {

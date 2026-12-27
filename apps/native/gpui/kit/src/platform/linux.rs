@@ -140,23 +140,6 @@ fn open_folders(paths: &[PathBuf]) {
     }
 }
 
-/// The parent folders for the app's own, from the XDG base directories: data, state (for logs)
-/// and cache (`nr_paths_open`).
-pub fn app_folders() -> (String, String, String) {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let base = |variable: &str, under_home: &str| {
-        std::env::var(variable)
-            .ok()
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| format!("{home}/{under_home}"))
-    };
-    (
-        base("XDG_DATA_HOME", ".local/share"),
-        base("XDG_STATE_HOME", ".local/state"),
-        base("XDG_CACHE_HOME", ".cache"),
-    )
-}
-
 /// The frame `seconds` into the video at `path`, at most `pixels` on its long side and rotated
 /// for display. The core decodes it with GStreamer (`northroom_core::ffi::video_still`).
 pub fn video_still(path: &str, seconds: f64, pixels: u32) -> Option<Pixels> {

@@ -1,5 +1,5 @@
-//! Where the app keeps its own files on this computer, and where a check moves them. A shell
-//! gives the platform's base folders once (`nr_paths_open`); the names under them are the core's.
+//! Where the app keeps its own files on this computer, and where a check moves them. The app and
+//! the host with no window (`remote::host`) both ask here, so they keep one set of files.
 //!
 //! Renaming any of these would strand a person's settings and logs, so the tests pin each
 //! resolved path.
@@ -40,7 +40,8 @@ const SETTINGS_FOLDER_WINDOWS: &str = "Northroom";
 const CHANGE_REVIEW_FOLDER: &str = "changes";
 
 /// The platform's folders the app's own go in: on a Mac `~/Library/Application Support`,
-/// `~/Library/Logs` and `~/Library/Caches`.
+/// `~/Library/Logs` and `~/Library/Caches`, on Windows the person's roaming folder for programs'
+/// files, and for logs and caches the one that stays on the computer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bases {
     pub application_support: PathBuf,
@@ -49,8 +50,8 @@ pub struct Bases {
 }
 
 impl Bases {
-    /// Where a Mac keeps them under `home`, for a process no shell starts (the agent's door).
-    pub fn mac(home: &Path) -> Self {
+    /// Where a Mac keeps them under `home`.
+    fn mac(home: &Path) -> Self {
         let library = home.join("Library");
         Self {
             application_support: library.join("Application Support"),
@@ -61,12 +62,8 @@ impl Bases {
 
     /// Where Linux keeps them, as `variable` reads the environment: the XDG folders, or their
     /// places under `home` when none is named.
-    pub fn linux(home: &Path, variable: impl Fn(&str) -> Option<String>) -> Self {
-        let base = |name: &str, under_home: &str| {
-            variable(name)
-                .filter(|value| !value.is_empty())
-                .map_or_else(|| home.join(under_home), PathBuf::from)
-        };
+    fn linux(home: &Path, variable: impl Fn(&str) -> Option<String>) -> Self {
+        let base = |name, under_home| named_or_under(home, &variable, name, under_home);
         Self {
             application_support: base("XDG_DATA_HOME", ".local/share"),
             logs: base("XDG_STATE_HOME", ".local/state"),
@@ -74,16 +71,50 @@ impl Bases {
         }
     }
 
-    /// This system's, for a program no shell starts (`remote::host`): the same folders the
-    /// app's shell gives on a Mac and on Linux, so the app and the host keep one set of files.
-    pub fn here(variable: impl Fn(&str) -> Option<String>) -> Self {
-        let home = variable("HOME").map(PathBuf::from).unwrap_or_default();
+    /// Where Windows keeps them, as `variable` reads the environment, or their usual places under
+    /// `home`.
+    fn windows(home: &Path, variable: impl Fn(&str) -> Option<String>) -> Self {
+        let base = |name, under_home| named_or_under(home, &variable, name, under_home);
+        let local = base("LOCALAPPDATA", "AppData/Local");
+        Self {
+            application_support: base("APPDATA", "AppData/Roaming"),
+            logs: local.clone(),
+            caches: local,
+        }
+    }
+
+    /// This system's.
+    fn here(variable: impl Fn(&str) -> Option<String>) -> Self {
+        let home = home().unwrap_or_default();
         if cfg!(target_os = "macos") {
             Self::mac(&home)
+        } else if cfg!(target_os = "windows") {
+            Self::windows(&home, variable)
         } else {
             Self::linux(&home, variable)
         }
     }
+}
+
+/// The folder the variable `name` gives, or the one at `under_home` when it gives none.
+fn named_or_under(
+    home: &Path,
+    variable: &impl Fn(&str) -> Option<String>,
+    name: &str,
+    under_home: &str,
+) -> PathBuf {
+    variable(name)
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| home.join(under_home), PathBuf::from)
+}
+
+/// The person's home folder, as the system names it. Windows gives it by a name of its own, and
+/// `HOME` only in shells that came from the other systems.
+pub fn home() -> Option<PathBuf> {
+    ["HOME", "USERPROFILE"]
+        .into_iter()
+        .find_map(|name| std::env::var_os(name).filter(|home| !home.is_empty()))
+        .map(PathBuf::from)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,21 +224,13 @@ pub fn remove_change_review_data(support: &Path) -> std::io::Result<()> {
 
 static PATHS: Mutex<Option<Paths>> = Mutex::new(None);
 
-/// Resolves the app's folders over the platform's `bases` for this process's environment.
-pub fn open(bases: &Bases) {
-    *PATHS.relock() = Some(Paths::resolve(bases, |name| std::env::var(name).ok()));
-}
-
-/// This process's folders, once a shell gave the bases; in a process no shell started (the
-/// agent's door), the ones a Mac has under `HOME`.
+/// This process's folders, from the environment it was started in.
 pub fn get() -> Paths {
     let mut paths = PATHS.relock();
     paths
         .get_or_insert_with(|| {
-            let home = std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .unwrap_or_default();
-            Paths::resolve(&Bases::mac(&home), |name| std::env::var(name).ok())
+            let variable = |name: &str| std::env::var(name).ok();
+            Paths::resolve(&Bases::here(variable), variable)
         })
         .clone()
 }
@@ -231,6 +254,22 @@ mod tests {
         });
         assert_eq!(named.application_support, Path::new("/data"));
         assert_eq!(named.logs, Path::new("/home/someone/.local/state"));
+    }
+
+    #[test]
+    fn windows_keeps_the_app_s_files_in_the_person_s_own_folders_for_them() {
+        let home = Path::new("/Users/someone");
+        let unset = Bases::windows(home, |_| None);
+        assert_eq!(unset.application_support, home.join("AppData/Roaming"));
+        assert_eq!(unset.logs, home.join("AppData/Local"));
+        let named = Bases::windows(home, |name| {
+            ["APPDATA", "LOCALAPPDATA"]
+                .contains(&name)
+                .then(|| format!("/{name}"))
+        });
+        assert_eq!(named.application_support, Path::new("/APPDATA"));
+        assert_eq!(named.logs, Path::new("/LOCALAPPDATA"));
+        assert_eq!(named.caches, named.logs);
     }
 
     fn bases() -> Bases {

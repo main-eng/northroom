@@ -211,16 +211,9 @@ fn a_download_is_named_safely_and_never_over_a_file() {
 
 #[test]
 fn downloads_go_to_the_persons_downloads_or_a_checks_folder() {
-    let home = |name: &str| (name == "HOME").then(|| "/Users/someone".to_owned());
-    assert_eq!(
-        downloads_folder(home),
-        PathBuf::from("/Users/someone/Downloads")
-    );
-    let check = |name: &str| match name {
-        "NR_DOWNLOADS" => Some("/tmp/run/downloads".to_owned()),
-        "HOME" => Some("/Users/someone".to_owned()),
-        _ => None,
-    };
+    let home = crate::paths::home().expect("a home folder");
+    assert_eq!(downloads_folder(|_| None), home.join("Downloads"));
+    let check = |name: &str| (name == "NR_DOWNLOADS").then(|| "/tmp/run/downloads".to_owned());
     assert_eq!(downloads_folder(check), PathBuf::from("/tmp/run/downloads"));
 }
 

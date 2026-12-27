@@ -83,9 +83,6 @@ pub fn run(folder: PathBuf, scenes: Vec<String>) {
         kit::platform::draw_glyphs_unsmoothed()
     };
     nr_app_start();
-    let (support, logs, caches) = (c(&place("support")), c(&place("logs")), c(&place("caches")));
-    // SAFETY: the paths are NUL-terminated.
-    unsafe { nr_paths_open(support.as_ptr(), logs.as_ptr(), caches.as_ptr()) };
     let _ = nr_launch();
     gpui_platform::application().run(move |cx: &mut App| {
         cx.text_system()

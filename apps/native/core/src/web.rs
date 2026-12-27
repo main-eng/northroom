@@ -422,10 +422,7 @@ pub fn downloads_folder(variable: impl Fn(&str) -> Option<String>) -> PathBuf {
     if let Some(named) = variable("NR_DOWNLOADS").filter(|value| !value.is_empty()) {
         return PathBuf::from(named);
     }
-    variable("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default()
-        .join("Downloads")
+    crate::paths::home().unwrap_or_default().join("Downloads")
 }
 
 /// What the address field shows of `url` while it is not being typed in: its host, without

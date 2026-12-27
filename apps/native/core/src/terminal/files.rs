@@ -56,7 +56,7 @@ impl Files {
     /// The person's own folder, which `~` stands for.
     pub fn home(&self) -> Option<PathBuf> {
         match &self.0 {
-            None => std::env::var_os("HOME").map(PathBuf::from),
+            None => crate::paths::home(),
             Some(far) => far.home(),
         }
     }

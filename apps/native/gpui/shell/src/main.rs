@@ -47,7 +47,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     platform::draw_glyphs_unsmoothed();
     nr_app_start();
-    open_app_folders();
+    northroom_core::app_ffi::remove_change_review_data();
     start_log();
     let attendance = Attendance::of(&nr_launch());
     // What the app is launched with (`northroom <path>`) opens once the drive is ready.
@@ -153,14 +153,6 @@ impl Attendance {
             Self::Attended
         }
     }
-}
-
-/// Hands the core the platform's support, logs and caches folders.
-fn open_app_folders() {
-    let (support, logs, caches) = platform::app_folders();
-    let (support, logs, caches) = (c(&support), c(&logs), c(&caches));
-    // SAFETY: NUL-terminated paths.
-    unsafe { nr_paths_open(support.as_ptr(), logs.as_ptr(), caches.as_ptr()) };
 }
 
 /// The app name written to the diagnostic log.

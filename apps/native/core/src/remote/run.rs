@@ -573,7 +573,7 @@ impl Desk for AppDesk {
     }
 
     fn home(&self) -> Option<String> {
-        std::env::var("HOME").ok()
+        crate::paths::home().map(|home| home.to_string_lossy().into_owned())
     }
 
     fn describe(&self, row: &mut super::protocol::Session) {
@@ -967,8 +967,7 @@ impl Desk for AppDesk {
             let reading = if bridged {
                 read.bridged(&crate::paths::get().bridge(), &conversation)?
             } else {
-                let home = PathBuf::from(std::env::var_os("HOME")?);
-                read.reading(agent, &home, &conversation)?
+                read.reading(agent, &crate::paths::home()?, &conversation)?
             };
             let mut reading = reading.relock();
             reading.catch_up();

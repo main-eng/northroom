@@ -39,18 +39,14 @@ pub fn read(file: &Path) -> Selection {
     }
 }
 
-/// The person's home folder, as the system names it.
-pub fn home() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-    home.map(PathBuf::from)
-}
-
 fn expand_home(written: &str) -> PathBuf {
     match written.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => match home() {
-            Some(home) => home.join(rest.trim_start_matches(['/', '\\'])),
-            None => PathBuf::from(written),
-        },
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+            match crate::paths::home() {
+                Some(home) => home.join(rest.trim_start_matches(['/', '\\'])),
+                None => PathBuf::from(written),
+            }
+        }
         _ => PathBuf::from(written),
     }
 }

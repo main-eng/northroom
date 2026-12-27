@@ -154,18 +154,6 @@ fn string_of(text: CFTypeRef) -> String {
     }
 }
 
-/// The parent folders for the app's own: `~/Library/Application Support`, `Logs` and `Caches`
-/// (`nr_paths_open`).
-pub fn app_folders() -> (String, String, String) {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let library = format!("{home}/Library");
-    (
-        format!("{library}/Application Support"),
-        format!("{library}/Logs"),
-        format!("{library}/Caches"),
-    )
-}
-
 /// Seconds from the Unix epoch to Core Foundation's reference date (2001).
 const REFERENCE_DATE: f64 = 978_307_200.0;
 
