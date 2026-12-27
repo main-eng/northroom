@@ -56,6 +56,11 @@ fn sent(text: &str, pictures: &[(&str, &str)]) -> Part {
     }
 }
 
+/// The path an address says as `path`, the way this system writes it.
+fn here(path: &str) -> String {
+    path.replace('/', std::path::MAIN_SEPARATOR_STR)
+}
+
 fn did(steps: &[&str]) -> Part {
     Part::Did {
         steps: steps.iter().map(|step| (*step).to_owned()).collect(),
@@ -100,7 +105,7 @@ fn a_log_reads_as_what_was_said_and_done() {
         [
             sent(
                 "What is in these?\n\nnotes.md",
-                &[("/tmp/a shot.png", "a shot.png")]
+                &[(&here("/tmp/a shot.png"), "a shot.png")]
             ),
             Part::Said {
                 text: "Let me look.".to_owned()
@@ -734,9 +739,10 @@ fn pictures_sent_are_read_from_what_the_bridge_kept_of_them_and_named_to_a_devic
             { "type": "resource_link", "uri": "file:///tmp/plan.html", "name": "plan.html" },
         ]),
     ));
+    let linked = here("/tmp/B.TIFF");
     let pictures = [
         ("/kept/100% mine/1f.png", "a.png"),
-        ("/tmp/B.TIFF", "B.TIFF"),
+        (linked.as_str(), "B.TIFF"),
     ];
     log.sent(&prompt(
         4,
