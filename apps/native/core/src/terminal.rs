@@ -2085,6 +2085,34 @@ done
         heard("1\n2\n");
     }
 
+    /// A program is seen as it takes the terminal, which can be before it is the bridge: a shell's
+    /// copy that is yet to become it. One that then reports and waits for the person, as over a
+    /// folder nobody trusts yet, writes nothing more to be seen by.
+    #[cfg(unix)]
+    #[test]
+    fn a_bridge_that_says_one_thing_and_waits_is_seen() {
+        let folder = tempfile::tempdir().expect("folder");
+        let at = |name: &str| folder.path().join(name);
+        std::os::unix::fs::symlink("/bin/bash", at("northroom-bridge")).expect("a program");
+        let script = "printf '\\033]6973;northroom;session=one\\007'; read -r line";
+        std::fs::write(at("claude-acp"), script).expect("a script");
+        let kept = KeptSession::new();
+        let terminal = kept.start();
+        let folder = folder.path().display();
+        let run = format!(
+            "cd '{folder}' && bash -c 'echo is-ready; sleep 0.05; exec ./northroom-bridge claude-acp'\r"
+        );
+        terminal.input(run.as_bytes());
+        wait_until(&terminal, |text| has_line(text, "is-ready"));
+        let until = Instant::now() + Duration::from_secs(10);
+        while terminal.logged().is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(terminal.bridged());
+        assert_eq!(terminal.logged().as_deref(), Some("one"));
+        terminal.stop();
+    }
+
     /// The bridge's program, built from its crate once, with the stand-in agent its own tests
     /// run.
     fn bridge_and_stand_in() -> [std::path::PathBuf; 2] {
@@ -2167,7 +2195,12 @@ done
         };
         let waits = |for_what: &str, there: &dyn Fn() -> bool| {
             while !there() {
-                let told = || (terminal.transcript(), log().unwrap_or_default());
+                let told = || {
+                    let seen = terminal.shared.program.relock().group();
+                    let kept = (terminal.bridged(), terminal.logged());
+                    let log = log().unwrap_or_default();
+                    (seen, kept, terminal.transcript(), log)
+                };
                 assert!(Instant::now() < until, "no {for_what}: {:#?}", told());
                 std::thread::sleep(Duration::from_millis(50));
             }

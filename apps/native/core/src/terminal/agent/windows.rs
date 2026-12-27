@@ -52,6 +52,12 @@ pub fn runs(id: i32) -> bool {
     }
 }
 
+/// Has the next look list the computer's processes again, however lately they were: what is looked
+/// for has just said something, and may have begun since.
+pub fn list_again() {
+    *LISTED.relock() = None;
+}
+
 /// The process that holds the terminal of `shell`: the program it started last that runs in the
 /// terminal, else the shell itself. `None` once the shell has gone.
 pub fn foreground_group(shell: i32) -> Option<i32> {

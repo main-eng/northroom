@@ -168,6 +168,16 @@ jobs:
         working-directory: apps/native/core
         run: cargo test --release --locked -j 4 --lib
 
+      - name: Test the terminals again and again
+        # What a program says as it starts, and when it is seen to run, goes by the moment: a fault
+        # there shows only now and then.
+        if: ${{ !cancelled() }}
+        working-directory: apps/native/core
+        run: |
+          for _ in $(seq 15); do
+            cargo test --release --locked -j 4 --lib terminal::tests
+          done
+
       - name: Test the sessions' keeper
         # Starts real keepers holding real shells on macOS and Linux (ADR-0017). Windows has
         # none, so there it only checks that the crate builds empty.

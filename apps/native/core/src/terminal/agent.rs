@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{arguments_of, folder_of, foreground_group, runs};
+pub use windows::{arguments_of, folder_of, foreground_group, list_again, runs};
 
 /// A freshly forked program still shows its shell's arguments until it execs. A program that
 /// is not an agent is re-checked for this long after taking the foreground, then left alone.

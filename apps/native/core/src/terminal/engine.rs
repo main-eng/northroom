@@ -230,7 +230,7 @@ impl Engine {
 
     /// Has the emulator read `pty` on a thread of its own.
     fn read_from(&self, shared: &Arc<Shared>, pty: TappedPty) -> MediaResult<()> {
-        watch_foreground(&pty.inner, shared);
+        watch_foreground(&pty, shared);
         let event_loop = EventLoop::new(
             Arc::clone(&self.term),
             Listener(Arc::clone(shared)),
@@ -951,8 +951,9 @@ impl Process {
 /// passes straight through.
 struct TappedPty {
     inner: Process,
-    /// Which agent the person started in the shell, checked as output is read.
-    agent: crate::terminal::agent::Watch,
+    /// Which agent the person started in the shell, checked as output is read, and each second
+    /// by the thread that watches the foreground.
+    agent: Arc<Mutex<crate::terminal::agent::Watch>>,
     /// When it was last checked.
     followed: Option<Instant>,
     shared: Arc<Shared>,
@@ -961,7 +962,9 @@ struct TappedPty {
 impl TappedPty {
     fn new(inner: Process, shared: Arc<Shared>) -> Self {
         Self {
-            agent: crate::terminal::agent::Watch::new(inner.shell()),
+            agent: Arc::new(Mutex::new(crate::terminal::agent::Watch::new(
+                inner.shell(),
+            ))),
             followed: None,
             inner,
             shared,
@@ -971,23 +974,12 @@ impl TappedPty {
     /// Checks which program holds the terminal now and tells the session. Not again within
     /// `FOLLOWED_EVERY`, but for a report in what is read (`reports`), which is the program's own.
     fn follow_agent(&mut self, reports: bool) {
-        use crate::terminal::agent::{arguments_of, folder_of, foreground_group};
         let lately = |at: Instant| at.elapsed() < FOLLOWED_EVERY;
         if !reports && self.followed.is_some_and(lately) {
             return;
         }
         self.followed = Some(Instant::now());
-        let Some(group) = foreground_group(self.inner.terminal()) else {
-            return;
-        };
-        let busy = !self.agent.is_shell(group);
-        let agent = self.agent.look(group, Instant::now(), arguments_of);
-        // The folder a newly found agent works in, which its latest conversation is kept for.
-        let launched = crate::terminal::activity::Launched {
-            arguments: self.agent.arguments().to_vec(),
-            folder: agent.flatten().and_then(|_| folder_of(group)),
-        };
-        self.shared.foreground(agent, busy, launched);
+        look_for_agent(&self.agent, &self.shared, self.inner.terminal(), true);
     }
 
     /// Reads what the program reports about itself in `output`, tells the session, and does what
@@ -1011,6 +1003,12 @@ impl TappedPty {
         let Some(changes) = changes.but_the_title() else {
             return Vec::new();
         };
+        // The program that reports may have begun since Windows last listed the programs.
+        #[cfg(windows)]
+        {
+            crate::terminal::agent::list_again();
+            self.follow_agent(true);
+        }
         self.shared.heard(&changes);
         changes.tools
     }
@@ -1210,13 +1208,15 @@ const STARTING_MOST: Duration = if cfg!(windows) {
 /// so a silent program is still noticed; output is also checked as it is read
 /// (`TappedPty::follow_agent`). Until the shell first waits at its prompt it checks every
 /// `STARTING_EVERY`. Stops once the session or its shell is gone.
-fn watch_foreground(process: &Process, shared: &Arc<Shared>) {
+fn watch_foreground(pty: &TappedPty, shared: &Arc<Shared>) {
+    let process = &pty.inner;
     let shell = process.shell();
+    let agent = Arc::clone(&pty.agent);
     let shared = Arc::downgrade(shared);
     #[cfg(windows)]
     let watching = {
         let terminal = process.terminal();
-        move || follow_foreground(&shared, terminal, shell)
+        move || follow_foreground(&shared, &agent, terminal, shell)
     };
     #[cfg(unix)]
     let watching = {
@@ -1226,7 +1226,7 @@ fn watch_foreground(process: &Process, shared: &Arc<Shared>) {
         let Ok(terminal) = terminal.try_clone_to_owned() else {
             return;
         };
-        move || follow_foreground(&shared, terminal.as_raw_fd(), shell)
+        move || follow_foreground(&shared, &agent, terminal.as_raw_fd(), shell)
     };
     if let Err(error) = std::thread::Builder::new()
         .name("northroom-terminal-foreground".into())
@@ -1250,7 +1250,12 @@ fn foreground_pause(starting: bool) -> Duration {
 /// shell's process, again and again (`look_at_foreground`) until the session (`shared`) or its
 /// shell is gone. The shell counts as starting until it first waits at its prompt, or
 /// `STARTING_MOST` has passed.
-fn follow_foreground(shared: &std::sync::Weak<Shared>, terminal: AppSide, shell: i32) {
+fn follow_foreground(
+    shared: &std::sync::Weak<Shared>,
+    agent: &Mutex<crate::terminal::agent::Watch>,
+    terminal: AppSide,
+    shell: i32,
+) {
     let started = Instant::now();
     let mut starting = !STARTING_MOST.is_zero();
     let mut read_a_password = false;
@@ -1259,7 +1264,7 @@ fn follow_foreground(shared: &std::sync::Weak<Shared>, terminal: AppSide, shell:
         let Some(shared) = shared.upgrade() else {
             return;
         };
-        let seen = look_at_foreground(&shared, terminal, shell);
+        let seen = look_at_foreground(&shared, agent, terminal, shell);
         if !seen.alive {
             return;
         }
@@ -1274,6 +1279,39 @@ fn follow_foreground(shared: &std::sync::Weak<Shared>, terminal: AppSide, shell:
         }
         starting = starting && !seen.at_prompt && started.elapsed() < STARTING_MOST;
     }
+}
+
+/// Looks which program holds `terminal` and tells the session (`shared`), with the agent it is when
+/// that changed. The reader looks before it takes in what it `reads`, and the thread that watches
+/// the foreground each second: an agent seen before it had become itself, that then waits for the
+/// person, writes nothing more to be found by. They take turns, so neither tells what the other has
+/// seen the end of. That an agent has gone is for the reader to say, once it has read the last it
+/// wrote.
+fn look_for_agent(
+    watch: &Mutex<crate::terminal::agent::Watch>,
+    shared: &Shared,
+    terminal: AppSide,
+    reads: bool,
+) -> Option<i32> {
+    use crate::terminal::agent::{arguments_of, folder_of, foreground_group};
+    let mut watch = watch.relock();
+    let group = foreground_group(terminal)?;
+    let busy = !watch.is_shell(group);
+    let agent = (busy || reads)
+        .then(|| watch.look(group, Instant::now(), arguments_of))
+        .flatten();
+    // The folder a newly found agent works in, which its latest conversation is kept for.
+    let launched = crate::terminal::activity::Launched {
+        arguments: watch.arguments().to_vec(),
+        folder: agent.flatten().and_then(|_| folder_of(group)),
+    };
+    shared.foreground(agent, busy, launched);
+    Some(group)
+}
+
+/// Nothing holds the terminal of the session (`shared`) any more.
+fn let_go(shared: &Shared) {
+    shared.foreground(None, false, crate::terminal::activity::Launched::default());
 }
 
 /// What one look at a terminal's foreground found.
@@ -1291,16 +1329,25 @@ struct Seen {
 /// app side is `terminal`, with `shell` as the shell's process, and sends what was typed ahead
 /// once the shell waits at its prompt.
 #[cfg(unix)]
-fn look_at_foreground(shared: &Shared, terminal: AppSide, shell: i32) -> Seen {
+fn look_at_foreground(
+    shared: &Shared,
+    agent: &Mutex<crate::terminal::agent::Watch>,
+    terminal: AppSide,
+    shell: i32,
+) -> Seen {
     // SAFETY: signal 0 only checks that the process exists; nothing is sent.
     let alive = unsafe { libc::kill(shell, 0) } == 0;
-    let foreground = crate::terminal::agent::foreground_group(terminal);
-    let busy = alive && foreground.is_some_and(|group| group != shell);
-    shared.foreground(None, busy, crate::terminal::activity::Launched::default());
+    let foreground = alive
+        .then(|| look_for_agent(agent, shared, terminal, false))
+        .flatten();
+    if foreground.is_none() {
+        let_go(shared);
+    }
+    let busy = foreground.is_some_and(|group| group != shell);
     shared.works_in(foreground, shell);
     let line = line_settings(terminal);
     // A shell reading a line at its prompt turns the terminal's echo off to draw it itself.
-    let at_prompt = alive && foreground == Some(shell) && !line.is_none_or(echoes);
+    let at_prompt = foreground == Some(shell) && !line.is_none_or(echoes);
     shared.send_typed_ahead(at_prompt);
     Seen {
         alive,
@@ -1312,10 +1359,16 @@ fn look_at_foreground(shared: &Shared, terminal: AppSide, shell: i32) -> Seen {
 /// Records whether something the person started runs in the terminal of `shell`. A console says
 /// neither that its shell waits at a prompt nor that a program reads a password.
 #[cfg(windows)]
-fn look_at_foreground(shared: &Shared, terminal: AppSide, shell: i32) -> Seen {
-    let foreground = crate::terminal::agent::foreground_group(terminal);
-    let busy = foreground.is_some_and(|group| group != shell);
-    shared.foreground(None, busy, crate::terminal::activity::Launched::default());
+fn look_at_foreground(
+    shared: &Shared,
+    agent: &Mutex<crate::terminal::agent::Watch>,
+    terminal: AppSide,
+    shell: i32,
+) -> Seen {
+    let foreground = look_for_agent(agent, shared, terminal, false);
+    if foreground.is_none() {
+        let_go(shared);
+    }
     shared.works_in(foreground, shell);
     Seen {
         alive: foreground.is_some(),
