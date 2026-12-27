@@ -8,8 +8,8 @@ name: "📦 Native packages"
 # installed and must start and draw their window (scripts/starts-check.sh); the Mac's programs
 # must bundle and pass the checks on a signature.
 #
-# Then the updater's end-to-end check (scripts/update-check.sh) runs on Windows and Linux with its
-# own throwaway signing certificate or minisign key and a feed on 127.0.0.1.
+# Then the updater's end-to-end check (scripts/update-check.sh) runs on all three systems with its
+# own ad hoc signature, throwaway signing certificate or minisign key and a feed on 127.0.0.1.
 #
 # Nothing here uses the release certificate or key, and output goes only to this run's
 # artifacts. It can also be started by hand: `gh workflow run native-packages.yml`.
@@ -79,6 +79,47 @@ jobs:
             apps/native/target/release/northroom-scribe
           if-no-files-found: error
           retention-days: 14
+
+  mac-updates:
+    name: Mac updates
+    needs: mac
+    runs-on: macos-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/native
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Download the programs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: northroom-mac-programs
+          path: apps/native/target/release
+
+      - name: Check updates end to end
+        timeout-minutes: 15
+        run: |
+          # An artifact is a zip that drops the programs' execute bit.
+          chmod 755 target/release/northroom-*
+          TMPDIR="$RUNNER_TEMP" sh scripts/update-check.sh "$RUNNER_TEMP/nr-update-check" | tee "$RUNNER_TEMP/update-check.txt"
+          {
+            echo "### Updates on a Mac"
+            echo '```'
+            cat "$RUNNER_TEMP/update-check.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload what the check saw
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: northroom-mac-update-check
+          path: ${{ runner.temp }}/nr-update-check/cases/*/stderr.txt
+          retention-days: 7
+          if-no-files-found: ignore
 
   windows:
     name: Windows setup
