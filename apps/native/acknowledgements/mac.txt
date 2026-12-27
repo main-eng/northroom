@@ -6,12 +6,12 @@ https://github.com/main-eng/northroom
 It is built on the work of the people and projects below. Each is named under the
 license it is used under, and the license's text follows the names. Thank you.
 
-676 works: 651 Rust packages and 25 others, under 216 license texts.
+677 works: 652 Rust packages and 25 others, under 216 license texts.
 A package that ships no license file of its own is named under its license's
 standard text, with the authors its manifest names.
 
 Works by license:
-  Apache-2.0                    471
+  Apache-2.0                    472
   MIT                           135
   Unicode-3.0                   25
   BSD-3-Clause                  14
@@ -420,6 +420,7 @@ Apache License 2.0
   sum_tree 0.1.0                        https://github.com/zed-industries/zed
   svg_fmt 0.4.5                         https://github.com/nical/rust_debug (ships no license file; copyright Nicolas Silva <nical@fastmail.com>)
   svgtypes 0.16.2                       https://github.com/linebender/svgtypes
+  syn 1.0.109                           https://github.com/dtolnay/syn
   syn 2.0.119                           https://github.com/dtolnay/syn
   syn 3.0.10                            https://github.com/dtolnay/syn
   sync_wrapper 1.0.2                    https://github.com/Actyx/sync_wrapper
