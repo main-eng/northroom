@@ -231,10 +231,11 @@ impl Pressed {
         MOST_LEVEL * self.blur
     }
 
-    /// How many times smaller than the window the copy is that the glass is drawn from.
+    /// How many times smaller than the window the copy is that the glass is drawn from: half as
+    /// many for each level, or part of one, that it is short of the most.
     fn shrinks(self) -> u32 {
-        let finest = (self.level() - 2.2).max(0.0).floor().exp2() as u32;
-        finest.clamp(1, MOST_SHRINKS)
+        let short = (MOST_LEVEL - self.level()).ceil() as u32;
+        (MOST_SHRINKS >> short).max(1)
     }
 }
 

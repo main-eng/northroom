@@ -149,6 +149,11 @@ mod tests {
         assert_eq!(numbers[GLASS_AT..], [LEAST_LEVEL_SMALL, 8.0, 0.0, 0.0]);
         let blur = serde_json::to_value(Blur::of(clear)).expect("words");
         assert_eq!(blur, serde_json::json!({ "level": 0.0, "shrinks": 1 }));
+        let most = Blur::of(Pressed::default());
+        assert_eq!(
+            (most.level, most.shrinks),
+            (super::super::MOST_LEVEL, MOST_SHRINKS)
+        );
     }
 
     #[test]
