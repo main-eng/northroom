@@ -13,9 +13,3 @@ path = "src/main.rs"
 # Everything the host does is the core's (`northroom_core::remote::host`): this crate is only
 # the program that links it without a shell.
 northroom-core = { path = "../../core" }
-
-[profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 16
-debug = 1

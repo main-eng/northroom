@@ -179,7 +179,7 @@ mod tests {
     /// `Cargo.lock` names, by the start of its hash. Cargo itself is not asked, since it answers
     /// only with every package of the workspace on the computer.
     fn gpui() -> std::path::PathBuf {
-        let locked = Path::new(env!("CARGO_MANIFEST_DIR")).with_file_name("Cargo.lock");
+        let locked = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
         let locked = std::fs::read_to_string(locked).expect("Cargo.lock");
         let package = locked
             .split("[[package]]")

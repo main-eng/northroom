@@ -67,9 +67,8 @@ Skins, SVGs, fonts, pictures, documents and every path an agent names are untrus
 
 ### What only a debug build checks
 
-A release build doesn't fail on these. App CI's Debug Tests run the core's and kit's tests once
-in a debug build on a Mac; code only the shell, a crate or no test reaches is checked by none, so
-run a new test there once with a plain `cargo test --lib <name>`.
+A release build doesn't fail on these. Every test runs in a debug build (App CI); code no test
+reaches is checked by none.
 
 - Arithmetic that can overflow on a number from a file or a reference: a row, a column, a whole
   column's `usize::MAX`. Release wraps it and reads another cell (after 1.13.0: a chart read a

@@ -16,7 +16,7 @@ mkdir -p "$scratch"
 scratch=$(cd "$scratch" && pwd -P)
 "$here/scripts/with-build-lock.sh" sh -c '
   set -eu
-  cd "$1/gpui"
+  cd "$1"
   cargo build --release -j 4 -p mac-tools --bin text-widths
   cp target/release/text-widths "$2/text-widths"
 ' text-widths "$here" "$scratch"

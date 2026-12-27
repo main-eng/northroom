@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copies the current build of gpui/target/release/northroom-gpui into <folder> as Northroom,
+# Copies the current build of target/release/northroom-gpui into <folder> as Northroom,
 # so a check keeps running the same binary while other builds replace it. The core is linked
 # in and the page host's files are read from the source tree, so nothing else is copied. The
 # build lock is held during the copy so it never catches a half-written binary.
@@ -8,7 +8,7 @@
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 into=${1:?usage: snapshot-app.sh <folder>}
-built="$here/gpui/target/release"
+built="$here/target/release"
 mkdir -p "$into"
 into=$(sh "$here/scripts/scratch-path.sh" "$into")
 rm -rf "$into/app.writing"

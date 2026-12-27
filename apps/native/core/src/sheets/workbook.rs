@@ -7,7 +7,7 @@
 //! formatting are ignored.
 //!
 //! Number formatting follows JavaScript's rules (number-to-string, `Number(text)`, tie rounding)
-//! because `tests/workbook_parity.rs` pins recorded output formatted that way. Strings are
+//! because `tests/files/workbook_parity.rs` pins recorded output formatted that way. Strings are
 //! Rust's, so a format code or `_xHHHH_` escape that splits a character outside the Basic
 //! Multilingual Plane, which JavaScript would keep as a lone surrogate, is not reproduced.
 

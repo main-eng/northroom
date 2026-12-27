@@ -38,7 +38,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:?usage: package-windows.sh <output folder>}
 # shellcheck source=windows/tools.sh
 . "$here/scripts/windows/tools.sh"
-build="$here/gpui/target/release"
+build="$here/target/release"
 resources="$here/gpui/webhost/resources"
 beside="northroom-bridge northroom-keeper northroom-host"
 for program in northroom-gpui $beside; do

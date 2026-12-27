@@ -15,7 +15,7 @@ fn ids() -> impl FnMut() -> String {
 }
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("fixtures/page_media.json")).expect("fixture")
+    serde_json::from_str(include_str!("../fixtures/page_media.json")).expect("fixture")
 }
 
 #[test]

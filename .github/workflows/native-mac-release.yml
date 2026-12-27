@@ -1,102 +1,35 @@
 name: Native Mac release
 
-# Start it from the repository's Actions tab, or with `gh workflow run native-mac-release.yml`.
-# Builds signed, notarized release files. It leaves the public download and update feeds alone;
-# the maintainer publishes by hand (DECISIONS.md, ADR-0010).
+# Start it from the repository's Actions tab, or with
+# `gh workflow run native-mac-release.yml --ref v<version> -f package_run_id=<run>`.
+# Signs and notarizes the Mac programs a Native packages run built on the same commit. It leaves
+# the public download and update feeds alone; the maintainer publishes by hand (DECISIONS.md,
+# ADR-0010).
+#
+# The signing certificate is never on a machine that has run code from outside this repository:
+# Native packages compiles about a thousand packages, whose build scripts can do anything their job
+# can, and holds no secret; this compiles none of them.
 on:
   workflow_dispatch:
+    inputs:
+      package_run_id:
+        description: Successful Native packages run on this commit
+        required: true
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: native-mac-release-${{ github.ref }}
   cancel-in-progress: false
 
-# Two jobs, so that the signing certificate is never on a machine that has run code from outside
-# this repository: `build` compiles about a thousand packages, whose build scripts can do anything
-# the job can, and holds no secret; `sign` compiles none of them.
 jobs:
-  build:
-    name: Test and build
-    runs-on: macos-latest
-    timeout-minutes: 120
-    defaults:
-      run:
-        shell: bash
-        working-directory: apps/native
-    env:
-      CARGO_TERM_COLOR: always
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-
-      - name: Validate the release version and platform
-        env:
-          RELEASE_REF: ${{ github.ref }}
-        run: |
-          set -euo pipefail
-          [ "$(uname -m)" = arm64 ] || { echo "This release requires an arm64 runner." >&2; exit 1; }
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' core/Cargo.toml | head -1)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid release version." >&2; exit 1; }
-          case "$RELEASE_REF" in
-            "refs/tags/v$version" | "refs/tags/v$version-rc."[0-9]*)
-              # A release is the commit the release review read (ADR-0010). The checkout may hold
-              # the tag without its message, so fetch the tag itself.
-              git fetch --no-tags --depth=1 origin "+$RELEASE_REF:$RELEASE_REF"
-              scripts/review-record.sh verify "${RELEASE_REF#refs/tags/}" "$GITHUB_SHA"
-              ;;
-            refs/tags/*)
-              echo "Run on a tag, this must be v$version or a candidate of it (core/Cargo.toml)." >&2
-              exit 1
-              ;;
-          esac
-
-      - name: Install the pinned Rust toolchain
-        run: |
-          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
-          rustup toolchain install "$channel" --profile minimal --component clippy,rustfmt
-
-      - name: Cache Rust builds
-        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: |
-            apps/native/core -> target
-            apps/native/gpui -> target
-
-      - name: Check formatting and lint
-        run: |
-          (cd core && ../scripts/with-build-lock.sh cargo fmt --check)
-          (cd gpui && ../scripts/with-build-lock.sh cargo fmt --check)
-          scripts/with-build-lock.sh cargo clippy --manifest-path core/Cargo.toml --locked -j 4 --all-targets -- -D warnings
-          scripts/with-build-lock.sh cargo clippy --manifest-path gpui/Cargo.toml --locked -j 4 --workspace --all-targets -- -D warnings
-
-      - name: Test the core and shell
-        run: |
-          scripts/with-build-lock.sh cargo test --manifest-path core/Cargo.toml --release --locked -j 4 --lib
-          scripts/with-build-lock.sh cargo test --manifest-path gpui/Cargo.toml --release --locked -j 4 -p kit --lib
-          scripts/with-build-lock.sh cargo test --manifest-path gpui/Cargo.toml --release --locked -j 4 -p shell
-
-      - name: Build the app's programs
-        run: scripts/with-build-lock.sh scripts/build.sh
-
-      - name: Hand the programs to the signing job
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: northroom-mac-unsigned-${{ github.sha }}
-          path: |
-            apps/native/gpui/target/release/northroom-gpui
-            apps/native/gpui/target/release/northroom-keeper
-            apps/native/gpui/target/release/northroom-bridge
-            apps/native/gpui/target/release/northroom-host
-            apps/native/gpui/target/release/northroom-scribe
-          if-no-files-found: error
-          retention-days: 1
-
   sign:
     name: Sign and notarize
-    needs: build
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -125,15 +58,24 @@ jobs:
               ;;
           esac
 
-      - name: Take the programs the build job made
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: northroom-mac-unsigned-${{ github.sha }}
-          path: apps/native/gpui/target/release
-
-      # An artifact is a zip that drops the programs' execute bit.
-      - name: Make the programs runnable
-        run: chmod 755 gpui/target/release/northroom-*
+      - name: Take the programs Native packages built from this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_RUN_ID: ${{ inputs.package_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$PACKAGE_RUN_ID" =~ ^[0-9]+$ ]] || { echo "A Native packages run ID is required." >&2; exit 1; }
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$PACKAGE_RUN_ID"
+          source=$(gh api "$run" --jq .head_sha)
+          workflow=$(gh api "$run" --jq .path)
+          from=$(gh api "$run" --jq .head_repository.full_name)
+          [ "$source" = "$GITHUB_SHA" ] && [ "$workflow" = .github/workflows/native-packages.yml ] && [ "$from" = "$GITHUB_REPOSITORY" ] \
+            || { echo "The programs must come from Native packages on this source commit." >&2; exit 1; }
+          checked=$(gh api "$run/jobs?per_page=100" --jq '.jobs[] | select(.name == "Mac programs") | .conclusion')
+          [ "$checked" = success ] || { echo "The Mac programs' checks have not passed." >&2; exit 1; }
+          gh run download "$PACKAGE_RUN_ID" --repo "$GITHUB_REPOSITORY" --name northroom-mac-programs --dir target/release
+          # An artifact is a zip that drops the programs' execute bit.
+          chmod 755 target/release/northroom-*
 
       - name: Import the release certificate and notarization credentials
         env:

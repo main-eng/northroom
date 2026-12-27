@@ -1,6 +1,6 @@
 //! Edits to a block's text that keep its inline Markdown intact. The text is raw Markdown, but
 //! people edit it formatted with the marks hidden, so an edit must never leave half a `**` pair
-//! behind. Recorded cases pin the rules (`tests/inline_edit_parity.rs`).
+//! behind. Recorded cases pin the rules (`tests/files/inline_edit_parity.rs`).
 //!
 //! Offsets are UTF-16 code units into the raw text, as a shell's text view counts them, so the
 //! text is held here as those units.

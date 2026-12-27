@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-EXAMPLE = HERE.parent / "crates/northroom-bridge/target/release/examples/stand-in-agent"
+EXAMPLE = HERE.parent / "target/release/examples/stand-in-agent"
 # How each stand-in signs in (`STAND_IN_SIGNS_IN`): by a program of its own, by a page in the
 # browser, and not at all.
 AGENTS = {"claude-acp": "program", "codex-acp": "several", "opencode": None}

@@ -1,16 +1,46 @@
 name: "🚦 App CI"
 
-# Start it from the repository's Actions tab, or with `gh workflow run app-ci.yml`.
-# Started by hand only. The same checks run locally before each push.
+# Every check a commit must pass, on each push to master, so a fault on Windows or Linux shows the
+# day it is written and not on the day of a release. GitHub runs it free, the repository being
+# public. It can also be started by hand, from the Actions tab or with
+# `gh workflow run app-ci.yml`. What is slow or needs other people's servers is in slow-checks.yml.
 on:
+  push:
+    branches: [master]
   workflow_dispatch:
+    inputs:
+      runners:
+        description: The runners to lint and test on, for a second look at one of them
+        default: '["windows-latest", "ubuntu-latest", "macos-latest"]'
 
 permissions:
   contents: read
 
 concurrency:
-  group: app-ci-${{ github.ref }}
+  # The newest commit is the one that counts. A second look at one runner ends no run on the others.
+  group: app-ci-${{ github.ref }}-${{ inputs.runners }}
   cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Linux packages:
+  # - Xvfb and Mesa's lavapipe for a window with software Vulkan.
+  # - FreeType, linked by GPUI's font-kit.
+  # - ffmpeg, which makes the media test fixtures.
+  # - OpenSSL, the TLS for the shell's requests (`shell/src/transport.rs`).
+  # - GStreamer headers and the base, good, bad and libav plugins, which decode video and sound
+  #   for `core/src/media/linux` as a desktop install would. The ugly set adds x264, the H.264
+  #   encoder used by export (`core/src/media/linux/movie.rs`).
+  # - WebKitGTK (webkit2gtk-4.1, GTK 3), the page host's web view (`gpui/webhost/src/elsewhere`).
+  # - The system SQLite for `core/src/sheets/sqlite.rs`. Every WebKitGTK desktop has the library.
+  # - Noto CJK and Noto Color Emoji, the fallback faces for `core/src/terminal_glyphs.rs`. The
+  #   runner image has neither.
+  LINUX_PACKAGES: >-
+    pkg-config libssl-dev libfreetype-dev libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev
+    libx11-xcb-dev libxcb1-dev libwayland-dev libegl1 xvfb xauth mesa-vulkan-drivers libvulkan1
+    ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base
+    gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
+    libgtk-3-dev libwebkit2gtk-4.1-dev libsqlite3-dev fonts-noto-cjk fonts-noto-color-emoji netcat-openbsd
 
 jobs:
   workflow-lint:
@@ -85,9 +115,9 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
 
-  # Licences, security advisories, yanked versions, git sources and duplicate crates in every
-  # Cargo workspace the app is built from (apps/native/deny.toml, ADR-0011). It reads the lockfiles
-  # and builds nothing.
+  # Licences, security advisories, yanked versions, git sources and duplicate crates in the Cargo
+  # workspace the app is built from (apps/native/deny.toml, ADR-0011). It reads the lockfile and
+  # builds nothing.
   dependency-gate:
     name: Dependency Gate
     runs-on: ubuntu-latest
@@ -119,19 +149,8 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
 
-      - name: Check every Cargo workspace
-        run: |
-          set -uo pipefail
-          failed=()
-          for manifest in core/Cargo.toml gpui/Cargo.toml crates/*/Cargo.toml; do
-            echo "::group::cargo deny $manifest"
-            cargo deny --manifest-path "$manifest" --locked check || failed+=("$manifest")
-            echo "::endgroup::"
-          done
-          if [ "${#failed[@]}" -gt 0 ]; then
-            echo "::error::cargo deny failed for ${failed[*]}"
-            exit 1
-          fi
+      - name: Check every crate the app is built from
+        run: cargo deny --locked check
 
       # The iPhone app's acknowledgements read the Cargo workspace inside iroh's Swift package, at
       # the revision apps/ios/Package.resolved pins, where `swift package resolve` puts it.
@@ -150,41 +169,32 @@ jobs:
       - name: Check every release's acknowledgements
         run: cargo run --release --locked --manifest-path ../../tools/acknowledgements/Cargo.toml -- --check
 
-  native-rust-quality:
-    name: Native Rust Quality (${{ matrix.workspace }})
-    runs-on: ubuntu-latest
-    # Most of this is a cold build of GPUI and the core.
+  # Formatting, and clippy with warnings as errors, on each system: each compiles its own platform
+  # code.
+  lint:
+    name: Lint (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        workspace: [core, gpui]
+        os: ${{ fromJSON(inputs.runners || '["windows-latest", "ubuntu-latest", "macos-latest"]') }}
     defaults:
       run:
         shell: bash
-        working-directory: apps/native/${{ matrix.workspace }}
-    env:
-      # gpui-shell.yml's LINUX_PACKAGES minus what only its windowed checks need. Mesa's software
-      # Vulkan stands in for the GPU the runner lacks; the CJK and emoji faces are for the
-      # terminal glyph tests.
-      LINUX_PACKAGES: >-
-        pkg-config libssl-dev libfreetype-dev libfontconfig-dev libxkbcommon-dev
-        libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libwayland-dev libegl1 libvulkan1
-        mesa-vulkan-drivers
-        libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base
-        libgtk-3-dev libwebkit2gtk-4.1-dev libsqlite3-dev fonts-noto-cjk fonts-noto-color-emoji netcat-openbsd
-
+        working-directory: apps/native
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install the pinned Rust toolchain
         run: |
-          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' ../rust-toolchain.toml)
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
           rustup toolchain install "$channel" --profile minimal --component clippy,rustfmt
           rustup show active-toolchain
 
       - name: Install Linux packages
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           # shellcheck disable=SC2086 # split the package list on purpose
@@ -193,41 +203,32 @@ jobs:
       - name: Cache Rust build
         uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: apps/native/${{ matrix.workspace }} -> target
+          workspaces: apps/native -> target
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
-      - name: Check formatting
-        run: cargo fmt --check
+      - name: Format
+        run: cargo fmt --all --check
 
-      - name: Run Clippy
+      - name: Clippy, warnings as errors
+        if: ${{ !cancelled() }}
         run: cargo clippy --locked -j 4 --workspace --all-targets -- -D warnings
 
-      - name: Run tests
-        run: |
-          if [ "${{ matrix.workspace }}" = core ]; then
-            cargo test --release --locked -j 4 --lib
-          else
-            cargo test --release --locked -j 4 -p kit --lib
-            cargo test --release --locked -j 4 -p shell
-          fi
-
-  # What only a debug build checks (REVIEW.md): arithmetic that overflows, and the types of each
-  # Objective-C message `objc2` sends, which only a Mac sends. Every other job tests a release
-  # build, where neither is checked. Nothing is cached: the repository's caches are over GitHub's
-  # limit, and a debug build's would push the release ones out. No debug info is built either: a
-  # panic names its file and line without it.
-  debug-tests:
-    name: Debug Tests (macOS)
-    runs-on: macos-latest
-    # A cold debug build of the core, then of GPUI and kit.
+  # Every test, once on each system, in a debug build: only one checks overflow and, on a Mac, the
+  # types of each Objective-C message (REVIEW.md). One command, so nothing is compiled twice, and
+  # it goes on past a failure, so one run tells all that is wrong. The release build is checked by
+  # native-packages.yml, which installs and starts it.
+  tests:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.runners || '["windows-latest", "ubuntu-latest", "macos-latest"]') }}
     defaults:
       run:
         shell: bash
         working-directory: apps/native
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -238,11 +239,63 @@ jobs:
           rustup toolchain install "$channel" --profile minimal
           rustup show active-toolchain
 
-      - name: Test the core
-        working-directory: apps/native/core
-        run: cargo test --locked -j 4 --lib
+      - name: Install Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # shellcheck disable=SC2086 # split the package list on purpose
+          sudo apt-get install -y --no-install-recommends $LINUX_PACKAGES gdb
 
-      - name: Test kit
-        if: ${{ !cancelled() }}
-        working-directory: apps/native/gpui
-        run: cargo test --locked -j 4 -p kit --lib
+      - name: Install Windows tools
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y --no-progress
+
+      - name: Turn on Media Foundation
+        if: runner.os == 'Windows'
+        # `core/src/media/windows` reads video and sound through Media Foundation, which is an
+        # optional feature on Windows Server.
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $feature = Get-WindowsFeature -Name Server-Media-Foundation -ErrorAction SilentlyContinue
+          if ($feature -and -not $feature.Installed) {
+            Install-WindowsFeature -Name Server-Media-Foundation
+          }
+          Get-WindowsFeature -Name Server-Media-Foundation -ErrorAction SilentlyContinue
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # What a failing test built is what its next run needs. slow-checks.yml reads it too.
+          shared-key: tests
+          cache-on-failure: true
+          workspaces: apps/native -> target
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Build the tests
+        run: cargo test --locked -j 4 --workspace --no-run
+
+      - name: Run the tests
+        run: cargo test --locked -j 4 --workspace --no-fail-fast
+
+      - name: Test the scribe's program
+        # With its speech engine, which builds transcribe.cpp from source with the runner's CMake.
+        # Only on a Mac, the one platform that has a microphone in this shell yet (ADR-0022).
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: MACOSX_DEPLOYMENT_TARGET=14.0 cargo test --locked -j 4 -p northroom-scribe --features program
+
+      - name: Test the core's media on this platform, and the Recycle Bin
+        # Compares the Windows and Linux media backends with FFmpeg on files made on the runner
+        # (`core/src/media/platform_tests.rs`) and reads back their movie writers
+        # (`core/src/media/movie_tests.rs`). The Mac backend is tested on a Mac. A stalled reader
+        # or writer fails its test after 1 minute. On Linux, tests still running after 5 minutes
+        # print every thread's stack and fail (`scripts/stacks-on-hang.sh`).
+        # What the app and the host move to Windows' Recycle Bin leaves two things in it, so only a
+        # runner's is used.
+        if: ${{ !cancelled() && runner.os != 'macOS' }}
+        timeout-minutes: 30
+        run: |
+          export NR_MEDIA_FIXTURES="$RUNNER_TEMP/media-fixtures"
+          watch=
+          if [ "$RUNNER_OS" = Linux ]; then watch="scripts/stacks-on-hang.sh 300"; fi
+          $watch cargo test --locked -j 4 --workspace --lib -- --ignored media:: recycle_bin

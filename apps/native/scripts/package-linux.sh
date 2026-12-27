@@ -30,7 +30,7 @@
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:?usage: package-linux.sh <output folder>}
-build="$here/gpui/target/release"
+build="$here/target/release"
 resources="$here/gpui/webhost/resources"
 [ -f "$build/northroom-gpui" ] || { echo "no $build/northroom-gpui: run scripts/build.sh first" >&2; exit 2; }
 command -v mksquashfs >/dev/null || { echo "no mksquashfs: install squashfs-tools" >&2; exit 2; }

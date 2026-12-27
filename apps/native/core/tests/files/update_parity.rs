@@ -7,7 +7,7 @@ use northroom_core::update::{feed, sha512};
 use serde_json::Value;
 
 fn fixtures() -> Value {
-    serde_json::from_str(include_str!("fixtures/update.json")).expect("update fixtures")
+    serde_json::from_str(include_str!("../fixtures/update.json")).expect("update fixtures")
 }
 
 /// Maps recorded text to the app's where they differ on purpose: the unsupported message's

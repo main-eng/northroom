@@ -10,7 +10,8 @@ const HUE_TOLERANCE: f64 = 0.000_51;
 
 #[test]
 fn derives_the_recorded_colours() {
-    let cases: Value = serde_json::from_str(include_str!("fixtures/theme.json")).expect("fixture");
+    let cases: Value =
+        serde_json::from_str(include_str!("../fixtures/theme.json")).expect("fixture");
     let cases = cases.as_array().expect("an array of cases");
     assert!(cases.len() >= 20);
     for case in cases {

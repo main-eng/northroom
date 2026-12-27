@@ -2,36 +2,23 @@
 # Builds the GPUI app (northroom-gpui) with the core linked in, and beside it the bridge that
 # runs the sessions' agents (northroom-bridge), the sessions' keeper (northroom-keeper) and
 # Northroom with no window (northroom-host), and on a Mac the scribe that writes down what is said
-# (northroom-scribe), and prints the app binary's path.
+# (northroom-scribe), and prints the app binary's path. Each program is found beside the app's.
 # Run it through scripts/with-build-lock.sh.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
-(cd "$here/gpui" && cargo build --release -j 4 -p shell)
+cd "$here"
+# The bridge runs a session's agent over the Agent Client Protocol (ADR-0021), the keeper holds a
+# session's shell while the app is away (ADR-0017), and the host (ADR-0019) is the core linked
+# without a shell, for a computer nobody sits at, for one that stays reachable while the app is
+# closed, and what this computer copies to a machine it reaches through SSH. In one command, so the
+# core and what it is built from are compiled once for all of them.
+cargo build --release --locked -j 4 -p shell -p northroom-bridge -p northroom-keeper -p northroom-host
+# The scribe that writes down what a person says to a message box (ADR-0022) holds the speech
+# model's engine (transcribe.cpp, built from its source by CMake when the scribe is first built,
+# which takes a few minutes and needs `cmake` and a C++ compiler). A command of its own: built
+# with the app, its `program` feature would link the engine into the app too. Only a Mac has a
+# microphone in this shell yet. The engine is built for the app's own macOS 14 and later.
 case "$(uname -s)" in
-  Darwin|Linux) suffix= ;;
-  *) suffix=.exe ;;
+  Darwin) MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release --locked -j 4 -p northroom-scribe --features program ;;
 esac
-# The bridge that runs a session's agent over the Agent Client Protocol (ADR-0021) and the keeper
-# that holds a session's shell while the app is away (ADR-0017) are programs of their own, found
-# beside the app's.
-for program in northroom-bridge northroom-keeper; do
-  (cd "$here/crates/$program" && cargo build --release -j 4)
-  cp "$here/crates/$program/target/release/$program$suffix" "$here/gpui/target/release/$program$suffix"
-done
-# Northroom with no window (ADR-0019): the core linked without a shell, for a computer nobody sits
-# at, for one that stays reachable while the app is closed, and what this computer copies to a
-# machine it reaches through SSH. Built into the app's own build folder, so what the two share is
-# built once.
-(cd "$here/crates/northroom-host" && CARGO_TARGET_DIR="$here/gpui/target" cargo build --release -j 4)
-# The scribe that writes down what a person says to a message box (ADR-0022) is a program of
-# its own, found beside the app's: it holds the speech model's engine (transcribe.cpp, built
-# from its source by CMake when the scribe is first built, which takes a few minutes and needs
-# `cmake` and a C++ compiler), which is never linked into the app. Only a Mac has a microphone
-# in this shell yet. The engine is built for the app's own macOS 14 and later.
-case "$(uname -s)" in
-  Darwin)
-    (cd "$here/crates/northroom-scribe" && MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -j 4 --features program)
-    cp "$here/crates/northroom-scribe/target/release/northroom-scribe" "$here/gpui/target/release/northroom-scribe"
-    ;;
-esac
-echo "$here/gpui/target/release/northroom-gpui"
+echo "$here/target/release/northroom-gpui"

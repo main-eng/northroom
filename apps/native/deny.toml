@@ -1,10 +1,10 @@
 # The dependency gate (ADR-0011): every crate the app is built from has a licence that lets
 # Northroom ship under Apache-2.0, no known security advisory, no yanked version, and comes from
-# crates.io or a git source named here. Run from apps/native, once for each Cargo workspace:
+# crates.io or a git source named here. Run from apps/native:
 #
-#   scripts/with-build-lock.sh cargo deny --manifest-path core/Cargo.toml --locked check
+#   scripts/with-build-lock.sh cargo deny --locked check
 #
-# App CI runs it over every workspace (`.github/workflows/app-ci.yml`, Dependency Gate). When it
+# App CI runs it (`.github/workflows/app-ci.yml`, Dependency Gate). When it
 # fails, update the crate (`cargo update -p <crate>`) or replace it. A licence, a git source or a
 # duplicate allowed here is a decision with its reason beside it, never a way to make the gate
 # pass.

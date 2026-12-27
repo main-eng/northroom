@@ -1,6 +1,6 @@
 //! A page: blocks of text, held as blocks rather than Markdown. Markdown is only the import and
 //! export format (a `.md` file, a paste), converted at the boundary. It is parsed with
-//! `pulldown-cmark`, and recorded pages pin the parser's output (`tests/page_media_parity.rs`).
+//! `pulldown-cmark`, and recorded pages pin the parser's output (`tests/files/page_media_parity.rs`).
 //!
 //! A block's `text` keeps its inline marks written out (`**bold**`, `*italic*`, `~~strike~~`,
 //! `` `code` ``, `[label](url)`), exactly as typed.

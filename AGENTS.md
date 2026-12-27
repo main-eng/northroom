@@ -10,7 +10,7 @@ Build under the build lock, then run the program it prints:
 
 ```bash
 apps/native/scripts/with-build-lock.sh apps/native/scripts/build.sh
-apps/native/gpui/target/release/northroom-gpui
+apps/native/target/release/northroom-gpui
 ```
 
 `apps/native/scripts/bundle.sh <folder>` makes `Northroom.app`. The website is the private repo
@@ -19,23 +19,25 @@ apps/native/gpui/target/release/northroom-gpui
 ## Check your change
 
 While you edit, run the smallest check that covers the edit: `cargo check`, or one test by name.
-When you're done, run what CI runs for the workspaces you touched (`apps/native/core`,
-`apps/native/gpui`, a crate), fastest first, and stop at the first failure:
+When you're done, run what CI runs for the packages you touched, from `apps/native`, fastest first,
+and stop at the first failure. `-p` names a package: `northroom-core`, `kit`, `shell`, `webhost` or
+one in `crates`.
 
-1. Format: `cargo fmt --check`, and `bun run quality` for the other files you changed.
+1. Format: `cargo fmt --all --check`, and `bun run quality` for the other files you changed.
 2. Complexity: `cargo run --release --locked --manifest-path tools/cognitive-complexity/Cargo.toml`.
-3. Lint: `cargo clippy --locked --all-targets -- -D warnings` (`--workspace` in `gpui`).
-4. Tests: `cargo test --release --locked --lib` in the core, `-p kit --lib` and `-p shell` in
-   `gpui`, a crate's own tests, and `bun run test:repo` for repository scripts. Then the core's
-   and kit's once more in a debug build, `cargo test --locked --lib` and `-p kit --lib`: only a
-   debug build checks overflow and, on a Mac, each Objective-C message's types (REVIEW.md).
-5. Dependencies, after a change to a `Cargo.toml` or `Cargo.lock`: from `apps/native`,
-   `cargo deny --manifest-path <workspace>/Cargo.toml --locked check`, then
+3. Lint: `cargo clippy --locked -p <package> --all-targets -- -D warnings`.
+4. Tests: `cargo test --locked -p <package>`, and `bun run test:repo` for repository scripts. Never
+   with `--release`: it takes minutes longer to build, and only a debug build checks overflow and,
+   on a Mac, each Objective-C message's types (REVIEW.md).
+5. Dependencies, after a change to a `Cargo.toml` or `Cargo.lock`:
+   `cargo deny --locked check`, then
    `cargo run --release --locked --manifest-path ../../tools/acknowledgements/Cargo.toml -- --check`.
    When it says a release's acknowledgements are stale, run it without `--check` and commit what
    it writes.
 
-Every workspace on every platform is a full gate: run it only when asked.
+Every package on every platform is App CI's work, on each push to master: read its result for your
+commit, and fix what it finds at once. A new test covers something no other test does; one that
+says the same as another, or restates the code, is deleted.
 
 Run every `cargo` command through `apps/native/scripts/with-build-lock.sh`. Several agents share
 one 16 GB machine: run one Rust build at a time, and check `df -h /` before

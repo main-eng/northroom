@@ -63,10 +63,10 @@ impl Platform {
     }
 }
 
-/// A program a release holds: the package that builds it, in its Cargo workspace.
+/// A program a release holds: the package that builds it.
 #[derive(Debug)]
 pub struct Program {
-    /// The folder of the workspace's `Cargo.toml`.
+    /// The folder of the package, which Cargo finds the workspace from.
     pub workspace: Workspace,
     pub package: &'static str,
     pub features: &'static [&'static str],
@@ -74,7 +74,7 @@ pub struct Program {
 
 #[derive(Debug)]
 pub enum Workspace {
-    /// A workspace in this repository.
+    /// A package of the workspace in `apps/native`.
     Here(&'static str),
     /// iroh's Swift package, which the iPhone app pins in `Package.resolved` and Swift Package
     /// Manager checks out under `apps/ios/.build/checkouts` (`swift package resolve`): its
@@ -84,7 +84,7 @@ pub enum Workspace {
 
 /// The app, with the core linked in.
 const SHELL: Program = Program {
-    workspace: Workspace::Here("apps/native/gpui"),
+    workspace: Workspace::Here("apps/native/gpui/shell"),
     package: "shell",
     features: &[],
 };

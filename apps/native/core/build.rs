@@ -1,6 +1,6 @@
 //! Generates the core's string table from the message catalogs in `strings/<language>.json`,
 //! the single source of user-facing text (`src/strings.rs`). To add a key, write it into every
-//! catalog and reference it in Rust as `key::NAME`; `tests/strings_parity.rs` fails on a
+//! catalog and reference it in Rust as `key::NAME`; `tests/files/strings_parity.rs` fails on a
 //! catalog key that no code uses.
 //!
 //! The app is English only (ADR-0001), so `strings/` holds only `en.json`. To add a language,

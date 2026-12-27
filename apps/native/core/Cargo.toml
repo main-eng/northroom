@@ -42,7 +42,9 @@ polling = "3.8"
 unicode-width = "0.2"
 uuid = { version = "1.29.2", features = ["v4"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+# An object keeps the order it was written in, as GPUI has it in the app: an agent's form is asked
+# in the agent's order, and a settings file is saved in the person's.
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
 notify = "8.2.2"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 # A change to a file in a conversation's step, compared line by line as git compares it
@@ -146,12 +148,6 @@ gstreamer-app = "0.25"
 gstreamer-pbutils = "0.25"
 # The colour names of GStreamer 1.18 and later (PQ, HLG, Display P3).
 gstreamer-video = { version = "0.25", features = ["v1_18"] }
-
-[profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 16
-debug = 1
 
 # The message catalogs read by build.rs into the string table (`strings/`).
 [build-dependencies]

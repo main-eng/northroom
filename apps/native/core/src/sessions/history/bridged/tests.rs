@@ -994,7 +994,8 @@ fn a_form_of_any_fields_is_questions_and_one_alone_is_asked_by_what_the_form_say
         ]
     );
     assert_eq!(alone[0].typed, None);
-    // Words, a number, bare answers; and what can be answered neither way is left out.
+    // Words, a number, bare answers, in the form's order; and what can be answered neither way is
+    // left out.
     let several = asked(json!({
         "name": { "type": "string", "title": "Your name" },
         "count": { "type": "integer" },
@@ -1002,11 +1003,11 @@ fn a_form_of_any_fields_is_questions_and_one_alone_is_asked_by_what_the_form_say
         "shape": { "type": "object" },
     }));
     let fields: Vec<&str> = several.iter().map(|asked| asked.field.as_str()).collect();
-    assert_eq!(fields, ["count", "name", "size"]);
+    assert_eq!(fields, ["name", "count", "size"]);
     let takes = |asked: usize| several[asked].typed.as_ref().map(|typed| typed.takes);
-    assert_eq!(takes(0), Some(Takes::Whole));
-    assert_eq!(several[1].text, "Your name");
-    assert_eq!(takes(1), Some(Takes::Words));
+    assert_eq!(several[0].text, "Your name");
+    assert_eq!(takes(0), Some(Takes::Words));
+    assert_eq!(takes(1), Some(Takes::Whole));
     assert_eq!(several[2].picks[1].name, "M");
     // A form that sends the person to an address asks nothing here.
     let (folder, mut log) = kept();

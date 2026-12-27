@@ -6,13 +6,13 @@ https://github.com/main-eng/northroom
 It is built on the work of the people and projects below. Each is named under the
 license it is used under, and the license's text follows the names. Thank you.
 
-657 works: 632 Rust packages and 25 others, under 210 license texts.
+656 works: 631 Rust packages and 25 others, under 210 license texts.
 A package that ships no license file of its own is named under its license's
 standard text, with the authors its manifest names.
 
 Works by license:
   Apache-2.0                    459
-  MIT                           128
+  MIT                           127
   Unicode-3.0                   26
   BSD-3-Clause                  14
   OFL-1.1                       13
@@ -947,25 +947,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-COPYING
-
-  aho-corasick 1.1.5  https://github.com/BurntSushi/aho-corasick (its COPYING)
-  byteorder 1.5.0     https://github.com/BurntSushi/byteorder (its COPYING)
-  globset 0.4.22      https://github.com/BurntSushi/ripgrep/tree/master/crates/globset (its COPYING)
-  ignore 0.4.35       https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore (its COPYING)
-  memchr 2.8.3        https://github.com/BurntSushi/memchr (its COPYING)
-  memchr 2.8.4        https://github.com/BurntSushi/memchr (its COPYING)
-  same-file 1.0.6     https://github.com/BurntSushi/same-file (its COPYING)
-  termcolor 1.4.1     https://github.com/BurntSushi/termcolor (its COPYING)
-  walkdir 2.5.0       https://github.com/BurntSushi/walkdir (its COPYING)
-  winapi-util 0.1.11  https://github.com/BurntSushi/winapi-util (its COPYING)
-
---------------------------------------------------------------------------------
-This project is dual-licensed under the Unlicense and MIT licenses.
-
-You may use this code under the terms of either license.
-
-================================================================================
 Apache License 2.0: what the package adds to it
 
   futures 0.3.34           https://github.com/rust-lang/futures-rs (with its LICENSE-APACHE)
@@ -1006,40 +987,22 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ================================================================================
-MIT License
+COPYING
 
-  aho-corasick 1.1.5    https://github.com/BurntSushi/aho-corasick
-  byteorder 1.5.0       https://github.com/BurntSushi/byteorder
-  byteorder-lite 0.1.0  https://github.com/image-rs/byteorder-lite
-  globset 0.4.22        https://github.com/BurntSushi/ripgrep/tree/master/crates/globset
-  ignore 0.4.35         https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore
-  memchr 2.8.3          https://github.com/BurntSushi/memchr
-  memchr 2.8.4          https://github.com/BurntSushi/memchr
-  termcolor 1.4.1       https://github.com/BurntSushi/termcolor
-  walkdir 2.5.0         https://github.com/BurntSushi/walkdir
+  aho-corasick 1.1.5  https://github.com/BurntSushi/aho-corasick (its COPYING)
+  byteorder 1.5.0     https://github.com/BurntSushi/byteorder (its COPYING)
+  globset 0.4.22      https://github.com/BurntSushi/ripgrep/tree/master/crates/globset (its COPYING)
+  ignore 0.4.35       https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore (its COPYING)
+  memchr 2.8.3        https://github.com/BurntSushi/memchr (its COPYING)
+  same-file 1.0.6     https://github.com/BurntSushi/same-file (its COPYING)
+  termcolor 1.4.1     https://github.com/BurntSushi/termcolor (its COPYING)
+  walkdir 2.5.0       https://github.com/BurntSushi/walkdir (its COPYING)
+  winapi-util 0.1.11  https://github.com/BurntSushi/winapi-util (its COPYING)
 
 --------------------------------------------------------------------------------
-The MIT License (MIT)
+This project is dual-licensed under the Unlicense and MIT licenses.
 
-Copyright (c) 2015 Andrew Gallant
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
+You may use this code under the terms of either license.
 
 ================================================================================
 MIT License
@@ -1074,6 +1037,41 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+================================================================================
+MIT License
+
+  aho-corasick 1.1.5    https://github.com/BurntSushi/aho-corasick
+  byteorder 1.5.0       https://github.com/BurntSushi/byteorder
+  byteorder-lite 0.1.0  https://github.com/image-rs/byteorder-lite
+  globset 0.4.22        https://github.com/BurntSushi/ripgrep/tree/master/crates/globset
+  ignore 0.4.35         https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore
+  memchr 2.8.3          https://github.com/BurntSushi/memchr
+  termcolor 1.4.1       https://github.com/BurntSushi/termcolor
+  walkdir 2.5.0         https://github.com/BurntSushi/walkdir
+
+--------------------------------------------------------------------------------
+The MIT License (MIT)
+
+Copyright (c) 2015 Andrew Gallant
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 
 ================================================================================
 Apache License 2.0: what the package adds to it

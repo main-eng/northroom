@@ -90,11 +90,11 @@ Install Rust with [rustup](https://rustup.rs). Each program pins its toolchain. 
 - **Windows:** Git for Windows (run the scripts in Git Bash) and Visual Studio Build Tools with
   the C++ workload.
 - **Linux:** the packages in `LINUX_PACKAGES` in
-  [`.github/workflows/gpui-shell.yml`](./.github/workflows/gpui-shell.yml).
+  [`.github/workflows/app-ci.yml`](./.github/workflows/app-ci.yml).
 
 ```bash
 apps/native/scripts/with-build-lock.sh apps/native/scripts/build.sh
-apps/native/gpui/target/release/northroom-gpui
+apps/native/target/release/northroom-gpui
 ```
 
 `with-build-lock.sh` keeps two builds from running at once. Packaging is in
@@ -104,8 +104,7 @@ apps/native/gpui/target/release/northroom-gpui
 
 ```bash
 # From apps/native
-scripts/with-build-lock.sh cargo test --manifest-path core/Cargo.toml --release --lib
-scripts/with-build-lock.sh cargo test --manifest-path gpui/Cargo.toml --release -p kit -p shell
+scripts/with-build-lock.sh cargo test --workspace
 
 # From the repository root
 bun install

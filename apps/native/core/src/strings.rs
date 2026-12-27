@@ -1,6 +1,6 @@
 //! User-facing text in the interface language. The message catalogs (`strings/<language>.json`)
 //! are the source: `build.rs` compiles them into the table here and rejects a catalog the core
-//! cannot format. `tests/strings_parity.rs` checks the catalogs against the keys native code
+//! cannot format. `tests/files/strings_parity.rs` checks the catalogs against the keys native code
 //! uses, and the formatter against recorded output.
 //!
 //! Every word a person reads comes from here, including menus, dialogs, toasts, placeholders

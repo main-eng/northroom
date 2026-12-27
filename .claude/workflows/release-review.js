@@ -209,9 +209,8 @@ For each one, in order:
 Work in a scratch copy of the reviewed commit, never in the repository, which other sessions share:
   scratch=$(mktemp -d) && git -C ${scope.repo} archive ${scope.commit} | tar -x -C "$scratch"
 Run every cargo command from the scratch copy through ${scope.repo}/apps/native/scripts/with-build-lock.sh,
-with CARGO_TARGET_DIR set to the repository's own target folder for that workspace (for example
-${scope.repo}/apps/native/core/target), each under 15 minutes, and run only the tests you wrote, by
-name. Delete the scratch copy when you are done. Never edit, stage, commit, stash or check out
+with CARGO_TARGET_DIR set to the repository's own target folder (${scope.repo}/apps/native/target),
+each under 15 minutes, and run only the tests you wrote, by name. Delete the scratch copy when you are done. Never edit, stage, commit, stash or check out
 anything in the repository itself.`
 }
 
@@ -318,7 +317,7 @@ const next = !complete
   ? 'The review is incomplete (see the log), so nothing was recorded and the release tag cannot be made. Run /release-review again.'
   : reproduced.length || cannotRunHere.length
     ? 'Fix each reproduced finding with its test, failing first, and commit; then run /release-review again, which reads only the new commits. ' +
-      'A finding that needs another platform waits for GPUI Shell on that platform. When nothing is left to fix: apps/native/scripts/review-record.sh tag <version>.'
+      'A finding that needs another platform waits for App CI on that platform. When nothing is left to fix: apps/native/scripts/review-record.sh tag <version>.'
     : 'Nothing was reproduced. The release tag can be made on this commit: apps/native/scripts/review-record.sh tag <version>.'
 
 return {

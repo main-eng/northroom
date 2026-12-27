@@ -1928,26 +1928,31 @@ mod tests {
         terminal.stop();
     }
 
+    /// Builds programs of the workspace that tests run, and returns the folder they are in: one
+    /// of the tests' own, at the same path wherever the outer build puts what it makes.
+    fn built_for_tests(what: &[&str]) -> std::path::PathBuf {
+        let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let folder = workspace.join("target/for-tests");
+        let built = std::process::Command::new(env!("CARGO"))
+            .args(["build", "--locked", "--manifest-path"])
+            .arg(workspace.join("Cargo.toml"))
+            .args(what)
+            .arg("--target-dir")
+            .arg(&folder)
+            .status()
+            .expect("cargo runs");
+        assert!(built.success(), "{what:?} did not build");
+        folder.join("debug")
+    }
+
     /// The keeper's program, built from its crate once for the tests that run a session
     /// under one.
     fn keeper_program() -> std::path::PathBuf {
         static BUILT: OnceLock<std::path::PathBuf> = OnceLock::new();
         BUILT
             .get_or_init(|| {
-                let crate_folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../crates/northroom-keeper");
-                let built = std::process::Command::new(env!("CARGO"))
-                    .args(["build", "--locked", "--manifest-path"])
-                    .arg(crate_folder.join("Cargo.toml"))
-                    // The test launches the keeper at this exact path, even when
-                    // the outer build uses a shared CARGO_TARGET_DIR.
-                    .arg("--target-dir")
-                    .arg(crate_folder.join("target"))
-                    .status()
-                    .expect("cargo runs");
-                assert!(built.success(), "the keeper did not build");
                 let program = format!("northroom-keeper{}", std::env::consts::EXE_SUFFIX);
-                crate_folder.join("target/debug").join(program)
+                built_for_tests(&["-p", "northroom-keeper"]).join(program)
             })
             .clone()
     }
@@ -2165,19 +2170,14 @@ done
     /// The bridge's program, built from its crate once, with the stand-in agent its own tests
     /// run.
     fn bridge_and_stand_in() -> [std::path::PathBuf; 2] {
-        let crate_folder =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/northroom-bridge");
-        let built = std::process::Command::new(env!("CARGO"))
-            .args(["build", "--locked", "--bins", "--example", "stand-in-agent"])
-            .arg("--manifest-path")
-            .arg(crate_folder.join("Cargo.toml"))
-            // Run at this exact path, even when the outer build uses a shared CARGO_TARGET_DIR.
-            .arg("--target-dir")
-            .arg(crate_folder.join("target"))
-            .status()
-            .expect("cargo runs");
-        assert!(built.success(), "the bridge did not build");
-        let whole = northroom_bridge::resolved(&crate_folder.join("target/debug"));
+        let folder = built_for_tests(&[
+            "-p",
+            "northroom-bridge",
+            "--bins",
+            "--example",
+            "stand-in-agent",
+        ]);
+        let whole = northroom_bridge::resolved(&folder);
         let program = |name: &str| whole.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         [
             program(northroom_bridge::PROGRAM),

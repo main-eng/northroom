@@ -30,8 +30,8 @@ does divide by the scale, but only after scaling its drawing context by the same
 
 ## Re-applying
 
-When Northroom's GPUI pin (`gpui/Cargo.toml`, `[workspace.dependencies]`) moves, first look at
+When Northroom's GPUI pin (`apps/native/Cargo.toml`, `[workspace.dependencies]`) moves, first look at
 the new rev's two lines. If the division is gone, delete this folder and its `[patch]` entry.
 Otherwise copy the new rev's `crates/gpui_wgpu` here, change the two lines, and write its
 `workspace = true` entries out again from that rev's root `Cargo.toml`, at the versions in
-`gpui/Cargo.lock`.
+`apps/native/Cargo.lock`.

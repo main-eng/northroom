@@ -26,12 +26,6 @@ windows = { version = "0.62", features = [
     "Win32_System_Threading",
 ] }
 
-[profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 16
-debug = 1
-
 [lints.clippy]
 correctness = { level = "deny", priority = -1 }
 suspicious = { level = "warn", priority = -1 }

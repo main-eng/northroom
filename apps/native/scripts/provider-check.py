@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-EXAMPLE = HERE.parent / "crates/northroom-bridge/target/release/examples/stand-in-agent"
+EXAMPLE = HERE.parent / "target/release/examples/stand-in-agent"
 PROVIDERS = {
     "claude": "claude-acp",
     "codex": "codex-acp",

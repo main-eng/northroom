@@ -37,12 +37,6 @@ windows = { version = "0.62", features = [
 [dev-dependencies]
 tempfile = "3"
 
-[profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 16
-debug = 1
-
 [lints.clippy]
 correctness = { level = "deny", priority = -1 }
 suspicious = { level = "warn", priority = -1 }

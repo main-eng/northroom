@@ -1,0 +1,84 @@
+name: "🐢 Slow checks"
+
+# What takes too long, or leans too much on other people's servers, to hold up every push: each
+# night, and before a release with `gh workflow run slow-checks.yml`.
+on:
+  schedule:
+    - cron: "17 8 * * *"
+  workflow_dispatch:
+    inputs:
+      runners:
+        description: The runners to check on, for a second look at one of them
+        default: '["windows-latest", "ubuntu-latest", "macos-latest"]'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: slow-checks-${{ github.ref }}-${{ inputs.runners }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # What the tests link, as app-ci.yml installs it, and says why.
+  LINUX_PACKAGES: >-
+    pkg-config libssl-dev libfreetype-dev libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev
+    libx11-xcb-dev libxcb1-dev libwayland-dev libegl1 xvfb xauth mesa-vulkan-drivers libvulkan1
+    ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base
+    gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
+    libgtk-3-dev libwebkit2gtk-4.1-dev libsqlite3-dev fonts-noto-cjk fonts-noto-color-emoji netcat-openbsd
+
+jobs:
+  slow:
+    name: Slow checks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.runners || '["windows-latest", "ubuntu-latest", "macos-latest"]') }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/native
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+          rustup show active-toolchain
+
+      - name: Install Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # shellcheck disable=SC2086 # split the package list on purpose
+          sudo apt-get install -y --no-install-recommends $LINUX_PACKAGES
+
+      - name: Take App CI's build
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: tests
+          workspaces: apps/native -> target
+          save-if: false
+
+      - name: Test the terminals again and again
+        # What a program says as it starts, and when it is seen to run, goes by the moment: a fault
+        # there shows only now and then.
+        run: |
+          failed=0
+          for _ in $(seq 25); do
+            cargo test --locked -j 4 --workspace --lib terminal::tests || failed=$((failed + 1))
+          done
+          echo "$failed of 25 failed" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$failed" = 0 ]
+
+      - name: Get the real agents ready
+        # The agents as their makers publish them, each on a computer that never had one. A
+        # failure can be theirs or the network's: read which agent it names.
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: cargo test --locked -j 4 -p northroom-bridge --test bridge -- --ignored --nocapture real_agents

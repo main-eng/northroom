@@ -1,5 +1,5 @@
 //! The tree's rows and the words about a file: where a row's parts sit, Finder-style sizes
-//! and dates, kinds and glyphs. `tests/list_parity.rs` checks the sizes against recorded ones.
+//! and dates, kinds and glyphs. `tests/files/list_parity.rs` checks the sizes against recorded ones.
 
 pub mod moves;
 pub mod row_keys;

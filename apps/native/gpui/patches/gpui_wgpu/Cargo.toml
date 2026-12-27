@@ -1,6 +1,6 @@
 # Zed's `crates/gpui_wgpu` at the pinned rev (125ca8672e928b19a62c2e4b761fb29fe2a34ae3), with
 # two lines of `src/cosmic_text_system.rs` changed (UPSTREAM.md). Its manifest is Zed's with each
-# `workspace = true` written out as Zed's workspace has it, at the versions in ../../Cargo.lock.
+# `workspace = true` written out as Zed's workspace has it, at the versions in ../../../Cargo.lock.
 [package]
 name = "gpui_wgpu"
 version = "0.1.0"

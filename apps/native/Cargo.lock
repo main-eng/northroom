@@ -5770,6 +5770,7 @@ dependencies = [
  "libc",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "windows 0.62.2",
 ]
 
@@ -5816,12 +5817,20 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "skrifa 0.44.0",
+ "tempfile",
  "unicode-width",
  "uuid",
  "wgpu 30.0.2",
  "windows 0.62.2",
  "windows-core 0.62.2",
  "zune-jpeg",
+]
+
+[[package]]
+name = "northroom-host"
+version = "0.1.0"
+dependencies = [
+ "northroom-core",
 ]
 
 [[package]]
@@ -5840,6 +5849,7 @@ dependencies = [
  "aws-lc-rs",
  "iroh",
  "netwatch",
+ "noq",
  "reqwest",
  "rustls",
  "tokio",
@@ -5858,6 +5868,11 @@ dependencies = [
 [[package]]
 name = "northroom-scribe"
 version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "tempfile",
+ "transcribe-cpp",
+]
 
 [[package]]
 name = "notify"
@@ -9212,6 +9227,34 @@ dependencies = [
  "tracing-core",
  "tracing-log",
 ]
+
+[[package]]
+name = "transcribe-cpp"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed958c9cb5e615db6d234747d45c02d20dafd7f61a67a89fde9c4cba4523ebba"
+dependencies = [
+ "log",
+ "thiserror 2.0.21",
+ "transcribe-cpp-sys",
+ "transcribe-cpp-types",
+]
+
+[[package]]
+name = "transcribe-cpp-sys"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f20aca77f01e07a7080ee850286b03518e65514b7478348287d2c7a7c69473e"
+dependencies = [
+ "cmake",
+ "serde_json",
+]
+
+[[package]]
+name = "transcribe-cpp-types"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e7f97482b15eaef61f3233de7ddbf6b0fcef437e87df2f714408c4b79112d91"
 
 [[package]]
 name = "try-lock"

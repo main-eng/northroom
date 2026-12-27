@@ -1,5 +1,5 @@
 //! The appearance kernel: derives every chrome colour from a person's background, text, accent
-//! and contrast choices. `tests/theme_parity.rs` pins it to recorded choices and their colours.
+//! and contrast choices. `tests/files/theme_parity.rs` pins it to recorded choices and their colours.
 //!
 //! The surface ladder keeps each rung's lightness distance from the ground, so panels stay
 //! distinct on any background. Contrast floors are enforced by moving the value, never by

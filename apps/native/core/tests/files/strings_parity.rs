@@ -83,7 +83,7 @@ fn the_catalogs_hold_the_keys_native_code_names_and_no_others() {
 #[test]
 fn formats_every_message_as_recorded() {
     let cases: Value =
-        serde_json::from_str(include_str!("fixtures/strings.json")).expect("fixture");
+        serde_json::from_str(include_str!("../fixtures/strings.json")).expect("fixture");
     let cases = cases.as_array().expect("an array of cases");
     for case in cases {
         let message = case["message"].as_str().expect("message");

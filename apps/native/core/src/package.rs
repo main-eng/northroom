@@ -6,7 +6,7 @@
 //! declares is ever expanded. Office Open XML parts find each other through relationship
 //! files (`read_relationships`).
 //!
-//! White space is trimmed as JavaScript trims it, because `tests/workbook_parity.rs` pins what
+//! White space is trimmed as JavaScript trims it, because `tests/files/workbook_parity.rs` pins what
 //! a browser reader made of the same files.
 
 use crate::archive::{CENTRAL_HEADER_SIGNATURE, END_SIGNATURE, LOCAL_HEADER_SIGNATURE};

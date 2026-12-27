@@ -14,7 +14,7 @@
 #     Services never finds a second com.northroom.app.
 #
 #   scripts/release-mac.sh [--ad-hoc] --built <output folder>
-#     Bundles the programs already in gpui/target/release instead of building them. The release
+#     Bundles the programs already in target/release instead of building them. The release
 #     workflow builds them in a job that holds no signing key (native-mac-release.yml).
 #
 # Where the files go and what this can't check: DECISIONS.md, ADR-0010.

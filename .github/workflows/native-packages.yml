@@ -1,21 +1,21 @@
 name: "📦 Native packages"
 
-# Start it from the repository's Actions tab, or with `gh workflow run native-packages.yml`.
-# Builds the Windows per-user setup (scripts/release-windows.sh --unsigned) and the Linux
-# AppImage (scripts/release-linux.sh --unsigned), both unsigned. The setup is released as it is;
-# the AppImage is marked NOT-FOR-RELEASE until Native Linux release signs it (DECISIONS.md,
-# ADR-0010). Each is installed and must start and draw its window
-# (scripts/starts-check.sh).
+# Builds what a release is made of, on each push to master: the Mac's programs, the Windows
+# per-user setup (scripts/release-windows.sh --unsigned) and the Linux AppImage
+# (scripts/release-linux.sh --unsigned), all unsigned. So when a release's tag is made its files
+# are already built and checked, and Native Mac release and Native Linux release only sign them
+# (DECISIONS.md, ADR-0010). The setup is released as it is. The setup and the AppImage are
+# installed and must start and draw their window (scripts/starts-check.sh); the Mac's programs
+# must bundle and pass the checks on a signature.
 #
-# Then the updater's end-to-end check (scripts/update-check.sh) runs with its own throwaway
-# signing certificate (Windows) or minisign key (Linux) and a feed on 127.0.0.1. It is
-# continue-on-error until it has passed on both platforms.
+# Then the updater's end-to-end check (scripts/update-check.sh) runs on Windows and Linux with its
+# own throwaway signing certificate or minisign key and a feed on 127.0.0.1.
 #
 # Nothing here uses the release certificate or key, and output goes only to this run's
-# artifacts.
-
-# Started by hand only, on the commit a release is built from.
+# artifacts. It can also be started by hand: `gh workflow run native-packages.yml`.
 on:
+  push:
+    branches: [master]
   workflow_dispatch:
 
 permissions:
@@ -29,6 +29,53 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  mac:
+    name: Mac programs
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/native
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          [ "$(uname -m)" = arm64 ] || { echo "A release requires an arm64 runner." >&2; exit 1; }
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+          rustup show active-toolchain
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: packages
+          workspaces: apps/native -> target
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Build the app's programs
+        run: sh scripts/build.sh
+
+      - name: Bundle them and check the bundle (signed ad hoc)
+        run: |
+          sh scripts/release-mac.sh --ad-hoc --built "$RUNNER_TEMP/mac-release" || { cat "$RUNNER_TEMP/mac-release/release.log"; exit 1; }
+
+      # Native Mac release signs these. It runs no code from outside this repository.
+      - name: Upload the programs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: northroom-mac-programs
+          path: |
+            apps/native/target/release/northroom-gpui
+            apps/native/target/release/northroom-keeper
+            apps/native/target/release/northroom-bridge
+            apps/native/target/release/northroom-host
+            apps/native/target/release/northroom-scribe
+          if-no-files-found: error
+          retention-days: 14
+
   windows:
     name: Windows setup
     runs-on: windows-latest
@@ -69,7 +116,8 @@ jobs:
         uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: packages
-          workspaces: apps/native/gpui -> target
+          workspaces: apps/native -> target
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Build and package (unsigned)
         run: |
@@ -137,10 +185,10 @@ jobs:
         with:
           name: northroom-windows-build
           path: |
-            apps/native/gpui/target/release/northroom-gpui.exe
-            apps/native/gpui/target/release/northroom-bridge.exe
-            apps/native/gpui/target/release/northroom-keeper.exe
-            apps/native/gpui/target/release/northroom-host.exe
+            apps/native/target/release/northroom-gpui.exe
+            apps/native/target/release/northroom-bridge.exe
+            apps/native/target/release/northroom-keeper.exe
+            apps/native/target/release/northroom-host.exe
           retention-days: 1
           if-no-files-found: error
 
@@ -154,13 +202,12 @@ jobs:
           if-no-files-found: ignore
 
   # Runs on its own runner from the setup job's build, so a lost runner can't take the setup's
-  # result or log with it. continue-on-error until it has passed.
+  # result or log with it.
   windows-updates:
-    name: Windows updates (report only)
+    name: Windows updates
     needs: windows
     runs-on: windows-latest
-    continue-on-error: true
-    timeout-minutes: 50
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -182,10 +229,10 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: northroom-windows-build
-          path: apps/native/gpui/target/release
+          path: apps/native/target/release
 
       - name: Check updates end to end
-        timeout-minutes: 40
+        timeout-minutes: 20
         run: |
           TMPDIR="$RUNNER_TEMP" sh scripts/update-check.sh "$RUNNER_TEMP/nr-update-check" | tee "$RUNNER_TEMP/update-check.txt"
           {
@@ -246,7 +293,8 @@ jobs:
         uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: packages
-          workspaces: apps/native/gpui -> target
+          workspaces: apps/native -> target
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Build and package (unsigned)
         run: |
@@ -284,12 +332,59 @@ jobs:
             || { echo "::error::the AppImage drew no window"; exit 1; }
           echo "The AppImage started and drew its window." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Check updates end to end (report only)
-        continue-on-error: true
-        timeout-minutes: 40
+      - name: Upload the build for the update check
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: northroom-linux-build
+          path: |
+            apps/native/target/release/northroom-gpui
+            apps/native/target/release/northroom-keeper
+            apps/native/target/release/northroom-bridge
+            apps/native/target/release/northroom-host
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload what the start saw
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: northroom-linux-checks
+          path: ${{ runner.temp }}/smoke/board
+          retention-days: 7
+          if-no-files-found: ignore
+
+  linux-updates:
+    name: Linux updates
+    needs: linux
+    # Ubuntu 22.04, which the AppImage is built on, has no minisign to install.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/native
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install what the app links and what signs the check's packages
         run: |
-          # minisign signs the check's packages.
-          sudo apt-get install -y --no-install-recommends minisign
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign squashfs-tools xvfb xauth \
+            libgtk-3-0t64 libwebkit2gtk-4.1-0 libsqlite3-0 libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers \
+            libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+
+      - name: Download the build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: northroom-linux-build
+          path: apps/native/target/release
+
+      - name: Check updates end to end
+        timeout-minutes: 20
+        run: |
+          # An artifact is a zip that drops the programs' execute bit.
+          chmod 755 target/release/northroom-*
           export APPIMAGE_EXTRACT_AND_RUN=1 GPUI_X11_SCALE_FACTOR=2 TMPDIR="$RUNNER_TEMP"
           xvfb-run -a -s "-screen 0 2880x1800x24" sh scripts/update-check.sh "$RUNNER_TEMP/nr-update-check" | tee "$RUNNER_TEMP/update-check.txt"
           {
@@ -299,13 +394,11 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload what the checks saw
+      - name: Upload what the check saw
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: northroom-linux-checks
-          path: |
-            ${{ runner.temp }}/smoke/board
-            ${{ runner.temp }}/nr-update-check/cases/*/stderr.txt
+          name: northroom-linux-update-check
+          path: ${{ runner.temp }}/nr-update-check/cases/*/stderr.txt
           retention-days: 7
           if-no-files-found: ignore

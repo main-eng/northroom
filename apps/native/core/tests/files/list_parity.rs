@@ -6,7 +6,8 @@ use serde_json::Value;
 
 #[test]
 fn writes_sizes_as_recorded() {
-    let fixture: Value = serde_json::from_str(include_str!("fixtures/list.json")).expect("fixture");
+    let fixture: Value =
+        serde_json::from_str(include_str!("../fixtures/list.json")).expect("fixture");
 
     for pair in fixture["sizes"].as_array().expect("sizes") {
         let bytes = pair[0].as_f64().expect("bytes") as u64;

@@ -1,23 +1,25 @@
-# The GPUI app's workspace (ADR-0001), built apart from the core's workspace. Members share
-# `target/` here. `shell` is the app, `kit` its components and gallery, `webhost` the page host
-# (live HTML pages and model stills), and `mac-tools` the Mac reference tools the checks compare
-# against (Core Text widths, time to first window).
+# Every Rust package Northroom is built from, in one workspace: one lockfile, so what is tested is
+# what ships, and one `target/` here, so nothing is compiled twice. `core` is the app without a
+# window (ADR-0001). In `gpui`, `shell` is the app, `kit` its components and gallery, `webhost` the
+# page host (live HTML pages and model stills), and `mac-tools` the Mac reference tools the checks
+# compare against (Core Text widths, time to first window). In `crates` are the programs beside the
+# app and what they share with it.
 [workspace]
 resolver = "3"
-members = ["shell", "kit", "webhost", "mac-tools"]
+members = ["core", "gpui/shell", "gpui/kit", "gpui/webhost", "gpui/mac-tools", "crates/*"]
 # The one patched GPUI crate, built only through the `[patch]` table below.
-exclude = ["patches"]
+exclude = ["gpui/patches"]
 
 [workspace.dependencies]
 # Pinned to a Zed main commit. GPUI and every Zed crate it pulls in (gpui_*, collections,
 # sum_tree, refineable, scheduler, http_client, ztracing) are Apache-2.0; no GPL editor crate is
-# used. GPUI is used as published at this commit but for one bug fix (`patches/gpui_wgpu`,
+# used. GPUI is used as published at this commit but for one bug fix (`gpui/patches/gpui_wgpu`,
 # ADR-0001). Move the pin deliberately, never with a bare `cargo update`.
 gpui = { git = "https://github.com/zed-industries/zed", rev = "125ca8672e928b19a62c2e4b761fb29fe2a34ae3" }
 # `font-kit` is the Mac text system (Core Text). `runtime_shaders` compiles shaders at launch,
 # so the build needs no Xcode Metal compiler.
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "125ca8672e928b19a62c2e4b761fb29fe2a34ae3", features = ["font-kit", "runtime_shaders"] }
-northroom-core = { path = "../core" }
+northroom-core = { path = "core" }
 
 # Zed's workspace patches don't reach git dependents, so repeat them here: GPUI needs these
 # forks or unreleased revisions, as listed in Zed's Cargo.toml at the pinned commit.
@@ -31,13 +33,29 @@ khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42
 windows-capture = { git = "https://github.com/zed-industries/windows-capture.git", rev = "f0d6c1b6691db75461b732f6d5ff56eed002eeb9" }
 
 # `gpui_wgpu` (Linux renderer and text) copied from the pinned rev with a two-line fix: glyphs
-# drawn at the subpixel offset GPUI asks for at 2x (`patches/gpui_wgpu/UPSTREAM.md`). Moving the
+# drawn at the subpixel offset GPUI asks for at 2x (`gpui/patches/gpui_wgpu/UPSTREAM.md`). Moving the
 # pin means checking whether Zed has fixed it, and copying the crate again if not.
 [patch."https://github.com/zed-industries/zed"]
-gpui_wgpu = { path = "patches/gpui_wgpu" }
+gpui_wgpu = { path = "gpui/patches/gpui_wgpu" }
 
+# What ships. Thin LTO across every crate was tried in the core's old profile and never in the
+# app's: it made the core's tests take ten minutes to build.
 [profile.release]
 opt-level = 3
 codegen-units = 16
 debug = false
 incremental = false
+
+# What every check runs (`cargo test`, `cargo clippy`): our code quick to build and with the checks
+# only a debug build makes (REVIEW.md), over dependencies built once at full speed, so tests of
+# pictures, video and shaders are not slow. A panic names its file and line without debug info.
+[profile.dev]
+opt-level = 0
+debug = false
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# Build scripts and macros run once and briefly.
+[profile.dev.build-override]
+opt-level = 0

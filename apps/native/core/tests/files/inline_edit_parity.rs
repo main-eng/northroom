@@ -143,7 +143,7 @@ fn check_range(raw: &[u16], shown: &str, entry: &Value, typed: &[Vec<u16>]) -> u
 #[test]
 fn edits_inline_marks_as_recorded() {
     let fixture: Value =
-        serde_json::from_str(include_str!("fixtures/inline_edit.json")).expect("fixture");
+        serde_json::from_str(include_str!("../fixtures/inline_edit.json")).expect("fixture");
     let typed: Vec<Vec<u16>> = fixture["typed"]
         .as_array()
         .expect("typed")
