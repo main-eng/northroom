@@ -433,6 +433,8 @@ pub fn lay(window: &mut Window) {
         shown.view.place(shown.host.layer(), stage);
         Some(shown.view.clone())
     });
+    #[cfg(target_os = "macos")]
+    crate::hosted::let_go_unplaced(window);
     let Some(view) = view else {
         return;
     };

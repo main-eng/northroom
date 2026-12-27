@@ -131,9 +131,8 @@ pub fn paint_around(window: &mut Window, area: Bounds<Pixels>, color: Hsla) {
 }
 
 /// The window background in `token`, drawn first, over the skin's picture when it has one
-/// (`backdrop`). During prepaint it clears last frame's holes and releases retired views whose
-/// frames are off screen (`mac::let_go_retired`). It keeps the window's backing the same colour,
-/// opaque (`mac::colour_backing`), and paints everywhere outside the holes.
+/// (`backdrop`). During prepaint it clears last frame's holes. It keeps the window's backing the
+/// same colour, opaque (`mac::colour_backing`), and paints everywhere outside the holes.
 pub fn ground(token: crate::theme::Token) -> impl IntoElement {
     canvas(
         move |_, window, _| {
@@ -141,7 +140,6 @@ pub fn ground(token: crate::theme::Token) -> impl IntoElement {
             crate::scene::begin(window);
             #[cfg(target_os = "macos")]
             {
-                mac::let_go_retired(window);
                 let backing = gpui::Rgba {
                     a: 1.0,
                     ..crate::theme::stated(token)
@@ -295,6 +293,8 @@ fn clear_window(window: &mut Window) {
 pub use elsewhere::HostedView;
 #[cfg(target_os = "macos")]
 pub use mac::HostedView;
+#[cfg(target_os = "macos")]
+pub(crate) use mac::let_go_unplaced;
 
 #[cfg(not(target_os = "macos"))]
 mod elsewhere {
@@ -345,7 +345,9 @@ mod mac {
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{class, msg_send};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::cell::{Cell, RefCell};
     use std::ffi::c_void;
+    use std::rc::Rc;
 
     type Id = *mut AnyObject;
 
@@ -477,7 +479,7 @@ mod mac {
     }
 
     thread_local! {
-        static BACKINGS: std::cell::RefCell<Vec<Backing>> = const { std::cell::RefCell::new(Vec::new()) };
+        static BACKINGS: RefCell<Vec<Backing>> = const { RefCell::new(Vec::new()) };
     }
 
     /// The index in `backings` of `ns_window`'s backing, after dropping backings whose windows
@@ -573,15 +575,110 @@ mod mac {
         }
     }
 
+    /// How many frames a view with no place in them stays under the window. GPUI presents
+    /// separately from AppKit's views and lands a few frames later, so the last frame with the
+    /// view's hole is still on screen. Removing the view at once would let the hole show through;
+    /// left longer over a skin's scene, where GPUI's frame is clear, it shows through what was
+    /// drawn after it. Filmed at 120 frames a second, 4 leaves neither: 3 is a frame too few.
+    const FRAMES_LEFT_OUT: u8 = 4;
+
+    /// Where a hosted view is. The list of all has it until the view is let go.
+    struct Place {
+        view: Id,
+        /// Frame in AppKit coordinates and layer scale; `None` while hidden. A change in window
+        /// height can move a fixed-height widget even when its top-left coordinates stay the same.
+        shown: Cell<Option<(Rect, f64)>>,
+        /// How many frames have ended since it was placed, counting the one it was placed in.
+        ended: Cell<u8>,
+        /// Whether its `HostedView` is gone.
+        dropped: Cell<bool>,
+    }
+
+    /// What becomes of a view as a frame ends.
+    #[derive(Debug, PartialEq)]
+    enum Next {
+        Stays,
+        /// It had no place in the frame, but its hole may still be on screen.
+        Waits,
+        Goes,
+    }
+
+    thread_local! {
+        static PLACES: RefCell<Vec<Rc<Place>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    impl Place {
+        /// The place of `view`, which is retained until it is let go.
+        fn of(view: Id) -> Rc<Self> {
+            let place = Rc::new(Self {
+                view,
+                shown: Cell::new(None),
+                ended: Cell::new(0),
+                dropped: Cell::new(false),
+            });
+            PLACES.with_borrow_mut(|places| places.push(place.clone()));
+            place
+        }
+
+        fn hide(&self) {
+            if self.shown.take().is_some() {
+                at_once(|| {
+                    // SAFETY: the view is live on the main thread.
+                    let _: () = unsafe { msg_send![self.view, setHidden: Bool::YES] };
+                });
+            }
+        }
+
+        fn end_frame(&self) -> Next {
+            let left_out = self.ended.get();
+            self.ended.set(left_out.saturating_add(1));
+            let hidden = self.shown.get().is_none() && !self.dropped.get();
+            if left_out == 0 || hidden {
+                Next::Stays
+            } else if left_out < FRAMES_LEFT_OUT {
+                Next::Waits
+            } else {
+                Next::Goes
+            }
+        }
+    }
+
+    /// Ends a frame, once every view is drawn: hides each hosted view left out of the last
+    /// `FRAMES_LEFT_OUT`, removes it if it was dropped, and requests frames for those that wait.
+    /// It goes by the frames and not by the drop, which comes late: GPUI's last frame holds a
+    /// screen until the next is drawn, and nothing asks for another after that.
+    pub(crate) fn let_go_unplaced(window: &Window) {
+        PLACES.with_borrow_mut(|places| {
+            places.retain(|place| match place.end_frame() {
+                Next::Stays => true,
+                Next::Waits => {
+                    window.request_animation_frame();
+                    true
+                }
+                Next::Goes => {
+                    place.hide();
+                    let dropped = place.dropped.get();
+                    if dropped {
+                        // SAFETY: releases the view retained in `metal` or `plain`, on the main
+                        // thread.
+                        unsafe {
+                            let _: () = msg_send![place.view, removeFromSuperview];
+                            let _: () = msg_send![place.view, release];
+                        }
+                    }
+                    !dropped
+                }
+            });
+        });
+    }
+
     /// A native view under the GPUI view, placed where a hole is cut.
     pub struct HostedView {
         view: Id,
         /// GPUI's view, which takes the keys back when this view goes away holding them.
         above: Id,
         layer: Id,
-        /// Frame in AppKit coordinates and layer scale. A change in window height can move a
-        /// fixed-height widget even when its top-left coordinates stay the same.
-        shown: Option<(Rect, f64)>,
+        place: Rc<Place>,
         /// How it stands in that frame (`stand`).
         stance: Stance,
         /// Where what it holds is in it while it shows a part of that only (`stand_cut`).
@@ -605,7 +702,7 @@ mod mac {
             clear_window(window);
             let above = gpui_view(window);
             // SAFETY: AppKit and Core Animation calls on the main thread; the view and layer are
-            // retained here and released in `let_go_retired`.
+            // retained here and released in `let_go_unplaced`.
             unsafe {
                 let layer: Id = msg_send![class!(CAMetalLayer), new];
                 let _: () = msg_send![layer, setOpaque: Bool::YES];
@@ -624,7 +721,7 @@ mod mac {
                     view,
                     above,
                     layer,
-                    shown: None,
+                    place: Place::of(view),
                     stance: Stance::REST,
                     cut: None,
                     shaped: None,
@@ -659,7 +756,7 @@ mod mac {
             clear_window(window);
             let above = gpui_view(window);
             // SAFETY: AppKit and Core Animation calls on the main thread; the view is retained
-            // here and released in `let_go_retired`.
+            // here and released in `let_go_unplaced`.
             unsafe {
                 let view: Id = msg_send![class!(NSView), alloc];
                 let view: Id = msg_send![view, initWithFrame: Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 }];
@@ -671,7 +768,7 @@ mod mac {
                     view,
                     above,
                     layer,
-                    shown: None,
+                    place: Place::of(view),
                     stance: Stance::REST,
                     cut: None,
                     shaped: None,
@@ -760,12 +857,7 @@ mod mac {
         /// Keep the view alive but out of the way of any other hosted view, e.g. a
         /// full-screen movie. The next placement shows it again.
         pub fn hide(&mut self) {
-            if self.shown.take().is_some() {
-                at_once(|| {
-                    // SAFETY: the view is live on the main thread.
-                    let _: () = unsafe { msg_send![self.view, setHidden: Bool::YES] };
-                });
-            }
+            self.place.hide();
         }
 
         /// Puts the view over every other hosted view, still under GPUI's.
@@ -855,10 +947,12 @@ mod mac {
                 height: placed.height,
             };
             let (view, layer) = (self.view, self.layer);
-            if self.shown == Some((flipped, scale)) && self.stance == stance {
+            self.place.ended.set(0);
+            let shown = self.place.shown.replace(Some((flipped, scale)));
+            if shown == Some((flipped, scale)) && self.stance == stance {
                 return;
             }
-            let reveal = self.shown.replace((flipped, scale)).is_none();
+            let reveal = shown.is_none();
             let turns = self.stance != Stance::REST || stance != Stance::REST;
             self.stance = stance;
             at_once(|| {
@@ -887,44 +981,6 @@ mod mac {
                 }
             });
         }
-    }
-
-    /// How many frames a dropped view stays under the window. GPUI presents separately from
-    /// AppKit's views and lands a frame or two later, so the last frame with the view's hole is
-    /// still on screen. Removing the view at once would let the hole show through.
-    const FRAMES_RETIRED: u8 = 3;
-
-    /// A dropped view, kept under the GPUI view until the frames with its hole are off screen.
-    struct Retired {
-        view: Id,
-        frames: u8,
-    }
-
-    thread_local! {
-        static RETIRED: std::cell::RefCell<Vec<Retired>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-
-    /// During prepaint, removes views retired `FRAMES_RETIRED` frames ago and requests frames
-    /// for the rest.
-    pub(super) fn let_go_retired(window: &mut Window) {
-        RETIRED.with(|retired| {
-            let mut retired = retired.borrow_mut();
-            retired.retain_mut(|view| {
-                view.frames += 1;
-                if view.frames < FRAMES_RETIRED {
-                    return true;
-                }
-                // SAFETY: releases the view retained in `metal` or `plain`, on the main thread.
-                unsafe {
-                    let _: () = msg_send![view.view, removeFromSuperview];
-                    let _: () = msg_send![view.view, release];
-                }
-                false
-            });
-            if !retired.is_empty() {
-                window.request_animation_frame();
-            }
-        });
     }
 
     impl HostedView {
@@ -957,48 +1013,73 @@ mod mac {
 
     impl Drop for HostedView {
         /// The view stays under GPUI's view until the frames that showed it are off screen
-        /// (`let_go_retired`), because a screen is dropped before the frame without it is drawn.
+        /// (`let_go_unplaced`). A theme's scene is dropped as the thread exits, when the lists may
+        /// already be destroyed and no frame follows.
         fn drop(&mut self) {
             crate::platform::forget_hosted(&crate::platform::hosted_element(self.number));
             self.give_back_keys();
-            retire(self.view);
+            self.place.dropped.set(true);
         }
-    }
-
-    /// Keeps `view` until `let_go_retired` removes it. A theme's scene is dropped as the thread
-    /// exits, when the list may already be destroyed and no frame follows.
-    fn retire(view: Id) {
-        let _ = RETIRED.try_with(|retired| retired.borrow_mut().push(Retired { view, frames: 0 }));
     }
 
     #[cfg(test)]
     mod tests {
         use super::{
-            Affine, At, CFTypeRef, CGColor, Id, RETIRED, Rect, Stance, fill, retire, turned,
+            Affine, At, CFTypeRef, CGColor, FRAMES_LEFT_OUT, Id, Next, PLACES, Place, Rect, Stance,
+            fill, turned,
         };
         use crate::platform::{forget_hosted, show_hosted};
         use objc2::{class, msg_send};
+        use std::cell::RefCell;
+        use std::rc::Rc;
 
         /// A theme's scene lives as long as its thread, so its view can be dropped after the lists
         /// that name it. A panic there aborts the app: quitting with a moving theme crashed.
         #[test]
         fn a_view_dropped_as_its_thread_ends_needs_no_list() {
-            struct Kept;
+            struct Kept(Rc<Place>);
             impl Drop for Kept {
                 fn drop(&mut self) {
-                    assert!(RETIRED.try_with(|_| ()).is_err(), "the list is gone first");
+                    assert!(PLACES.try_with(|_| ()).is_err(), "the list is gone first");
                     forget_hosted("a view");
-                    retire(std::ptr::null_mut());
+                    self.0.dropped.set(true);
                 }
             }
-            thread_local!(static KEPT: Kept = const { Kept });
+            thread_local!(static KEPT: RefCell<Option<Kept>> = const { RefCell::new(None) });
             let ended = std::thread::spawn(|| {
                 KEPT.with(|_| ());
                 // Used later, so gone sooner.
                 show_hosted("a view", std::ptr::null_mut());
-                RETIRED.with(|retired| assert!(retired.borrow().is_empty()));
+                let place = Place::of(std::ptr::null_mut());
+                KEPT.set(Some(Kept(place)));
             });
             assert!(ended.join().is_ok());
+        }
+
+        /// A view goes by the frames it has no place in, whether or not its screen is dropped yet:
+        /// over a skin's scene a page that was left stayed under the words of the file opened
+        /// after it, until something else drew the window.
+        #[test]
+        fn a_view_left_out_of_frames_goes() {
+            let place = Place::of(std::ptr::null_mut());
+            let shows = || place.shown.set(Some((Rect::default(), 2.0)));
+            for _ in 0..2 * FRAMES_LEFT_OUT {
+                place.ended.set(0);
+                shows();
+                assert_eq!(place.end_frame(), Next::Stays, "it was placed");
+            }
+            for _ in 1..FRAMES_LEFT_OUT {
+                assert_eq!(place.end_frame(), Next::Waits, "its hole may be on screen");
+            }
+            assert_eq!(place.end_frame(), Next::Goes);
+            place.shown.set(None);
+            assert_eq!(
+                place.end_frame(),
+                Next::Stays,
+                "hidden, it waits to be placed"
+            );
+            place.dropped.set(true);
+            assert_eq!(place.end_frame(), Next::Goes, "nothing places it again");
         }
 
         /// Where `at` goes.
