@@ -1444,11 +1444,9 @@ fn open_fixed(paths: &crate::paths::Paths) -> NrDriveStart {
 /// else the folder chosen on this computer, else the person's home folder. A folder named, or
 /// the home folder taken for want of a choice, is the choice kept from then on. Why not, in
 /// words, when none opens.
-#[cfg(unix)]
 pub(crate) fn open_drive_for_host(named: Option<&Path>) -> Result<(), String> {
     open_named_for_host(named)?;
     // There is no shell whose trash it could be (`NrFileSystem`).
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if crate::remote::host::serves_the_person_s_own_folder() {
         let trash = Box::new(crate::drive::trash::trash);
         with_columns(|columns| columns.workspace().set_trash(trash));
@@ -1456,7 +1454,6 @@ pub(crate) fn open_drive_for_host(named: Option<&Path>) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(unix)]
 fn open_named_for_host(named: Option<&Path>) -> Result<(), String> {
     use crate::drive::selection::Selection;
     let paths = crate::paths::get();
@@ -1472,8 +1469,7 @@ fn open_named_for_host(named: Option<&Path>) -> Result<(), String> {
         (None, Selection::Unavailable(chosen)) => {
             return Err(format!("{} is not there", chosen.display()));
         }
-        (None, Selection::Unconfigured) => std::env::var_os("HOME")
-            .map(PathBuf::from)
+        (None, Selection::Unconfigured) => crate::drive::selection::home()
             .ok_or("no folder was named and there is no home folder")?,
     };
     let chosen =
@@ -5002,7 +4998,6 @@ fn open_look(file: &Path, system_is_dark: bool) {
 /// Reads the look for the host, which has no window (`remote::host`): what the person changes
 /// meanwhile on another computer of theirs is how the app looks when it next opens here. A machine
 /// the app was never used on has no settings, and keeps none.
-#[cfg(unix)]
 pub(crate) fn open_look_for_host() {
     let file = crate::paths::get().settings_file;
     if crate::launch::get().theme.is_none() && file.exists() {

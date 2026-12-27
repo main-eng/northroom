@@ -29,22 +29,31 @@
 //!
 //! One app is joined at a time; a second control connection takes the first one's place.
 //!
-//! Only macOS and Linux have keepers. On Windows this crate is empty and the app runs each
-//! shell itself, as it always did.
+//! # On Windows
+//!
+//! A console has no side that can be handed on, so no descriptor comes with the greeting. It ends
+//! with the terminal's size instead, `hello <version> <shell> <kept> <end> <columns> <lines>`, and
+//! the app says `size <columns> <lines>` to set another. The status in `exit` is the number the
+//! shell ended with.
 
 #[cfg(unix)]
 pub mod keep;
-#[cfg(unix)]
 mod kept;
 #[cfg(unix)]
 pub mod link;
+pub mod order;
+mod said;
+#[cfg(windows)]
+mod windows;
 #[cfg(unix)]
 mod wire;
+#[cfg(windows)]
+pub use crate::windows::{keep, link};
 
 /// The number the keeper says in its `hello`. It tells the two sides nothing they act on:
 /// what they say never changes meaning, so every version reads every other.
 pub const VERSION: u32 = 1;
 
-/// The longest a socket's path may be, in bytes: the least of what macOS and Linux take, with
+/// The longest a socket's path may be, in bytes: the least of what the systems take, with
 /// room for the byte that ends it. A session whose path is longer runs without a keeper.
 pub const MOST_PATH_BYTES: usize = 103;

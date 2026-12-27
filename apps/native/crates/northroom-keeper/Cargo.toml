@@ -9,10 +9,22 @@ description = "Northroom's keeper: a small program that holds a session's shell 
 name = "northroom-keeper"
 path = "src/main.rs"
 
-[dependencies]
+[target.'cfg(unix)'.dependencies]
 # The pseudo-terminal, the passing of its descriptor to the app, signals and `poll`: the
 # system's own calls, which the standard library does not wrap.
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# A socket at a path, which the standard library does not offer on Windows yet.
+socket2 = "0.6"
+# The console and the starting of programs: the system's own calls, at the core's version.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
 
 [profile.release]
 opt-level = 3

@@ -6,6 +6,9 @@
 #                                 version (gpui/shell/build.rs)
 #   northroom-bridge.exe          runs a session's agent over the Agent Client Protocol
 #                                 (ADR-0021)
+#   northroom-keeper.exe          holds a session's shell open while the app is away (ADR-0017)
+#   northroom-host.exe            Northroom with no window, for a computer that stays reachable
+#                                 while the app is closed (ADR-0032)
 #   Resources/SceneHost/          the page host's pinned GSAP, three.js and fonts
 #                                 (gpui/webhost/resources)
 #   Resources/Acknowledgments.txt  the licence of every package and work the app is built
@@ -37,7 +40,8 @@ out=${1:?usage: package-windows.sh <output folder>}
 . "$here/scripts/windows/tools.sh"
 build="$here/gpui/target/release"
 resources="$here/gpui/webhost/resources"
-for program in northroom-gpui northroom-bridge; do
+beside="northroom-bridge northroom-keeper northroom-host"
+for program in northroom-gpui $beside; do
   [ -f "$build/$program.exe" ] || { echo "no $build/$program.exe: run scripts/build.sh first" >&2; exit 2; }
 done
 version=${NR_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$here/core/Cargo.toml" | head -1)}
@@ -50,7 +54,7 @@ app="$out/app"
 rm -rf "$app"
 mkdir -p "$app/Resources"
 cp "$build/northroom-gpui.exe" "$app/Northroom.exe"
-cp "$build/northroom-bridge.exe" "$app/northroom-bridge.exe"
+for program in $beside; do cp "$build/$program.exe" "$app/$program.exe"; done
 cp -R "$resources" "$app/Resources/SceneHost"
 cp "$here/acknowledgements/windows.txt" "$app/Resources/Acknowledgments.txt"
 printf '{"version":"%s","identifier":"%s"}\n' "$version" "$identifier" > "$app/Resources/release.json"
@@ -68,7 +72,7 @@ is_foreign() {
   [ ! -f "${SYSTEMROOT:-/c/Windows}/System32/$1" ]
 }
 foreign=
-for program in "$app/Northroom.exe" "$app/northroom-bridge.exe"; do
+for program in "$app"/*.exe; do
   for library in $(loads "$program" | sort -u); do
     if is_foreign "$library"; then foreign="$foreign $library"; fi
   done
@@ -81,8 +85,8 @@ fi
 
 signing=
 if [ -n "${NR_SIGN_IDENTITY:-}" ]; then
-  sign_files "$app/Northroom.exe" "$app/northroom-bridge.exe"
-  for program in "$app/Northroom.exe" "$app/northroom-bridge.exe"; do
+  sign_files "$app"/*.exe
+  for program in "$app"/*.exe; do
     windows_run "$(signtool_path)" verify /pa /q "$(cygpath -w "$program")" >/dev/null ||
       { echo "$program's signature does not verify" >&2; exit 1; }
   done

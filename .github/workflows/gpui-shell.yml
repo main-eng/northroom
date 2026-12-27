@@ -224,11 +224,23 @@ jobs:
         run: cargo test --release --locked -j 4 --lib
 
       - name: Test the sessions' keeper
-        # Starts real keepers holding real shells on macOS and Linux (ADR-0017). Windows has
-        # none, so there it only checks that the crate builds empty.
+        # Starts real keepers holding real shells (ADR-0017).
         if: ${{ !cancelled() }}
         working-directory: apps/native/crates/northroom-keeper
         run: cargo test --release --locked -j 4
+
+      - name: Test the host with no window
+        # Runs the real host in folders of its own (ADR-0019, ADR-0032). Built into the core's
+        # folder, so what the two share is built once.
+        if: ${{ !cancelled() }}
+        working-directory: apps/native/crates/northroom-host
+        run: cargo test --release --locked -j 4 --target-dir ../../core/target
+
+      - name: Test the Recycle Bin
+        # What the host moves there. It leaves two things in it, so only a runner's is used.
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        working-directory: apps/native/core
+        run: cargo test --release --locked -j 4 --lib recycle_bin -- --ignored
 
       - name: Test the bridge that runs sessions' agents
         # Runs the real bridge against a stand-in agent (ADR-0021).

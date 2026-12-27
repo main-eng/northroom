@@ -1,7 +1,9 @@
 //! The app's side of a keeper: starting one, joining one that runs, and what a joined app
 //! says and hears (the crate's own page spells the messages).
 
-use crate::keep::Order;
+use crate::order::Order;
+pub use crate::said::HEAD_EVERY;
+use crate::said::{self, Hello, HELLO_WAIT, KEPT_WAIT, SAY_WAIT};
 use crate::wire;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
@@ -10,18 +12,6 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Mutex;
-use std::time::Duration;
-
-/// How much the shell writes before a joined app should write the keeper a new head, so what
-/// the keeper holds stays well under what it keeps (`kept::TAIL_MOST`).
-pub const HEAD_EVERY: u64 = 1024 * 1024;
-
-/// How long a keeper has to greet an app that connects.
-const HELLO_WAIT: Duration = Duration::from_secs(2);
-/// How long a keeper has to send what it kept.
-const KEPT_WAIT: Duration = Duration::from_secs(10);
-/// How long a keeper has to take what the app says.
-const SAY_WAIT: Duration = Duration::from_secs(5);
 
 /// A keeper this app has joined.
 pub struct Link {
@@ -72,12 +62,12 @@ pub fn reachable(socket: &Path) -> bool {
 
 /// Joins the keeper listening at `socket`. An error when none does.
 pub fn join(socket: &Path) -> io::Result<Link> {
-    let control = connect(socket, wire::CONTROL)?;
+    let control = connect(socket, said::CONTROL)?;
     control.set_read_timeout(Some(HELLO_WAIT))?;
     let (hello, heard, terminal) = hear_hello(&control)?;
     control.set_read_timeout(None)?;
     control.set_write_timeout(Some(SAY_WAIT))?;
-    let data = connect(socket, wire::DATA)?;
+    let data = connect(socket, said::DATA)?;
     Ok(Link {
         data,
         control,
@@ -95,22 +85,6 @@ fn connect(socket: &Path, role: u8) -> io::Result<UnixStream> {
     Ok(stream)
 }
 
-struct Hello {
-    shell: i32,
-    kept: usize,
-    end: u64,
-}
-
-fn read_hello(line: &[u8]) -> Option<Hello> {
-    let words = wire::words(line)?;
-    (*words.first()? == "hello").then_some(())?;
-    Some(Hello {
-        shell: words.get(2)?.parse().ok()?,
-        kept: words.get(3)?.parse().ok()?,
-        end: words.get(4)?.parse().ok()?,
-    })
-}
-
 /// The keeper's greeting, what it said after it, and the terminal that came with it.
 fn hear_hello(control: &UnixStream) -> io::Result<(Hello, Vec<u8>, OwnedFd)> {
     let unlike = || io::Error::other("the keeper's greeting was not one");
@@ -124,14 +98,22 @@ fn hear_hello(control: &UnixStream) -> io::Result<(Hello, Vec<u8>, OwnedFd)> {
         }
         terminal = terminal.or(came);
         heard.extend_from_slice(&buffer[..count]);
-        if let Some(line) = wire::take_line(&mut heard) {
-            let hello = read_hello(&line).ok_or_else(unlike)?;
+        if let Some(line) = said::take_line(&mut heard) {
+            let hello = Hello::read(&line).ok_or_else(unlike)?;
             return Ok((hello, heard, terminal.ok_or_else(unlike)?));
         }
     }
 }
 
 impl Link {
+    /// Has what the keeper kept come as what its shell writes now, for the app that just started
+    /// it: a program may already have asked the terminal something, and nobody answered yet.
+    pub fn from_the_start(mut self) -> Self {
+        self.end -= self.kept as u64;
+        self.kept = 0;
+        self
+    }
+
     /// Reads the output the keeper kept, all `kept` bytes of it, and leaves the data connection
     /// ready to be polled: reads and writes on it return at once from then on.
     pub fn take_kept(&mut self) -> io::Result<Vec<u8>> {
@@ -143,12 +125,8 @@ impl Link {
         Ok(kept)
     }
 
-    /// The data connection: the shell's output to read and what is typed to write.
-    pub fn data(&mut self) -> &mut UnixStream {
-        &mut self.data
-    }
-
-    /// Both connections, to poll: data, then control.
+    /// Both connections, to poll: data, which is the shell's output to read and what is typed to
+    /// write, then control.
     pub fn connections(&self) -> (&UnixStream, &UnixStream) {
         (&self.data, &self.control)
     }
@@ -183,9 +161,9 @@ impl Link {
 
     /// What the lines heard so far say of the session's end, once a read found no more.
     fn read_ended(&mut self, stopped: &io::Error) -> Option<Ended> {
-        while let Some(line) = wire::take_line(&mut self.heard) {
-            if let Some(status) = read_exit(&line) {
-                return Some(Ended::Exited(status));
+        while let Some(line) = said::take_line(&mut self.heard) {
+            if let Some(status) = said::read_exit(&line) {
+                return Some(Ended::Exited(ExitStatus::from_raw(status)));
             }
         }
         let waits = matches!(
@@ -194,12 +172,6 @@ impl Link {
         );
         (!waits).then_some(Ended::Lost)
     }
-}
-
-fn read_exit(line: &[u8]) -> Option<ExitStatus> {
-    let words = wire::words(line)?;
-    (*words.first()? == "exit").then_some(())?;
-    Some(ExitStatus::from_raw(words.get(1)?.parse().ok()?))
 }
 
 /// What a joined app says to its keeper. Each saying is written whole, whichever thread says

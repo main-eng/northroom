@@ -246,6 +246,14 @@ impl Watch {
         })
     }
 
+    /// Whether the agent runs on behind process group `group`, a program of its own that holds the
+    /// terminal for a while. `runs` says whether a process runs: the one the agent's own group is
+    /// named by, since what an agent that ended left there is none.
+    pub fn runs_behind(&self, group: i32, runs: impl Fn(i32) -> bool) -> bool {
+        let known = self.group.filter(|known| *known != group);
+        self.agent.is_some() && !self.is_shell(group) && known.is_some_and(runs)
+    }
+
     /// Finds an agent that runs in process group `group`, not the shell's, while none is known,
     /// however long the program was something else first. It never says that one has gone, and
     /// what it doesn't find is as if it had not looked. Returns the agent it found.
@@ -276,11 +284,11 @@ pub struct Program {
     name: Option<String>,
 }
 
-/// Whether the process group `group` has a process that runs.
+/// Whether the process `id` runs.
 #[cfg(unix)]
-pub fn runs(group: i32) -> bool {
-    // SAFETY: signal 0 only checks that the group exists; nothing is sent.
-    unsafe { libc::killpg(group, 0) == 0 }
+pub fn runs(id: i32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists; nothing is sent.
+    unsafe { libc::kill(id, 0) == 0 }
 }
 
 impl Program {
@@ -604,7 +612,16 @@ mod tests {
         // found isn't found twice.
         assert_eq!(watch.find(30, later), None);
         assert_eq!(watch.look(20, started + SETTLE * 3, later), None);
+        // Not even once it writes, for as long as the agent runs.
+        assert!(watch.runs_behind(30, |group| group == 20));
+        assert!(!watch.runs_behind(30, |_| false), "it has ended");
+        assert!(
+            !watch.runs_behind(20, |_| true),
+            "it holds the terminal itself"
+        );
+        assert!(!watch.runs_behind(10, |_| true), "the shell has it back");
         assert_eq!(watch.look(10, started + SETTLE * 3, later), Some(None));
+        assert!(!watch.runs_behind(30, |_| true), "there is none");
     }
 
     #[test]

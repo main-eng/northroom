@@ -4,28 +4,47 @@
 //! once it quits (`host::stay`): the system wakes it, so nothing is looked at on a timer.
 //!
 //! The switch is on while the system has that program's file: it is kept nowhere else. On a Mac
-//! it is an agent of `launchd`'s, elsewhere a user's unit of `systemd`'s.
+//! it is an agent of `launchd`'s, on Linux a user's unit of `systemd`'s. Windows keeps a line in
+//! its registry in place of a file, and starts the program only as the person signs in (`windows`).
 //!
 //! On Linux the app is one file, an AppImage, whose programs are only there while it runs. The
 //! system is told of that file, which starts the program in it (`scripts/linux/AppRun`).
 //!
-//! A Mac that is plugged in is also kept from going to sleep for as long, since one that sleeps
-//! can't be reached. Its screen sleeps as before.
+//! A Mac or a Windows computer that is plugged in is also kept from going to sleep for as long,
+//! since one that sleeps can't be reached. Its screen sleeps as before.
 
 use crate::remote::host::PROGRAM;
+#[cfg(not(windows))]
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::process::Command;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::keep_awake;
+#[cfg(windows)]
+use windows::{let_sleep, start, stop};
 
 /// What the system knows the program by.
 const LABEL: &str = "com.northroom.host";
 
-/// The file that tells the system of the program, and what it is known by there.
+/// The file that tells the system of the program, or the place in Windows' registry, and what it is
+/// known by there.
 struct Told {
-    file: PathBuf,
+    place: PathBuf,
     label: String,
 }
 
+/// What a check's is known by. `None` for a folder with no name.
+fn check_s_label(support: &Path) -> Option<String> {
+    let own = crate::drive::selection::metadata_directory(support, support);
+    let name = own.file_name()?.to_string_lossy();
+    Some(format!("{LABEL}.check.{name}"))
+}
+
+#[cfg(not(windows))]
 impl Told {
     /// `None` where the system has no such thing, or the person no home folder. A check's is its
     /// own, in its folder, so that it never touches the person's.
@@ -47,16 +66,19 @@ impl Told {
             let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
             (Path::new(&home).join(folder), LABEL.to_owned())
         } else {
-            let own = crate::drive::selection::metadata_directory(&support, &support);
-            let name = own.file_name()?.to_string_lossy().into_owned();
-            (support.clone(), format!("{LABEL}.check.{name}"))
+            let label = check_s_label(&support)?;
+            (support, label)
         };
-        let file = folder.join(format!("{label}.{suffix}"));
-        Some(Self { file, label })
+        let place = folder.join(format!("{label}.{suffix}"));
+        Some(Self { place, label })
+    }
+
+    fn is_there(&self) -> bool {
+        self.place.exists()
     }
 
     fn write(&self, command: &[String]) -> std::io::Result<()> {
-        if let Some(folder) = self.file.parent() {
+        if let Some(folder) = self.place.parent() {
             std::fs::create_dir_all(folder)?;
         }
         // A person's own has none; a check's runs with the check's folders.
@@ -66,15 +88,21 @@ impl Told {
         } else {
             unit(command, &variables)
         };
-        std::fs::write(&self.file, text)
+        std::fs::write(&self.place, text)
     }
 }
 
 /// Those of `variables` that a check sets. Another program's may be in no known letters.
+#[cfg(not(windows))]
 fn checks_own(variables: impl Iterator<Item = (OsString, OsString)>) -> Vec<(String, String)> {
     let read = variables
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
     read.filter(|(name, _)| name.starts_with("NR_")).collect()
+}
+
+/// The program's name as this system has it.
+fn own_name() -> String {
+    format!("{PROGRAM}{}", std::env::consts::EXE_SUFFIX)
 }
 
 /// What starts `northroom-host` to do what `word` says, as it is found from `beside`, a program of
@@ -86,7 +114,7 @@ fn host_command(
 ) -> Result<Vec<String>, String> {
     let program = appimage
         .clone()
-        .unwrap_or_else(|| beside.with_file_name(PROGRAM));
+        .unwrap_or_else(|| beside.with_file_name(own_name()));
     if !program.exists() {
         return Err(format!("{} is not there", program.display()));
     }
@@ -114,6 +142,7 @@ fn appimage() -> Option<PathBuf> {
     None
 }
 
+#[cfg(any(not(windows), test))]
 fn escaped(text: &str) -> String {
     let text = text.replace('&', "&amp;");
     text.replace('<', "&lt;").replace('>', "&gt;")
@@ -121,6 +150,7 @@ fn escaped(text: &str) -> String {
 
 /// The agent as `launchd` reads it (`launchd.plist(5)`). `KeepAlive` starts it again when it ends,
 /// as it does each time the app takes its place.
+#[cfg(any(not(windows), test))]
 fn agent(label: &str, command: &[String], variables: &[(String, String)]) -> String {
     let variables: String = variables
         .iter()
@@ -152,6 +182,7 @@ fn agent(label: &str, command: &[String], variables: &[(String, String)]) -> Str
 }
 
 /// The unit as `systemd` reads it (`systemd.service(5)`), where a `%` and a quote are its own.
+#[cfg(any(not(windows), test))]
 fn unit(command: &[String], variables: &[(String, String)]) -> String {
     let quoted = |text: &str| {
         let text = text.replace('\\', "\\\\").replace('"', "\\\"");
@@ -171,6 +202,7 @@ fn unit(command: &[String], variables: &[(String, String)]) -> String {
 }
 
 /// Runs a command of the system's; why not, in its own words, when it fails.
+#[cfg(not(windows))]
 fn run(program: &str, arguments: &[&str]) -> Result<(), String> {
     let ran = Command::new(program).args(arguments).output();
     let ran = ran.map_err(|failed| format!("{program}: {failed}"))?;
@@ -188,7 +220,20 @@ pub fn can() -> bool {
 
 /// Whether it stays reachable while the app is closed.
 pub fn is_on() -> bool {
-    Told::here().is_some_and(|told| told.file.exists())
+    Told::here().is_some_and(|told| told.is_there())
+}
+
+/// The app opened, and serves this computer's devices itself.
+pub fn app_opened() {
+    if let Some(told) = Told::here().filter(Told::is_there) {
+        keep_awake();
+        // One that ended is started again by nothing else. One that is there stays the only one.
+        if cfg!(windows) {
+            if let Err(why) = start(&told) {
+                eprintln!("stay\t{why}");
+            }
+        }
+    }
 }
 
 /// Switches it off.
@@ -224,13 +269,13 @@ fn session() -> String {
 
 #[cfg(target_os = "macos")]
 fn start(told: &Told) -> Result<(), String> {
-    let file = told.file.to_string_lossy();
+    let file = told.place.to_string_lossy();
     run("/bin/launchctl", &["bootstrap", &session(), &file])
 }
 
 #[cfg(target_os = "macos")]
 fn stop(told: &Told) {
-    if std::fs::remove_file(&told.file).is_ok() {
+    if std::fs::remove_file(&told.place).is_ok() {
         let known = format!("{}/{}", session(), told.label);
         if let Err(why) = run("/bin/launchctl", &["bootout", &known]) {
             eprintln!("stay\t{why}");
@@ -238,7 +283,7 @@ fn stop(told: &Told) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn start(told: &Told) -> Result<(), String> {
     let unit = format!("{}.service", told.label);
     run("systemctl", &["--user", "daemon-reload"])?;
@@ -251,16 +296,16 @@ fn start(told: &Told) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn stop(told: &Told) {
-    if !told.file.exists() {
+    if !told.is_there() {
         return;
     }
     let unit = format!("{}.service", told.label);
     if let Err(why) = run("systemctl", &["--user", "disable", "--now", &unit]) {
         eprintln!("stay\t{why}");
     }
-    let _ = std::fs::remove_file(&told.file);
+    let _ = std::fs::remove_file(&told.place);
 }
 
 /// What keeps this Mac from going to sleep, while something does.
@@ -293,10 +338,10 @@ pub fn keep_awake() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn let_sleep() {}
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub fn keep_awake() {}
 
 #[cfg(test)]
@@ -326,8 +371,8 @@ mod tests {
         let appimage = folder.path().join("Northroom.AppImage");
         assert!(host_command(&app, None, "stay").is_err(), "none there");
         std::fs::create_dir_all(app.parent().unwrap()).unwrap();
-        std::fs::write(app.with_file_name(PROGRAM), "").unwrap();
-        let program = app.with_file_name(PROGRAM).display().to_string();
+        std::fs::write(app.with_file_name(own_name()), "").unwrap();
+        let program = app.with_file_name(own_name()).display().to_string();
         assert_eq!(
             host_command(&app, None, "stay").unwrap(),
             [&program, "stay"]

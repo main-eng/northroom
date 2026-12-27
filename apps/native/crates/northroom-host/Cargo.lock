@@ -3382,6 +3382,7 @@ dependencies = [
  "uuid",
  "wgpu",
  "windows",
+ "windows-core 0.62.2",
  "zune-jpeg",
 ]
 
@@ -3397,6 +3398,8 @@ name = "northroom-keeper"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "socket2",
+ "windows",
 ]
 
 [[package]]

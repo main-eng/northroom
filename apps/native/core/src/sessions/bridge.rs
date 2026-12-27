@@ -12,7 +12,8 @@ use crate::terminal::launch::{ShellKind, HOST_SHELL};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-/// The bridge's program, when it is where the app's own is.
+/// The bridge's program, when it is where the app's own is: what a session that outlives the app
+/// can run on (`kept::outlasting`).
 pub(crate) fn program() -> Option<PathBuf> {
     let named = format!(
         "{}{}",
@@ -20,7 +21,11 @@ pub(crate) fn program() -> Option<PathBuf> {
         std::env::consts::EXE_SUFFIX
     );
     let program = std::env::current_exe().ok()?.parent()?.join(named);
-    program.is_file().then_some(program)
+    program.is_file().then_some(())?;
+    Some(match &crate::paths::get().keepers {
+        Some(keepers) => super::kept::outlasting(keepers, program),
+        None => program,
+    })
 }
 
 /// A flag of an agent's terminal program that chooses what its conversation has an option

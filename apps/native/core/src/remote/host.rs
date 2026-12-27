@@ -14,33 +14,20 @@
 //! host's place when it starts, and the sessions pass from one to the other under their
 //! keepers with nothing ended (ADR-0017).
 
-#[cfg(unix)]
-use crate::remote::run::SOCKET;
-#[cfg(unix)]
 use std::fs::File;
-#[cfg(unix)]
-use std::io::{Read, Write};
-#[cfg(unix)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-#[cfg(unix)]
 use std::time::{Duration, Instant};
 
-/// The lock's file, in the app's folder.
-#[cfg(unix)]
-const LOCK: &str = "serving.lock";
-/// The lock an app that is open shares with any other, in the same folder: a host that is to serve
-/// whenever the app does not waits for it (`stay`).
-#[cfg(unix)]
+/// The lock an app that is open shares with any other, in the app's folder: a host that is to
+/// serve whenever the app does not waits for it (`stay`).
 const OPEN: &str = "app-open.lock";
 /// Where the host says what went wrong, in the app's logs folder.
-#[cfg(unix)]
 const LOG: &str = "host.log";
 /// The folder a copy of the host is installed in from another computer, under the home folder
 /// (`remote::install`). A copy there is replaced by that computer when it is older.
 pub const COPY_FOLDER: &str = ".local/share/northroom/host";
-/// The program's name, beside the keeper's.
+/// The program's name, beside the keeper's. Windows' has its ending after it.
 pub const PROGRAM: &str = "northroom-host";
 
 /// What `connect` says, and ends with `OLDER_STATUS`, when the computer that connects asks for
@@ -56,9 +43,7 @@ pub const MISSING_STATUS: u8 = 127;
 #[cfg(unix)]
 const START_WAIT: Duration = Duration::from_secs(20);
 /// How long a host that was told to stop has to leave its sessions and go.
-#[cfg(unix)]
 const STOP_WAIT: Duration = Duration::from_secs(10);
-#[cfg(unix)]
 const LOOKED_EVERY: Duration = Duration::from_millis(50);
 
 /// This build's version, as `welcome` gives it.
@@ -91,7 +76,6 @@ pub enum Who {
     Host,
 }
 
-#[cfg(unix)]
 impl Who {
     const fn word(self) -> &'static str {
         match self {
@@ -109,7 +93,6 @@ pub struct Holder {
     pub version: String,
 }
 
-#[cfg(any(unix, test))]
 fn read_holder(text: &str) -> Option<Holder> {
     let mut words = text.split_whitespace();
     let who = match words.next()? {
@@ -124,100 +107,131 @@ fn read_holder(text: &str) -> Option<Holder> {
     })
 }
 
+/// A lock in the app's folder that one program at a time holds, and the file that says who does.
+struct Lock {
+    file: &'static str,
+    says: &'static str,
+}
+
+/// The lock of the program that serves this computer's sessions.
+const SERVES: Lock = Lock {
+    file: "serving.lock",
+    // On Windows nobody else can read a file while it is locked.
+    says: if cfg!(windows) {
+        "serving.txt"
+    } else {
+        "serving.lock"
+    },
+};
+
+/// The lock of the host that stays (`stay`), which Windows does not see to being one, as the
+/// other systems do.
+#[cfg(windows)]
+const STAYS: Lock = Lock {
+    file: "stay.lock",
+    says: "stay.txt",
+};
+
+impl Lock {
+    fn take(&self, support: &Path, who: Who) -> Option<Serving> {
+        let file = lock_file(&support.join(self.file)).ok()?;
+        file.try_lock().ok()?;
+        let says = format!("{} {} {VERSION}\n", who.word(), std::process::id());
+        std::fs::write(support.join(self.says), says).ok()?;
+        Some(Serving { _file: file })
+    }
+
+    fn holder(&self, support: &Path) -> Option<Holder> {
+        // Free to take means its last holder is gone, whatever the file still says. A lock taken
+        // here goes when the file closes at the return.
+        let file = File::open(support.join(self.file)).ok()?;
+        if file.try_lock().is_ok() {
+            return None;
+        }
+        read_holder(&std::fs::read_to_string(support.join(self.says)).ok()?)
+    }
+
+    /// Tells the host that holds it to stop, and waits for it to go. True when none holds it any
+    /// more; the app is never told to stop.
+    fn stop(&self, support: &Path) -> bool {
+        let asked = Instant::now();
+        while asked.elapsed() < STOP_WAIT {
+            let Some(holder) = self.holder(support) else {
+                return true;
+            };
+            if holder.who != Who::Host || holder.process <= 1 {
+                return false;
+            }
+            tell_to_stop(holder.process);
+            std::thread::sleep(LOOKED_EVERY);
+        }
+        false
+    }
+}
+
 /// The hold on serving a computer's sessions: a lock on a file in the app's folder, which the
 /// system lets go when its program ends however it ends. Dropping it lets it go.
-#[cfg(unix)]
 pub struct Serving {
     _file: File,
 }
 
-#[cfg(unix)]
 impl Serving {
     /// Takes the hold for `who`, writing who holds it. `None` while another program does.
     pub fn take(support: &Path, who: Who) -> Option<Self> {
-        use std::os::fd::AsRawFd;
-        let mut file = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(support.join(LOCK))
-            .ok()?;
-        // SAFETY: the descriptor is this open file's, and `flock` only takes or refuses it.
-        let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-        taken.then_some(())?;
-        let says = format!("{} {} {VERSION}\n", who.word(), std::process::id());
-        file.set_len(0).ok()?;
-        file.write_all(says.as_bytes()).ok()?;
-        Some(Self { _file: file })
+        SERVES.take(support, who)
     }
 
     /// Who holds it now, when a program does.
     pub fn holder(support: &Path) -> Option<Holder> {
-        use std::os::fd::AsRawFd;
-        let mut file = File::open(support.join(LOCK)).ok()?;
-        // Free to take means its last holder is gone, whatever the file still says.
-        // SAFETY: as in `take`; a lock taken here goes when `file` closes at the return.
-        let free = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-        if free {
-            return None;
-        }
-        let mut says = String::new();
-        file.read_to_string(&mut says).ok()?;
-        read_holder(&says)
+        SERVES.holder(support)
     }
 }
 
-/// Locks the file at `path` as `how` says (`flock(2)`). Dropping it lets it go.
-#[cfg(unix)]
-fn locked(path: &Path, how: libc::c_int) -> std::io::Result<File> {
-    use std::os::fd::AsRawFd;
+fn lock_file(path: &Path) -> std::io::Result<File> {
     let mut options = File::options();
-    let file = options
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
-    // SAFETY: the descriptor is this open file's, and `flock` only takes, waits or refuses.
-    while unsafe { libc::flock(file.as_raw_fd(), how) } != 0 {
-        let failed = std::io::Error::last_os_error();
-        if failed.kind() != std::io::ErrorKind::Interrupted {
-            return Err(failed);
+    options.read(true).write(true).create(true).truncate(false);
+    options.open(path)
+}
+
+/// Locks the file at `path` once nobody else has it. Dropping it lets it go.
+fn locked(path: &Path) -> std::io::Result<File> {
+    let file = lock_file(path)?;
+    loop {
+        match file.lock() {
+            Ok(()) => return Ok(file),
+            Err(failed) if failed.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(failed) => return Err(failed),
         }
     }
-    Ok(file)
 }
+
+/// Asks the host that runs as `process` to stop.
+#[cfg(unix)]
+fn tell_to_stop(process: i32) {
+    // SAFETY: a signal to one process, the one the lock names.
+    unsafe { libc::kill(process, libc::SIGTERM) };
+}
+
+#[cfg(windows)]
+use told::{tell_to_stop, Told};
 
 /// Tells the host that serves `support`'s sessions to stop, and waits for it to go. True when
 /// no host serves any more; the app is never told to stop.
-#[cfg(unix)]
 pub fn stop_host(support: &Path) -> bool {
-    let Some(holder) = Serving::holder(support) else {
-        return true;
-    };
-    if holder.who != Who::Host || holder.process <= 1 {
-        return false;
-    }
-    // SAFETY: a signal to one process, the one the lock names.
-    unsafe { libc::kill(holder.process, libc::SIGTERM) };
-    let asked = Instant::now();
-    while asked.elapsed() < STOP_WAIT {
-        if Serving::holder(support).is_none() {
-            return true;
-        }
-        std::thread::sleep(LOOKED_EVERY);
-    }
-    false
+    SERVES.stop(support)
+}
+
+/// Ends the host that stays, and the one it runs. True when none is there any more.
+#[cfg(windows)]
+pub fn stop_staying(support: &Path) -> bool {
+    STAYS.stop(support)
 }
 
 /// The app's hold, for as long as the app runs.
-#[cfg(unix)]
 static APP_SERVES: std::sync::Mutex<Option<Serving>> = std::sync::Mutex::new(None);
 
 /// Says the app is open, for as long as it runs. A host that waits for it to quit holds the lock
 /// for a moment as it looks, and no longer.
-#[cfg(unix)]
 fn app_is_open(support: &Path) {
     use crate::Relock;
     static APP_OPEN: std::sync::Mutex<Option<File>> = std::sync::Mutex::new(None);
@@ -227,7 +241,8 @@ fn app_is_open(support: &Path) {
         if open.is_some() {
             return;
         }
-        *open = locked(&support.join(OPEN), libc::LOCK_SH | libc::LOCK_NB).ok();
+        let file = lock_file(&support.join(OPEN)).ok();
+        *open = file.filter(|file| file.try_lock_shared().is_ok());
         if open.is_none() {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -237,7 +252,6 @@ fn app_is_open(support: &Path) {
 /// The app starts: a host that serves this computer's sessions stops, and the app serves them
 /// from here on. Call before the drive opens, so the sessions the host left are joined once it
 /// has let them go.
-#[cfg(unix)]
 pub fn app_takes_over() {
     use crate::Relock;
     let support = crate::paths::get().support;
@@ -249,17 +263,12 @@ pub fn app_takes_over() {
         return;
     }
     app_is_open(&support);
-    if crate::remote::stay::is_on() {
-        crate::remote::stay::keep_awake();
-    }
+    crate::remote::stay::app_opened();
     *serves = Serving::take(&support, Who::App);
     if serves.is_none() && stop_host(&support) {
         *serves = Serving::take(&support, Who::App);
     }
 }
-
-#[cfg(not(unix))]
-pub fn app_takes_over() {}
 
 /// What the program was asked, from its arguments.
 #[derive(Debug, PartialEq, Eq)]
@@ -306,41 +315,35 @@ northroom-host version";
 
 /// Runs the program `northroom-host` with `arguments`, the ones after its name.
 pub fn run(arguments: &[String]) -> ExitCode {
-    #[cfg(unix)]
-    {
-        match asked(arguments) {
-            Some(Asked::Serve { drive }) => serve(drive.as_deref()),
-            Some(Asked::Connect { wants }) => connect(wants.as_deref()),
-            Some(Asked::Stay) => stay(),
-            Some(Asked::Stop) => {
-                open_folders();
-                if stop_host(&crate::paths::get().support) {
-                    ExitCode::SUCCESS
-                } else {
-                    eprintln!("the app serves this computer's sessions, or the host did not stop");
-                    ExitCode::FAILURE
-                }
-            }
-            Some(Asked::Version) => {
-                println!("{VERSION}");
+    match asked(arguments) {
+        Some(Asked::Serve { drive }) => serve(drive.as_deref()),
+        Some(Asked::Connect { wants }) => connect(wants.as_deref()),
+        Some(Asked::Stay) => stay(),
+        Some(Asked::Stop) => {
+            open_folders();
+            let support = crate::paths::get().support;
+            // Windows would not start it again, but it would start another host.
+            #[cfg(windows)]
+            stop_staying(&support);
+            if stop_host(&support) {
                 ExitCode::SUCCESS
-            }
-            None => {
-                eprintln!("{USAGE}");
-                ExitCode::from(2)
+            } else {
+                eprintln!("the app serves this computer's sessions, or the host did not stop");
+                ExitCode::FAILURE
             }
         }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (arguments, USAGE, asked as fn(&[String]) -> Option<Asked>);
-        eprintln!("northroom-host runs on macOS and Linux only");
-        ExitCode::FAILURE
+        Some(Asked::Version) => {
+            println!("{VERSION}");
+            ExitCode::SUCCESS
+        }
+        None => {
+            eprintln!("{USAGE}");
+            ExitCode::from(2)
+        }
     }
 }
 
 /// Gives the core this computer's folders, as the app's shell does on each system.
-#[cfg(unix)]
 fn open_folders() {
     crate::paths::open(&crate::paths::Bases::here(|name| std::env::var(name).ok()));
 }
@@ -353,22 +356,34 @@ extern "C" fn stopping(_signal: libc::c_int) {
     STOPPING.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Becomes the host (`serve`) once the app is not open and no other host serves. It waits for
-/// their locks, which the system lets go as they end. The program that serves then is the one
-/// there is by then: the app may have been updated meanwhile.
+/// Waits until told to stop.
+#[cfg(unix)]
+fn wait_to_be_told() {
+    while !STOPPING.load(std::sync::atomic::Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Waits until the app is not open and no other host serves: for their locks, which the system
+/// lets go as they end. Returns what serves then. It is the program there is by then: the app may
+/// have been updated meanwhile.
+fn next_to_serve(support: &Path) -> std::io::Result<Vec<String>> {
+    for lock in [OPEN, SERVES.file] {
+        // Let go at once: only the wait is wanted.
+        drop(locked(&support.join(lock))?);
+    }
+    crate::remote::stay::host("serve").map_err(std::io::Error::other)
+}
+
+/// Becomes the host (`serve`) once the app is not open and no other host serves. The system runs
+/// this again when that ends.
 #[cfg(unix)]
 fn stay() -> ExitCode {
     use std::os::unix::process::CommandExt;
     open_folders();
     let support = crate::paths::get().support;
-    let waited = std::fs::create_dir_all(&support).and_then(|()| {
-        for lock in [OPEN, LOCK] {
-            // Let go at once: only the wait is wanted.
-            drop(locked(&support.join(lock), libc::LOCK_EX)?);
-        }
-        crate::remote::stay::host("serve").map_err(std::io::Error::other)
-    });
-    let failed = match waited.as_deref() {
+    let serves = std::fs::create_dir_all(&support).and_then(|()| next_to_serve(&support));
+    let failed = match serves.as_deref() {
         Ok([program, words @ ..]) => std::process::Command::new(program).args(words).exec(),
         Ok([]) => std::io::ErrorKind::NotFound.into(),
         Err(failed) => std::io::Error::other(failed.to_string()),
@@ -377,9 +392,113 @@ fn stay() -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// Runs a host (`serve`) whenever the app is not open and no other host serves, until told to
+/// stop: Windows starts this as the person signs in, and nothing again when it ends.
+#[cfg(windows)]
+fn stay() -> ExitCode {
+    use crate::Relock;
+    use std::sync::Mutex;
+    /// A host that ends sooner than this is not started again at once.
+    const LASTS: Duration = Duration::from_secs(10);
+    /// The host that runs now. It stays locked once this was told to stop: no other starts.
+    static RUNS: Mutex<Option<u32>> = Mutex::new(None);
+    let told = Told::here();
+    open_folders();
+    let paths = crate::paths::get();
+    let _ = std::fs::create_dir_all(&paths.support);
+    let Some(_stays) = STAYS.take(&paths.support, Who::Host) else {
+        return ExitCode::SUCCESS;
+    };
+    std::thread::spawn(move || {
+        told.wait();
+        let mut runs = RUNS.relock();
+        let asked = Instant::now();
+        while let Some(host) = runs.filter(|_| asked.elapsed() < STOP_WAIT) {
+            tell_to_stop(host.cast_signed());
+            drop(runs);
+            std::thread::sleep(LOOKED_EVERY);
+            runs = RUNS.relock();
+        }
+        std::process::exit(0);
+    });
+    loop {
+        let serves = next_to_serve(&paths.support);
+        let began = Instant::now();
+        let ran = serves.and_then(|serves| {
+            let mut runs = RUNS.relock();
+            let mut host = start_apart(&serves, &paths.logs)?;
+            *runs = Some(host.id());
+            drop(runs);
+            let ran = host.wait();
+            *RUNS.relock() = None;
+            ran
+        });
+        if let Err(failed) = ran {
+            eprintln!("this computer is not reachable: {failed}");
+        }
+        std::thread::sleep(LASTS.saturating_sub(began.elapsed()));
+    }
+}
+
+/// Being told to stop, on Windows, where a program with no window can't be sent a signal: an event
+/// of the system's, named by the process that waits for it.
+#[cfg(windows)]
+mod told {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Threading::{
+        CreateEventW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE,
+    };
+
+    fn name(process: u32) -> HSTRING {
+        format!("Local\\northroom-host-{process}").into()
+    }
+
+    pub(super) struct Told(Option<OwnedHandle>);
+
+    impl Told {
+        /// This process can be told from here on.
+        pub(super) fn here() -> Self {
+            // SAFETY: makes an event that stays set once it is, which this then owns.
+            let event = unsafe {
+                CreateEventW(None, true, false, &name(std::process::id()))
+                    .map(|event| OwnedHandle::from_raw_handle(event.0))
+            };
+            Self(
+                event
+                    .inspect_err(|why| eprintln!("the host can't be told to stop: {why}"))
+                    .ok(),
+            )
+        }
+
+        /// Waits until it was.
+        pub(super) fn wait(&self) {
+            let Some(event) = &self.0 else {
+                return std::thread::park();
+            };
+            // SAFETY: only waits, for an event this holds.
+            unsafe { WaitForSingleObject(HANDLE(event.as_raw_handle()), INFINITE) };
+        }
+    }
+
+    /// Asks the host that runs as `process` to stop. Nothing when it can't be told yet.
+    pub(super) fn tell_to_stop(process: i32) {
+        // SAFETY: opens an event by its name, sets it and lets it go.
+        unsafe {
+            if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, &name(process.cast_unsigned()))
+            {
+                let _ = SetEvent(event);
+                let _ = CloseHandle(event);
+            }
+        }
+    }
+}
+
 /// Serves this computer's sessions until told to stop.
-#[cfg(unix)]
 fn serve(drive: Option<&Path>) -> ExitCode {
+    #[cfg(windows)]
+    let told = Told::here();
     crate::start();
     open_folders();
     let paths = crate::paths::get();
@@ -391,6 +510,7 @@ fn serve(drive: Option<&Path>) -> ExitCode {
         // The app or another host serves already: `connect` reaches that one.
         return ExitCode::SUCCESS;
     };
+    #[cfg(unix)]
     if serves_the_person_s_own_folder() && older_app_is_open(&running_programs()) {
         eprintln!(
             "Northroom is open on this computer in a version from before it could be reached \
@@ -398,6 +518,7 @@ fn serve(drive: Option<&Path>) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
+    #[cfg(unix)]
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         // SAFETY: the handler only stores to an atomic, which a signal may do.
         unsafe {
@@ -413,21 +534,22 @@ fn serve(drive: Option<&Path>) -> ExitCode {
     }
     crate::ffi::open_look_for_host();
     if !crate::remote::app::start_for_host() {
-        eprintln!("this computer's own socket could not be listened at");
+        eprintln!("nothing can reach this computer's sessions");
         return ExitCode::FAILURE;
     }
     if crate::remote::stay::is_on() {
         crate::remote::stay::keep_awake();
     }
-    while !STOPPING.load(std::sync::atomic::Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    #[cfg(unix)]
+    wait_to_be_told();
+    #[cfg(windows)]
+    told.wait();
     // As the app does when it quits: every session is left to its keeper, and what the next
     // program to serve needs of it is kept.
     crate::ffi::nr_tabs_keep();
     crate::ffi::nr_terminals_quit();
     crate::remote::app::stop_for_host();
-    let _ = std::fs::remove_file(paths.support.join(SOCKET));
+    let _ = std::fs::remove_file(paths.support.join(crate::remote::run::SOCKET));
     ExitCode::SUCCESS
 }
 
@@ -485,44 +607,52 @@ fn is_installed_copy() -> bool {
         .unwrap_or(false)
 }
 
-/// Starts the host as a program of its own, apart from whatever started this one, so it
-/// stays when this one's connection ends.
-#[cfg(unix)]
-fn start_host(logs: &Path) -> std::io::Result<()> {
-    use std::os::unix::process::CommandExt;
+/// Starts `command` as a program of its own, apart from whatever started this one, so it stays when
+/// this one's connection ends. What it says goes to the host's log in `logs`.
+pub(crate) fn start_apart(
+    command: &[impl AsRef<std::ffi::OsStr>],
+    logs: &Path,
+) -> std::io::Result<std::process::Child> {
     use std::process::{Command, Stdio};
     std::fs::create_dir_all(logs)?;
     let log = File::options()
         .create(true)
         .append(true)
         .open(logs.join(LOG))?;
-    let mut command = Command::new(std::env::current_exe()?);
+    let (program, words) = command.split_first().ok_or(std::io::ErrorKind::NotFound)?;
+    let mut command = Command::new(program);
     command
-        .arg("serve")
+        .args(words)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log));
+    #[cfg(unix)]
     // SAFETY: `setsid` is safe to call between fork and exec; it only detaches the new
     // process from this one's terminal and session.
     unsafe {
-        command.pre_exec(|| {
+        std::os::unix::process::CommandExt::pre_exec(&mut command, || {
             libc::setsid();
             Ok(())
         });
     }
-    command.spawn().map(|_| ())
+    command.spawn()
 }
 
 /// The socket of whoever serves this computer's sessions, starting the host when nobody does.
 #[cfg(unix)]
 fn reach_host(paths: &crate::paths::Paths) -> Result<std::os::unix::net::UnixStream, String> {
     use std::os::unix::net::UnixStream;
-    let socket = paths.support.join(SOCKET);
+    let socket = paths.support.join(crate::remote::run::SOCKET);
     if let Ok(stream) = UnixStream::connect(&socket) {
         return Ok(stream);
     }
     if Serving::holder(&paths.support).is_none() {
-        start_host(&paths.logs).map_err(|failed| format!("the host did not start: {failed}"))?;
+        // This very program, which may be a copy another computer keeps here.
+        std::env::current_exe()
+            .and_then(|program| {
+                start_apart(&[program.into_os_string(), "serve".into()], &paths.logs)
+            })
+            .map_err(|failed| format!("the host did not start: {failed}"))?;
     }
     let asked = Instant::now();
     while asked.elapsed() < START_WAIT {
@@ -536,6 +666,14 @@ fn reach_host(paths: &crate::paths::Paths) -> Result<std::os::unix::net::UnixStr
         socket.display(),
         paths.logs.join(LOG).display()
     ))
+}
+
+/// Windows' own SSH server is seldom there: a computer that runs it is reached by its key, once
+/// paired.
+#[cfg(windows)]
+fn connect(_: Option<&str>) -> ExitCode {
+    eprintln!("this computer is reached by pairing with it, not through SSH");
+    ExitCode::FAILURE
 }
 
 /// Joins this program's input and output to the socket of whoever serves this computer's
@@ -581,6 +719,7 @@ fn connect(wants: Option<&str>) -> ExitCode {
 /// Writes what the host sends to this program's output, until either side ends.
 #[cfg(unix)]
 fn write_out(mut from_host: std::os::unix::net::UnixStream) {
+    use std::io::{Read, Write};
     let mut out = std::io::stdout().lock();
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
@@ -671,18 +810,21 @@ mod tests {
         assert!(!older_app_is_open(""));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_host_that_stays_waits_until_the_app_and_every_other_host_are_gone() {
         let folder = tempfile::tempdir().unwrap();
-        let (open, lock) = (folder.path().join(OPEN), folder.path().join(LOCK));
+        let (open, lock) = (folder.path().join(OPEN), folder.path().join(SERVES.file));
         // Two windows of the app, each a program.
-        let apps = [(); 2].map(|()| locked(&open, libc::LOCK_SH | libc::LOCK_NB).unwrap());
+        let apps = [(); 2].map(|()| {
+            let app = lock_file(&open).unwrap();
+            app.try_lock_shared().unwrap();
+            app
+        });
         let host = Serving::take(folder.path(), Who::Host).unwrap();
         let (says, said) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             for path in [open, lock] {
-                drop(locked(&path, libc::LOCK_EX).unwrap());
+                drop(locked(&path).unwrap());
                 says.send(()).unwrap();
             }
         });
@@ -698,7 +840,6 @@ mod tests {
         assert!(!waits());
     }
 
-    #[cfg(unix)]
     #[test]
     fn one_program_serves_at_a_time_and_the_hold_goes_with_it() {
         let folder = tempfile::tempdir().unwrap();

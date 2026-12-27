@@ -1,14 +1,8 @@
-//! What both sides share: the bytes that name a connection, and a descriptor sent over a
-//! socket with a message (`SCM_RIGHTS`).
+//! A descriptor sent over a socket with a message (`SCM_RIGHTS`).
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
-
-/// The first byte of a control connection.
-pub(crate) const CONTROL: u8 = b'C';
-/// The first byte of a data connection.
-pub(crate) const DATA: u8 = b'D';
 
 /// Room for one descriptor's control message, aligned as its header needs.
 type Room = [u64; 4];
@@ -117,20 +111,4 @@ pub(crate) fn set_status(descriptor: RawFd, flag: libc::c_int, on: bool) -> io::
 pub(crate) fn close_on_start(descriptor: RawFd) {
     // SAFETY: sets a flag on a descriptor the caller holds open.
     unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) };
-}
-
-/// The words of one line: what it says, then up to three numbers. `None` for a line that is
-/// not text.
-pub(crate) fn words(line: &[u8]) -> Option<Vec<&str>> {
-    let line = std::str::from_utf8(line).ok()?;
-    Some(line.split_ascii_whitespace().collect())
-}
-
-/// Takes the first line out of `heard`, without the byte that ends it. `None` until a whole
-/// line is there.
-pub(crate) fn take_line(heard: &mut Vec<u8>) -> Option<Vec<u8>> {
-    let end = heard.iter().position(|byte| *byte == b'\n')?;
-    let mut line: Vec<u8> = heard.drain(..=end).collect();
-    line.pop();
-    Some(line)
 }

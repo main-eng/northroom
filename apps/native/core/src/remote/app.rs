@@ -418,16 +418,16 @@ pub extern "C" fn nr_phone_link_start() {
 }
 
 /// Starts the link for the host with no window (`remote::host`): it listens at this
-/// computer's own socket, and devices dial it by key when any is paired. False when the
-/// socket can't be listened at, which leaves the host nothing to serve through.
-#[cfg(unix)]
+/// computer's own socket, and devices dial it by key when any is paired. False when neither can
+/// be, which leaves the host nothing to serve through. Windows has no such socket.
 pub(crate) fn start_for_host() -> bool {
     nr_phone_link_start();
-    LINK.relock().as_ref().is_some_and(Link::listens_here)
+    let link = LINK.relock();
+    link.as_ref()
+        .is_some_and(|link| cfg!(windows) || link.listens_here())
 }
 
 /// Ends the host's links, and with them its socket.
-#[cfg(unix)]
 pub(crate) fn stop_for_host() {
     *LINK.relock() = None;
 }

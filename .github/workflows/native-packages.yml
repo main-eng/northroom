@@ -94,7 +94,7 @@ jobs:
           installed="$RUNNER_TEMP/installed/Northroom"
           # Per-user install, so no administrator rights.
           MSYS2_ARG_CONV_EXCL='*' "$RUNNER_TEMP/setup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/DIR=$(cygpath -w "$installed")"
-          for file in Northroom.exe northroom-bridge.exe unins000.exe Resources/release.json Resources/SceneHost/vendor; do
+          for file in Northroom.exe northroom-bridge.exe northroom-keeper.exe northroom-host.exe unins000.exe Resources/release.json Resources/SceneHost/vendor; do
             [ -e "$installed/$file" ] || { echo "::error::the setup installed no $file"; exit 1; }
           done
           cmp acknowledgements/windows.txt "$installed/Resources/Acknowledgments.txt"
@@ -103,6 +103,35 @@ jobs:
           sh scripts/starts-check.sh "$installed/Northroom.exe" "$RUNNER_TEMP/starts" || { echo "::error::the installed app drew no window"; exit 1; }
           echo "The installed app started and drew its window." >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Update and uninstall over a host that runs
+        # Windows replaces and removes no program that runs. The setup has the host with no window
+        # stop, and starts it again (scripts/windows/northroom.iss).
+        run: |
+          export MSYS2_ARG_CONV_EXCL='*'
+          installed="$RUNNER_TEMP/installed/Northroom"
+          run='HKCU\Software\Microsoft\Windows\CurrentVersion\Run'
+          reg add "$run" /v Northroom /d "\"$(cygpath -w "$installed/northroom-host.exe")\" stay" /f
+          # The process that serves, once it is another than $1.
+          served() {
+            for _ in $(seq 120); do
+              now=$(sed -n 's/^host \([0-9]*\) .*/\1/p' "$(cygpath "$APPDATA")/Northroom Native/serving.txt" 2>/dev/null || true)
+              if [ -n "$now" ] && [ "$now" != "$1" ] && tasklist /FI "PID eq $now" | grep -q northroom-host; then echo "$now"; return; fi
+              sleep 0.5
+            done
+            echo "::error::no host serves" >&2
+            return 1
+          }
+          "$installed/northroom-host.exe" stay &
+          first=$(served none)
+          "$RUNNER_TEMP/setup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/DIR=$(cygpath -w "$installed")"
+          second=$(served "$first")
+          echo "The host $first made way for an update, and $second serves after it." >> "$GITHUB_STEP_SUMMARY"
+          "$installed/unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+          # The uninstaller goes on from a copy of itself.
+          for _ in $(seq 60); do [ -e "$installed/northroom-host.exe" ] || break; sleep 1; done
+          [ ! -e "$installed/northroom-host.exe" ] || { echo "::error::the host was not removed"; exit 1; }
+          ! reg query "$run" /v Northroom 2>/dev/null || { echo "::error::Windows still starts it"; exit 1; }
+
       - name: Upload the build for the update check
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -110,6 +139,8 @@ jobs:
           path: |
             apps/native/gpui/target/release/northroom-gpui.exe
             apps/native/gpui/target/release/northroom-bridge.exe
+            apps/native/gpui/target/release/northroom-keeper.exe
+            apps/native/gpui/target/release/northroom-host.exe
           retention-days: 1
           if-no-files-found: error
 

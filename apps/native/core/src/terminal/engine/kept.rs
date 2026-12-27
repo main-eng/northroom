@@ -1,7 +1,8 @@
 //! A session's process when a keeper holds its shell (ADR-0017): the keeper reads and writes
 //! the shell's terminal, and the emulator here reads and writes the keeper's data connection
 //! in its place. The terminal itself came with the link, so its size is set and its foreground
-//! program seen as for a shell this app runs.
+//! program seen as for a shell this app runs. On Windows it can't: the keeper is told the size,
+//! and the foreground is known by the shell's process.
 //!
 //! The app also writes the keeper a head now and then (`Side::head`): the emulator's state as
 //! bytes (`replay`), which the keeper gives the next app to join instead of everything the
@@ -11,20 +12,29 @@ use super::super::launch::Launch;
 use super::super::{Keep, TextArea};
 use alacritty_terminal::event::WindowSize;
 use alacritty_terminal::tty::ChildEvent;
-use northroom_keeper::keep::Order;
 use northroom_keeper::link::{self, Ended, Link, Says};
+use northroom_keeper::order::Order;
 use polling::{Event, PollMode, Poller};
-use std::io;
-use std::os::fd::{AsRawFd, RawFd};
+use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
+#[cfg(windows)]
+use std::os::windows::process::ExitStatusExt;
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// The keys the emulator's reader knows its process's events by (`tty::PTY_READ_WRITE_TOKEN`
 /// and `tty::PTY_CHILD_EVENT_TOKEN`, which the library keeps to itself).
-const READ_WRITE_KEY: usize = 0;
+const READ_WRITE_KEY: usize = if cfg!(windows) { 2 } else { 0 };
 const ENDED_KEY: usize = 1;
+
+/// How a shell ends whose terminal closes: by a hangup.
+#[cfg(unix)]
+const CLOSED_ON: i32 = libc::SIGHUP;
+/// How a shell ends whose console closes (`STATUS_CONTROL_C_EXIT`).
+#[cfg(windows)]
+const CLOSED_ON: u32 = 0xC000_013A;
 
 /// What the app says to a session's keeper, and where in the shell's output the app has read
 /// to.
@@ -93,10 +103,16 @@ fn order(keep: &Keep, launch: &Launch, area: TextArea) -> Order {
     }
 }
 
-/// Starts a keeper running `launch` and joins it.
+/// Starts a keeper running `launch` and joins it, trying twice: a session whose keeper is not
+/// joined runs `launch` a second time, under this app.
 pub(super) fn start(keep: &Keep, launch: &Launch, area: TextArea) -> io::Result<Link> {
-    link::start(&keep.program, &order(keep, launch, area))?;
-    link::join(&keep.socket)
+    let order = order(keep, launch, area);
+    #[cfg(unix)]
+    link::start(&keep.program, &order)?;
+    #[cfg(windows)]
+    link::start(&keep.program, &order, &launch.env)?;
+    let joined = link::join(&keep.socket).or_else(|_| link::join(&keep.socket))?;
+    Ok(joined.from_the_start())
 }
 
 impl Kept {
@@ -120,14 +136,21 @@ impl Kept {
         self.link.shell
     }
 
-    /// The terminal's app side.
-    pub(super) fn terminal(&self) -> RawFd {
-        self.link.terminal.as_raw_fd()
+    /// What the terminal's foreground is asked by.
+    pub(super) fn terminal(&self) -> super::AppSide {
+        #[cfg(unix)]
+        return std::os::fd::AsRawFd::as_raw_fd(&self.link.terminal);
+        #[cfg(windows)]
+        self.shell()
     }
 
     /// The terminal's size as the shell's program knows it.
     pub(super) fn grid(&self) -> Option<super::super::cells::GridSize> {
-        let (columns, lines) = link::size(self.terminal())?;
+        #[cfg(unix)]
+        let size = link::size(self.terminal());
+        #[cfg(windows)]
+        let size = self.link.size;
+        let (columns, lines) = size?;
         Some(super::super::cells::GridSize {
             columns: usize::from(columns),
             lines: usize::from(lines),
@@ -142,13 +165,15 @@ impl Kept {
     /// Reads the shell's output, counting it. Call with the session's followers held, as
     /// `Side::head` is.
     pub(super) fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let count = io::Read::read(self.link.data(), buffer)?;
+        let (mut data, _) = self.link.connections();
+        let count = data.read(buffer)?;
         self.side.read.fetch_add(count as u64, Ordering::AcqRel);
         Ok(count)
     }
 
     pub(super) fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        io::Write::write(self.link.data(), bytes)
+        let (mut data, _) = self.link.connections();
+        data.write(bytes)
     }
 
     /// # Safety
@@ -192,11 +217,19 @@ impl Kept {
     pub(super) fn next_child_event(&mut self) -> Option<ChildEvent> {
         let status = match self.link.ended()? {
             Ended::Exited(status) => status,
-            Ended::Lost => ExitStatus::from_raw(libc::SIGHUP),
+            Ended::Lost => ExitStatus::from_raw(CLOSED_ON),
         };
         Some(ChildEvent::Exited(Some(status)))
     }
 
+    #[cfg(windows)]
+    pub(super) fn on_resize(&mut self, size: WindowSize) {
+        if let Err(error) = self.side.says.size(size.num_cols, size.num_lines) {
+            eprintln!("terminal\tthe keeper was not told the terminal's size: {error}");
+        }
+    }
+
+    #[cfg(unix)]
     pub(super) fn on_resize(&mut self, size: WindowSize) {
         link::fit(
             self.terminal(),

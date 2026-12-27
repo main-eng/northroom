@@ -5,9 +5,10 @@
 //! reading is let go, not waited for, so the shell is never held up by the app.
 
 use crate::kept::Kept;
+pub use crate::order::Order;
+use crate::said::{self, Hello, Said, END_WAIT, FAREWELL_WAIT, ROLE_WAIT};
 use crate::wire;
 use std::collections::VecDeque;
-use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -17,67 +18,13 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// The most typed input held for a shell that is not reading; past it the app is not read.
 const TYPED_MOST: usize = 1024 * 1024;
-/// The most output held for a joined app that is not reading; past it the app is let go.
-const OWED_MOST: usize = 64 * 1024 * 1024;
-/// The longest head an app may write. A longer one is not an app's.
-const HEAD_MOST: usize = 64 * 1024 * 1024;
-/// How long a new connection has to say which it is.
-const ROLE_WAIT: Duration = Duration::from_millis(500);
-/// How long a shell told to end has before it is killed.
-const END_WAIT: Duration = Duration::from_secs(3);
-/// How long the app has to take the shell's last output and its exit.
-const FAREWELL_WAIT: Duration = Duration::from_secs(2);
 /// The most output read in one turn, so a shell writing without pause never keeps the app's
 /// typing waiting.
 const READS_A_TURN: usize = 16;
-
-/// What a keeper is started with: where it listens and what it runs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Order {
-    pub socket: PathBuf,
-    /// The terminal's first size.
-    pub columns: u16,
-    pub lines: u16,
-    /// The folder the program starts in.
-    pub folder: PathBuf,
-    /// The program and its arguments.
-    pub program: Vec<OsString>,
-}
-
-impl Order {
-    /// The order `arguments` spell: the socket, the columns, the lines, the folder, then the
-    /// program and its arguments.
-    pub fn read(mut arguments: impl Iterator<Item = OsString>) -> Option<Self> {
-        let socket = PathBuf::from(arguments.next()?);
-        let columns = arguments.next()?.to_str()?.parse().ok()?;
-        let lines = arguments.next()?.to_str()?.parse().ok()?;
-        let folder = PathBuf::from(arguments.next()?);
-        let program: Vec<OsString> = arguments.collect();
-        (!program.is_empty()).then_some(Self {
-            socket,
-            columns,
-            lines,
-            folder,
-            program,
-        })
-    }
-
-    /// The arguments `read` takes back.
-    pub fn arguments(&self) -> Vec<OsString> {
-        let mut arguments = vec![
-            self.socket.clone().into_os_string(),
-            self.columns.to_string().into(),
-            self.lines.to_string().into(),
-            self.folder.clone().into_os_string(),
-        ];
-        arguments.extend(self.program.iter().cloned());
-        arguments
-    }
-}
 
 /// Starts a keeper for `order` as a process of its own, in no terminal and no longer a child
 /// of whoever asked, and returns once it listens: with success, or with the reason it could
@@ -344,18 +291,6 @@ fn would_block(error: &io::Error) -> bool {
     )
 }
 
-/// What one app told the keeper on its control connection.
-#[derive(Debug, PartialEq, Eq)]
-enum Said {
-    Head {
-        at: u64,
-        bytes: Vec<u8>,
-    },
-    End,
-    /// Something no app says, which ends its connection.
-    Nonsense,
-}
-
 /// The app that has joined.
 struct Client {
     control: UnixStream,
@@ -377,31 +312,6 @@ impl Client {
                 Ok(count) => self.heard.extend_from_slice(&buffer[..count]),
                 Err(error) => return would_block(&error),
             }
-        }
-    }
-
-    /// Takes the next whole saying out of what was heard, skipping lines that say nothing
-    /// known. `None` until one is whole.
-    fn said(&mut self) -> Option<Said> {
-        loop {
-            let end = self.heard.iter().position(|byte| *byte == b'\n')?;
-            let Some((at, length)) = read_head(&self.heard[..end]) else {
-                let line: Vec<u8> = self.heard.drain(..=end).collect();
-                if line == b"end\n" {
-                    return Some(Said::End);
-                }
-                continue;
-            };
-            if length > HEAD_MOST {
-                return Some(Said::Nonsense);
-            }
-            let whole = end + 1 + length;
-            if self.heard.len() < whole {
-                return None;
-            }
-            let bytes = self.heard[end + 1..whole].to_vec();
-            self.heard.drain(..whole);
-            return Some(Said::Head { at, bytes });
         }
     }
 
@@ -435,16 +345,6 @@ impl Client {
         let _ = self.control.set_write_timeout(Some(FAREWELL_WAIT));
         let _ = writeln!(self.control, "exit {}", status.into_raw());
     }
-}
-
-/// The byte a head stands in up to and its length, if `line` is `head <at> <length>`.
-fn read_head(line: &[u8]) -> Option<(u64, usize)> {
-    let words = wire::words(line)?;
-    let [said, at, length] = words.as_slice() else {
-        return None;
-    };
-    (*said == "head").then_some(())?;
-    Some((at.parse().ok()?, length.parse().ok()?))
 }
 
 /// What `poll` found.
@@ -626,8 +526,7 @@ impl Keeper {
         let Some(client) = &mut self.client else {
             return;
         };
-        client.owed.extend(bytes);
-        if client.owed.len() > OWED_MOST {
+        if !said::owe(&mut client.owed, bytes) {
             self.client = None;
         }
     }
@@ -645,8 +544,8 @@ impl Keeper {
         }
         let _ = joined.set_read_timeout(None);
         match role[0] {
-            wire::CONTROL => self.greet(joined),
-            wire::DATA => self.give_data(joined),
+            said::CONTROL => self.greet(joined),
+            said::DATA => self.give_data(joined),
             _ => {}
         }
     }
@@ -658,13 +557,13 @@ impl Keeper {
             return;
         };
         let owed = self.kept.all();
-        let hello = format!(
-            "hello {} {} {} {}\n",
-            crate::VERSION,
-            self.shell.id(),
-            owed.len(),
-            self.kept.end()
-        );
+        let hello = Hello {
+            shell: self.shell.id().cast_signed(),
+            kept: owed.len(),
+            end: self.kept.end(),
+            size: None,
+        };
+        let hello = hello.line();
         let greeted = wire::send_with(&control, hello.as_bytes(), terminal.as_raw_fd())
             .and_then(|()| control.set_nonblocking(true));
         if greeted.is_ok() {
@@ -699,10 +598,16 @@ impl Keeper {
 
     /// Does everything the joined app has said in full.
     fn obey(&mut self) {
-        while let Some(said) = self.client.as_mut().and_then(Client::said) {
+        while let Some(said) = self
+            .client
+            .as_mut()
+            .and_then(|client| said::next(&mut client.heard))
+        {
             match said {
                 Said::Head { at, bytes } => self.kept.head(at, bytes),
                 Said::End => self.end(),
+                // The app has the terminal itself, and sets its size there.
+                Said::Size(..) => {}
                 Said::Nonsense => self.client = None,
             }
         }
@@ -791,50 +696,5 @@ impl Keeper {
             client.farewell(status);
         }
         let _ = std::fs::remove_file(&self.socket);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_order_reads_back_from_its_arguments() {
-        let order = Order {
-            socket: PathBuf::from("/tmp/k/a.sock"),
-            columns: 80,
-            lines: 24,
-            folder: PathBuf::from("/tmp"),
-            program: vec!["/bin/sh".into(), "-i".into()],
-        };
-        assert_eq!(Order::read(order.arguments().into_iter()), Some(order));
-        // Without a program there is nothing to keep.
-        let short = ["/tmp/a.sock", "80", "24", "/tmp"].map(OsString::from);
-        assert_eq!(Order::read(short.into_iter()), None);
-    }
-
-    #[test]
-    fn a_head_is_read_with_the_bytes_after_its_line() {
-        let (control, _other) = UnixStream::pair().expect("pair");
-        let mut client = Client {
-            control,
-            heard: b"what\nhead 7 5\nab".to_vec(),
-            data: None,
-            owed: VecDeque::new(),
-        };
-        // An unknown line is skipped; the head waits for all of its bytes.
-        assert_eq!(client.said(), None);
-        client.heard.extend_from_slice(b"cdeend\n");
-        assert_eq!(
-            client.said(),
-            Some(Said::Head {
-                at: 7,
-                bytes: b"abcde".to_vec()
-            })
-        );
-        assert_eq!(client.said(), Some(Said::End));
-        assert_eq!(client.said(), None);
-        client.heard = format!("head 0 {}\n", HEAD_MOST + 1).into_bytes();
-        assert_eq!(client.said(), Some(Said::Nonsense));
     }
 }

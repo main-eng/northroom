@@ -51,6 +51,173 @@ pub fn trash(path: &Path) -> io::Result<Option<PathBuf>> {
     })
 }
 
+/// Moves what is at `path` to the Recycle Bin. What that can't take, as on another computer's
+/// disk, is refused: Windows would delete it. It never says where a thing is in there.
+#[cfg(target_os = "windows")]
+pub fn trash(path: &Path) -> io::Result<Option<PathBuf>> {
+    // Windows' own calls take no other separator.
+    let path = path.to_string_lossy().replace('/', "\\");
+    // They are for a thread that has COM as they want it, which the caller's may not.
+    let asked = std::thread::scope(|threads| threads.spawn(|| recycle::bin(&path)).join());
+    let recycled = asked.unwrap_or_else(|_| Err(windows::Win32::Foundation::E_FAIL.into()));
+    recycled.map(|()| None).map_err(io::Error::from)
+}
+
+/// The Recycle Bin, asked as Chromium asks it (`shell_operations_win`).
+#[cfg(target_os = "windows")]
+mod recycle {
+    use windows::core::{implement, Ref, Result, HRESULT, HSTRING, PCWSTR};
+    use windows::Win32::Foundation::E_ABORT;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+        COINIT_DISABLE_OLE1DDE,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl,
+        IShellItem, SHCreateItemFromParsingName, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE,
+        FOF_NO_UI, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+    };
+
+    pub(super) fn bin(path: &str) -> Result<()> {
+        // SAFETY: COM is let go on the thread it was asked for on, after all that came of it.
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok()?;
+            let done = ask(&HSTRING::from(path));
+            CoUninitialize();
+            done
+        }
+    }
+
+    /// # Safety
+    ///
+    /// COM must be this thread's.
+    unsafe fn ask(path: &HSTRING) -> Result<()> {
+        // SAFETY: the system's own objects, each asked what it is there for.
+        unsafe {
+            let operation: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            operation.SetOperationFlags(FOF_NO_UI | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE)?;
+            let item: IShellItem = SHCreateItemFromParsingName(path, None)?;
+            let only_recycled: IFileOperationProgressSink = OnlyRecycled.into();
+            operation.DeleteItem(&item, &only_recycled)?;
+            operation.PerformOperations()?;
+            if operation.GetAnyOperationsAborted()?.as_bool() {
+                return Err(E_ABORT.into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Stops what Windows would delete for good.
+    #[implement(IFileOperationProgressSink)]
+    struct OnlyRecycled;
+
+    impl IFileOperationProgressSink_Impl for OnlyRecycled_Impl {
+        fn PreDeleteItem(&self, flags: u32, _: Ref<IShellItem>) -> Result<()> {
+            match flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 {
+                0 => Err(E_ABORT.into()),
+                _ => Ok(()),
+            }
+        }
+
+        fn PostDeleteItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            deleted: HRESULT,
+            _: Ref<IShellItem>,
+        ) -> Result<()> {
+            deleted.ok()
+        }
+
+        fn StartOperations(&self) -> Result<()> {
+            Ok(())
+        }
+        fn FinishOperations(&self, _: HRESULT) -> Result<()> {
+            Ok(())
+        }
+        fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+            Ok(())
+        }
+        fn PostRenameItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+            _: HRESULT,
+            _: Ref<IShellItem>,
+        ) -> Result<()> {
+            Ok(())
+        }
+        fn PreMoveItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+        ) -> Result<()> {
+            Ok(())
+        }
+        fn PostMoveItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+            _: HRESULT,
+            _: Ref<IShellItem>,
+        ) -> Result<()> {
+            Ok(())
+        }
+        fn PreCopyItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+        ) -> Result<()> {
+            Ok(())
+        }
+        fn PostCopyItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+            _: HRESULT,
+            _: Ref<IShellItem>,
+        ) -> Result<()> {
+            Ok(())
+        }
+        fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+            Ok(())
+        }
+        fn PostNewItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+            _: &PCWSTR,
+            _: u32,
+            _: HRESULT,
+            _: Ref<IShellItem>,
+        ) -> Result<()> {
+            Ok(())
+        }
+        fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> {
+            Ok(())
+        }
+        fn ResetTimer(&self) -> Result<()> {
+            Ok(())
+        }
+        fn PauseTimer(&self) -> Result<()> {
+            Ok(())
+        }
+        fn ResumeTimer(&self) -> Result<()> {
+            Ok(())
+        }
+    }
+}
+
 /// Moves what is at `path` to the person's own trash, as the freedesktop.org Trash specification
 /// keeps it, so any file manager there can put it back. What is on another disk is refused: a move
 /// there would be a copy.
@@ -162,6 +329,22 @@ mod tests {
         assert_eq!(landed.file_name().unwrap().to_string_lossy(), name);
         std::fs::rename(&landed, &file).expect("put back");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "one");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "leaves a file and a folder of its own in the person's Recycle Bin"]
+    fn the_recycle_bin_takes_a_file_and_a_folder_and_nothing_that_is_not_there() {
+        let folder = tempfile::tempdir().unwrap();
+        let (file, inner) = (folder.path().join("Ana's.md"), folder.path().join("a/b"));
+        std::fs::write(&file, "one").unwrap();
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("two.md"), "two").unwrap();
+        for taken in [&file, &folder.path().join("a")] {
+            assert_eq!(trash(taken).expect("recycled"), None);
+            assert!(!taken.exists());
+        }
+        assert!(trash(&file).is_err());
     }
 
     #[test]

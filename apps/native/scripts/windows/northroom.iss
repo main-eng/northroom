@@ -7,6 +7,11 @@
 ; (gpui/shell/src/updates.rs):
 ;   /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=<install folder> /WAITPID=<app> [/RELAUNCH=1]
 ; It waits for the app to exit, installs, and opens the new app when /RELAUNCH=1.
+;
+; Windows replaces no program that runs. The sessions' keepers and their agents' bridges run from
+; copies of their own (core/src/sessions/kept.rs) and run on through an update. A host with no
+; window, which serves a computer that stays reachable once the app is closed, is told to stop
+; first and started again after (core/src/remote/stay/windows.rs).
 
 #if AppIdentifier == "com.northroom.app"
   #define AppId "{{692C3AC0-7C0B-4408-A77B-3A9D1A1AEEFE}"
@@ -61,6 +66,8 @@ Name: "{autoprograms}\{#AppTitle}"; Filename: "{app}\Northroom.exe"
 Name: "{autodesktop}\{#AppTitle}"; Filename: "{app}\Northroom.exe"; Tasks: desktopicon
 
 [Run]
+; An app that opens next starts it itself, and would wait for one that was just begun.
+Filename: "{app}\northroom-host.exe"; Parameters: "stay"; Flags: nowait; Check: StaysReachable and not Relaunching
 Filename: "{app}\Northroom.exe"; Flags: nowait; Check: Relaunching
 Filename: "{app}\Northroom.exe"; Description: "{cm:LaunchProgram,{#AppTitle}}"; Flags: nowait postinstall skipifsilent
 
@@ -93,6 +100,46 @@ begin
     end;
   end;
   Result := True;
+end;
+
+{ Tells the host with no window to stop, and waits until it has. }
+procedure StopHost();
+var
+  Code: Integer;
+  Host: String;
+begin
+  Host := ExpandConstant('{app}\northroom-host.exe');
+  if FileExists(Host) then
+    Exec(Host, 'stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopHost();
+  Result := '';
+end;
+
+{ Whether the person has this computer stay reachable while the app is closed, and has not switched
+  that off in Windows' own settings: the first byte kept there is odd then. }
+function StaysReachable(): Boolean;
+var
+  Kept: AnsiString;
+begin
+  Result := RegValueExists(HKEY_CURRENT_USER,
+    'Software\Microsoft\Windows\CurrentVersion\Run', 'Northroom');
+  if RegQueryBinaryValue(HKEY_CURRENT_USER,
+    'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'Northroom', Kept) then
+    if (Length(Kept) > 0) and (Ord(Kept[1]) mod 2 = 1) then
+      Result := False;
+end;
+
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+begin
+  if Step = usUninstall then
+  begin
+    StopHost();
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Northroom');
+  end;
 end;
 
 function Relaunching(): Boolean;

@@ -4,9 +4,8 @@
 
 use std::process::ExitCode;
 
-#[cfg(unix)]
 fn main() -> ExitCode {
-    match northroom_keeper::keep::Order::read(std::env::args_os().skip(1)) {
+    match northroom_keeper::order::Order::read(std::env::args_os().skip(1)) {
         Some(order) => northroom_keeper::keep::run(&order),
         None => {
             eprintln!(
@@ -15,10 +14,4 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
-}
-
-#[cfg(not(unix))]
-fn main() -> ExitCode {
-    eprintln!("northroom-keeper runs on macOS and Linux only");
-    ExitCode::FAILURE
 }

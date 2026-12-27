@@ -190,7 +190,7 @@ enum Runs {
 
 /// The keeper a session's shell runs under, so the shell and the agent in it keep running
 /// while the app quits, updates or crashes (ADR-0017): the keeper's program and the socket it
-/// listens at, which is the session's own. Only macOS and Linux have keepers.
+/// listens at, which is the session's own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Keep {
     pub program: std::path::PathBuf,
@@ -557,7 +557,6 @@ impl Terminal {
     /// its screen and scrollback, what its agent is doing, and its shell taking what is typed.
     /// `None` when no keeper listens there, as after the computer restarted. `launch` is what
     /// Return starts once that shell has ended.
-    #[cfg(unix)]
     pub fn rejoin(view: ViewSize, launch: Launch, keep: Keep, palette: Palette) -> Option<Self> {
         let link = northroom_keeper::link::join(&keep.socket).ok()?;
         let shared = Arc::new(Shared::new(Runs::Here(launch, Some(keep)), palette, view));
@@ -582,18 +581,12 @@ impl Terminal {
 
     /// The app ends without a word, as when it crashes: the session's keeper is told nothing
     /// and runs on with what it has.
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     fn vanish(self) {
         let engine = self.shared.engine.relock().take();
         if let Some(engine) = engine {
             engine.vanish();
         }
-    }
-
-    /// Windows has no keepers, so there is never a session to rejoin.
-    #[cfg(not(unix))]
-    pub fn rejoin(_: ViewSize, _: Launch, _: Keep, _: Palette) -> Option<Self> {
-        None
     }
 
     /// Whether the session outlives the app: a keeper holds its shell.
@@ -1474,9 +1467,7 @@ mod tests {
     }
 
     /// Runs a shell session at 800 by 240 px, types `command` once the prompt is drawn, and
-    /// returns the text once `answer` appears on its own line, plus the session. Windows' console
-    /// sometimes fills the row above with spaces up to its end, and the two are then read as one
-    /// line: what follows the spaces is a line of its own too.
+    /// returns the text once `answer` appears on its own line, plus the session.
     fn session_answering(command: &[u8], answer: &str) -> (Terminal, String) {
         use crate::terminal::launch::{build_launch, choose_shell};
         let folder = std::env::temp_dir();
@@ -1504,8 +1495,7 @@ mod tests {
                 terminal.input(command);
                 typed = true;
             }
-            let ends_line = |line: &str| line.trim().rsplit("  ").next() == Some(answer);
-            if text.lines().any(ends_line) {
+            if has_line(&text, answer) {
                 return (terminal, text);
             }
             assert!(
@@ -1940,7 +1930,6 @@ mod tests {
 
     /// The keeper's program, built from its crate once for the tests that run a session
     /// under one.
-    #[cfg(unix)]
     fn keeper_program() -> std::path::PathBuf {
         static BUILT: OnceLock<std::path::PathBuf> = OnceLock::new();
         BUILT
@@ -1957,20 +1946,19 @@ mod tests {
                     .status()
                     .expect("cargo runs");
                 assert!(built.success(), "the keeper did not build");
-                crate_folder.join("target/debug/northroom-keeper")
+                let program = format!("northroom-keeper{}", std::env::consts::EXE_SUFFIX);
+                crate_folder.join("target/debug").join(program)
             })
             .clone()
     }
 
     /// A session under a keeper of its own, and what starts and finds it again.
-    #[cfg(unix)]
     struct KeptSession {
         folder: std::path::PathBuf,
         keep: Keep,
         launch: Launch,
     }
 
-    #[cfg(unix)]
     impl KeptSession {
         const VIEW: ViewSize = ViewSize {
             width: 800,
@@ -1983,8 +1971,11 @@ mod tests {
             static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let number = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             // Short, since a socket's path has little room.
-            let folder =
-                std::path::PathBuf::from(format!("/tmp/nrt-{}-{number}", std::process::id()));
+            let folder = match cfg!(windows) {
+                true => std::env::temp_dir(),
+                false => std::path::PathBuf::from("/tmp"),
+            };
+            let folder = folder.join(format!("nrt-{}-{number}", std::process::id()));
             let environment: Vec<(String, String)> = std::env::vars().collect();
             Self {
                 keep: Keep {
@@ -2029,7 +2020,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     impl Drop for KeptSession {
         fn drop(&mut self) {
             if let Some(left) = self.rejoin() {
@@ -2133,7 +2123,7 @@ done
         let (_kept, terminal, folder) = quiet_bridge("0.05", runs);
         assert!(terminal.bridged());
         let exists = |name: &str| folder.path().join(name).exists();
-        let holds = "[ $(ps -o tpgid= -p $$) = $$ ] && : > held; sleep 1.5; : > done";
+        let holds = "[ $(ps -o tpgid= -p $$) = $$ ] && : > held; echo writes; sleep 1.5; : > done";
         for (name, says) in [("job", holds), ("go", "")] {
             std::fs::write(folder.path().join(name), says).expect("a file");
         }
@@ -2317,7 +2307,6 @@ done
     }
 
     /// Waits until what `terminal` shows passes `shows`, and returns it.
-    #[cfg(unix)]
     fn wait_until(terminal: &Terminal, shows: impl Fn(&str) -> bool) -> String {
         let started = Instant::now();
         loop {
@@ -2333,17 +2322,26 @@ done
         }
     }
 
-    #[cfg(unix)]
+    /// Whether `text` has `line` on a line of its own. Windows' console sometimes fills the row
+    /// above with spaces up to its end, and the two are then read as one line: what follows the
+    /// spaces counts too.
     fn has_line(text: &str, line: &str) -> bool {
-        text.lines().any(|each| each.trim() == line)
+        let mut lines = text.lines();
+        lines.any(|each| each.trim().rsplit("  ").next() == Some(line))
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_kept_session_runs_on_when_the_app_leaves_and_comes_back_as_it_was() {
         let kept = KeptSession::new();
         let terminal = kept.start();
-        terminal.input(b"echo kept-$((20+3)); sleep 2; echo later-$((30+4))\r");
+        let types = |posix: &str, powershell: &str| match cfg!(windows) {
+            true => format!("{powershell}\r").into_bytes(),
+            false => format!("{posix}\r").into_bytes(),
+        };
+        terminal.input(&types(
+            "echo kept-$((20+3)); sleep 2; echo later-$((30+4))",
+            "echo \"kept-$(20+3)\"; sleep 2; echo \"later-$(30+4)\"",
+        ));
         wait_until(&terminal, |text| has_line(text, "kept-23"));
         // The app quits while the shell is still at work.
         terminal.leave();
@@ -2354,8 +2352,12 @@ done
         let text = wait_until(&back, |text| has_line(text, "later-34"));
         assert!(has_line(&text, "kept-23"), "{text}");
         // The same shell takes what is typed.
-        back.input(b"echo back-$((40+5))\r");
+        back.input(&types("echo back-$((40+5))", "echo \"back-$(40+5)\""));
         wait_until(&back, |text| has_line(text, "back-45"));
+        // An app that crashes says nothing to the keeper, and its session comes back too.
+        back.vanish();
+        let back = kept.rejoin().expect("its keeper still holds it");
+        assert!(has_line(&back.transcript(), "back-45"));
         // Ending it ends its shell and its keeper: nothing is left to rejoin.
         back.stop();
         let started = Instant::now();
@@ -2366,7 +2368,6 @@ done
         assert!(kept.rejoin().is_none());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_rejoined_session_knows_what_its_program_reported_and_is_called() {
         use crate::terminal::activity::Activity;
@@ -2374,9 +2375,12 @@ done
         let terminal = kept.start();
         // Keep the simulated program in the foreground through rejoin. A new
         // shell prompt can replace its window title with the working directory.
-        terminal.input(
-            b"printf '\\033]6973;northroom;activity=working\\007\\033]2;my task\\007'; echo said-$((1+1)); read -r held\r",
-        );
+        let reports: &[u8] = if cfg!(windows) {
+            b"$e = [char]27; $b = [char]7; Write-Host \"$e]6973;northroom;activity=working$b$e]2;my task$b\"; echo \"said-$(1+1)\"; $held = Read-Host\r"
+        } else {
+            b"printf '\\033]6973;northroom;activity=working\\007\\033]2;my task\\007'; echo said-$((1+1)); read -r held\r"
+        };
+        terminal.input(reports);
         wait_until(&terminal, |text| has_line(text, "said-2"));
         let started = Instant::now();
         while terminal.activity() != Activity::Working {
