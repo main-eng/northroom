@@ -269,6 +269,9 @@ pub struct Client {
     /// The agent says when a piece of its work is over, as it did of one in this conversation.
     /// What one that does not say so does by itself would keep the session at work for ever.
     says_over: bool,
+    /// The conversations the person left while the agent did something in them by itself. It is
+    /// told to stop, and the last it says of them is of none that is open.
+    left: Vec<String>,
     /// What the person said that the agent could not take yet, each with its number.
     queued: VecDeque<(u64, Value)>,
     /// What the person said into the turn in flight that the agent has not answered yet, by
@@ -329,6 +332,7 @@ impl Client {
             turn: None,
             own: false,
             says_over: false,
+            left: Vec::new(),
             queued: VecDeque::new(),
             steering: BTreeMap::new(),
             said_as: BTreeMap::new(),
@@ -420,9 +424,10 @@ impl Client {
     }
 
     /// Whether `message`, from the agent, goes in the log: all but what it says again of a
-    /// conversation taken up, which the log holds from when it was first said.
+    /// conversation taken up, which the log holds from when it was first said, and the last of one
+    /// that was left.
     pub fn keeps(&self, message: &Value) -> bool {
-        if own_tool(message) {
+        if own_tool(message) || self.is_of_one_left(&message["params"]) {
             return false;
         }
         if !self.replaying {
@@ -1165,7 +1170,17 @@ impl Client {
         }
     }
 
+    /// Whether what the agent says with `params` is of a conversation the person left while it did
+    /// something there.
+    fn is_of_one_left(&self, params: &Value) -> bool {
+        let of = params.get("sessionId").and_then(Value::as_str);
+        of.is_some_and(|of| self.left.iter().any(|left| left == of))
+    }
+
     fn updated(&mut self, params: &Value) -> Vec<Out> {
+        if self.is_of_one_left(params) {
+            return Vec::new();
+        }
         let update = &params["update"];
         let text = |at: &str| update.pointer(at).and_then(Value::as_str);
         if text("/sessionUpdate") == Some("subagent_update") {
@@ -1322,7 +1337,7 @@ impl Client {
         let (Some(method), Some(_), None) = (self.takes_up, &self.session, self.turn) else {
             return Vec::new();
         };
-        let mut outs = self.leave_agents();
+        let mut outs = self.leave_work();
         self.before = self.session.take();
         self.resumes = Some(session.to_owned());
         let mut params = self.opening();
@@ -1332,12 +1347,16 @@ impl Client {
         outs
     }
 
-    /// Leaves the agents the agent started in the conversation the person leaves: each at work
-    /// that can be stopped is told, what they asked is answered with no choice made, and none
-    /// holds the session at work any more, whatever it says after.
-    fn leave_agents(&mut self) -> Vec<Out> {
-        let was = std::mem::take(&mut self.own) || self.agents_busy();
-        let mut outs = self.stop_agents();
+    /// Leaves what is at work in the conversation the person leaves: what the agent does by itself
+    /// is stopped, and so is each agent it started that can be; what they asked is answered with no
+    /// choice made, and none holds the session at work any more, whatever it says after.
+    fn leave_work(&mut self) -> Vec<Out> {
+        let was = self.own || self.agents_busy();
+        let mut outs: Vec<Out> = self.stop_own().into_iter().collect();
+        if !outs.is_empty() {
+            self.left.extend(self.session.clone());
+        }
+        outs.extend(self.stop_agents());
         for agent in self.agents.values_mut() {
             *agent = Started {
                 left: true,
@@ -1368,10 +1387,17 @@ impl Client {
                 outs.push(failure(error));
             }
         }
+        self.is_back();
         // What it said again is not what it ends its next turn with.
         self.said.clear();
         outs.extend(self.next_turn());
         outs
+    }
+
+    /// The conversation open now is one the person may have left before.
+    fn is_back(&mut self) {
+        let open = self.session.as_ref();
+        self.left.retain(|left| Some(left) != open);
     }
 
     /// Begins a new conversation in place of the one open, between turns: the agent goes on
@@ -1381,7 +1407,7 @@ impl Client {
         let (Some(_), None) = (&self.session, self.turn) else {
             return Vec::new();
         };
-        let mut outs = self.leave_agents();
+        let mut outs = self.leave_work();
         self.before = self.session.take();
         let params = self.opening();
         outs.push(Out::Note(json!({ "fresh": true })));
@@ -1420,6 +1446,7 @@ impl Client {
                 outs.push(failure(error));
             }
         }
+        self.is_back();
         // What the person said meanwhile is said in the one open now, whichever that is.
         let mut turn = self.next_turn();
         turn.extend(outs);
@@ -1433,14 +1460,17 @@ impl Client {
 
     /// Has the agent go back to `place`, one it named, between turns: it forgets what was
     /// said from there on. What the person says meanwhile waits for it, and is said from
-    /// there. Nothing while it works, while something said waits, or while it is going back.
+    /// there. Nothing in a turn, while something said waits, or while it is going back. What it
+    /// does by itself is stopped first: it comes after that place.
     fn back(&mut self, place: &str) -> Vec<Out> {
         let between = self.turn.is_none() && self.queued.is_empty() && self.steering.is_empty();
         let (Some(session), true, false) = (&self.session, between, self.goes_back()) else {
             return Vec::new();
         };
         let params = json!({ "sessionId": session, "cursorId": place });
-        vec![Out::Send(self.request(Asked::Back, GO_BACK, params))]
+        let mut outs: Vec<Out> = self.stop_own().into_iter().collect();
+        outs.push(Out::Send(self.request(Asked::Back, GO_BACK, params)));
+        outs
     }
 
     /// The agent answered going back: it did, or the log notes why not, in its words, and the
@@ -1474,17 +1504,22 @@ impl Client {
         let Some(session) = self.session.clone().filter(|_| self.busy()) else {
             return Vec::new();
         };
-        let mut outs = Vec::new();
-        let own = std::mem::take(&mut self.own);
-        if self.turn.is_some() || own {
-            let cancel = wire::notice("session/cancel", json!({ "sessionId": session }));
-            outs.push(Out::Send(cancel));
-        }
+        let own = self.stop_own();
+        let turn = self.turn.filter(|_| own.is_none());
+        let does_by_itself = own.is_some();
+        let mut outs: Vec<Out> = own.or(turn.map(|_| cancel(&session))).into_iter().collect();
         outs.extend(self.stop_agents());
-        if own && !self.busy() {
+        if does_by_itself && !self.busy() {
             outs.push(Out::Report("activity=finished".to_owned()));
         }
         outs
+    }
+
+    /// Stops what the agent does by itself, if it does something. No answer is owed for it, so it
+    /// is over as the agent is told.
+    fn stop_own(&mut self) -> Option<Out> {
+        let session = self.session.as_deref()?;
+        std::mem::take(&mut self.own).then(|| cancel(session))
     }
 
     /// Tells every agent the agent started that is at work and can be stopped to stop, and
@@ -1494,10 +1529,7 @@ impl Client {
             .agents
             .iter()
             .filter(|(_, agent)| agent.busy && agent.cancels);
-        let cancels = stoppable.map(|(agent, _)| json!({ "sessionId": agent }));
-        let mut outs: Vec<Out> = cancels
-            .map(|params| Out::Send(wire::notice("session/cancel", params)))
-            .collect();
+        let mut outs: Vec<Out> = stoppable.map(|(agent, _)| cancel(agent)).collect();
         for (asked, wants, _) in std::mem::take(&mut self.asks) {
             outs.push(Out::Send(wire::result(&asked, unanswered(wants))));
         }
@@ -1670,6 +1702,12 @@ fn waits_on_failure(error: &Value) -> [Out; 2] {
         Out::Report("activity=needs-you".to_owned()),
         Out::Report(format!("notice={}", escaped(&line))),
     ]
+}
+
+/// Has the agent stop what it does in its `session`.
+fn cancel(session: &str) -> Out {
+    let params = json!({ "sessionId": session });
+    Out::Send(wire::notice("session/cancel", params))
 }
 
 /// What is said of a turn that ended with `result` before what was asked was done, though nothing

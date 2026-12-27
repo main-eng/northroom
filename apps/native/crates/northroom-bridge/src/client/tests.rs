@@ -1633,6 +1633,49 @@ fn what_an_agent_does_by_itself_is_stopped_as_a_turn_is() {
 }
 
 #[test]
+fn leaving_a_conversation_stops_what_its_agent_does_there_by_itself() {
+    for leaves in [Order::Fresh, Order::Earlier("another".to_owned())] {
+        let mut client = answered_once();
+        client.takes_up = Some("session/load");
+        client.heard(&does("t1"));
+        let outs = client.told(&leaves);
+        let Out::Send(told) = &outs[0] else {
+            panic!("nothing was told first: {outs:?}");
+        };
+        assert_eq!(told["method"], "session/cancel");
+        assert_eq!(told["params"]["sessionId"], "theirs");
+        assert!(reports(&outs).contains(&"activity=finished"));
+        // The last it says there is of no conversation that is open.
+        let late = says("Deployed.");
+        assert!(!client.keeps(&late));
+        assert_eq!(client.heard(&late), []);
+        // None was opened, so that one is open still, and is heard again.
+        let id = outs.iter().find_map(|out| match out {
+            Out::Send(sent) => sent.get("id").cloned(),
+            _ => None,
+        });
+        client.heard(&json!({ "jsonrpc": "2.0", "id": id,
+            "error": { "code": -32000, "message": "No." } }));
+        assert!(client.keeps(&late));
+        assert_eq!(reports(&client.heard(&late)), ["activity=working"]);
+    }
+}
+
+#[test]
+fn going_back_stops_what_an_agent_does_by_itself_first() {
+    let mut client = answered_once();
+    client.heard(&does("t1"));
+    let outs = client.told(&Order::Back("before:m1".to_owned()));
+    let sent = outs.iter().filter_map(|out| match out {
+        Out::Send(sent) => sent["method"].as_str(),
+        _ => None,
+    });
+    assert_eq!(sent.collect::<Vec<_>>(), ["session/cancel", GO_BACK]);
+    // It is not at work by itself any more.
+    assert_eq!(client.told(&Order::Stop), []);
+}
+
+#[test]
 fn an_agent_started_that_ends_leaves_the_session_at_work_while_its_agent_goes_on() {
     let mut client = answered_once();
     client.heard(&agent_stands("child", json!({ "state": "running" })));

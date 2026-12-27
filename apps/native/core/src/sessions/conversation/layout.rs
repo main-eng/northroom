@@ -1043,7 +1043,7 @@ fn media_here(source: &str, files: &Files, waits: &mut bool) -> Option<(String, 
 /// film. `waits` is set for one that is on its way here from another computer.
 fn picture_at(path: &Path, files: &Files, waits: &mut bool) -> Option<(String, (u32, u32), bool)> {
     // One from another computer begins with `/`, which is no whole path to Windows.
-    if !path.has_root() {
+    if !path.has_root() || is_on_a_share(path) {
         return None;
     }
     let ending = path.extension()?.to_string_lossy().to_lowercase();
@@ -1054,6 +1054,13 @@ fn picture_at(path: &Path, files: &Files, waits: &mut bool) -> Option<(String, (
         false => crate::media::picture_size_once(&path)?,
     };
     Some((path.to_string_lossy().into_owned(), size, film))
+}
+
+/// Whether `path` is one on another computer to Windows, which signs in there as the person to look
+/// at it. What an agent wrote, or read somewhere, must not have it do so.
+fn is_on_a_share(path: &Path) -> bool {
+    let text = path.as_os_str().as_encoded_bytes();
+    cfg!(windows) && matches!(text, [b'/' | b'\\', b'/' | b'\\', ..])
 }
 
 /// What `pictures` draw in a column `width` wide, the first row `top` down, `side` kept clear

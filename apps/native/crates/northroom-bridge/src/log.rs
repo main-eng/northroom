@@ -34,6 +34,7 @@
 //!
 //! The file only grows. The app reads it and never writes it.
 
+use crate::attach;
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
 use std::fs::{self, File, OpenOptions};
@@ -73,11 +74,15 @@ pub fn folder(keeps_in: &Path) -> PathBuf {
 /// Deletes the log at `file` and the conversation's pictures, which go with it. A log that is
 /// not there is an error; pictures that are not are none.
 pub fn remove(file: &Path) -> io::Result<()> {
-    fs::remove_file(file)?;
-    match fs::remove_dir_all(pictures::folder_of(file)) {
+    let pictures = || match fs::remove_dir_all(pictures::folder_of(file)) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
-    }
+    };
+    // Before the log, by which what is left of them is found if this is cut short, and after it,
+    // since a bridge still going keeps them for as long as there is one.
+    pictures()?;
+    fs::remove_file(file)?;
+    pictures()
 }
 
 /// The folder the pictures of the conversation whose log is `file` are in, once it has one.
@@ -139,14 +144,16 @@ pub(crate) fn now() -> u64 {
     u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// `message` with its pictures as files beside the log at `log`, and without what its sounds
-/// are made of, which the agent needs and a reader of the log does not.
+/// `message` with its pictures as files beside the log at `log`, those it only links to as well,
+/// and without what its sounds are made of, which the agent needs and a reader of the log does not.
+/// What is said before the agent told that it takes pictures has links to them.
 fn slim(message: &Value, log: &Path) -> Value {
     let mut kept = message.clone();
-    let blocks = kept
-        .pointer_mut("/params/prompt")
-        .and_then(Value::as_array_mut);
-    for block in blocks.into_iter().flatten() {
+    let Some(blocks) = kept.pointer_mut("/params/prompt") else {
+        return kept;
+    };
+    attach::with_pictures(blocks);
+    for block in blocks.as_array_mut().into_iter().flatten() {
         if let Some(block) = block.as_object_mut() {
             pictures::keep(block, log);
         }
@@ -421,6 +428,29 @@ mod tests {
         }
         assert_eq!(lines[1]["got"]["params"]["update"]["rawOutput"], "short");
         assert_eq!(lines[2]["got"], said);
+    }
+
+    #[test]
+    fn a_picture_only_linked_to_is_kept_as_it_was_when_it_was_sent() {
+        let folder = tempfile::tempdir().expect("folder");
+        let shot = folder.path().join("Shot 1.png");
+        fs::write(&shot, "before").expect("a picture");
+        let path = file(folder.path(), "3f2a");
+        let mut log = Log::open(&path).expect("log");
+        let files = [
+            shot.to_string_lossy().into_owned(),
+            "/a/notes.md".to_owned(),
+        ];
+        let said = attach::blocks("Look", &files, false);
+        log.sent(&json!({ "id": 2, "method": "session/prompt", "params": { "prompt": said } }));
+        fs::write(&shot, "after").expect("another");
+        let line = fs::read_to_string(&path).expect("kept");
+        let line: Value = serde_json::from_str(line.trim()).expect("json");
+        let blocks = &line["sent"]["params"]["prompt"];
+        assert_eq!(blocks[1]["uri"], said[1]["uri"]);
+        let kept = blocks[1][KEPT].as_str().expect("kept");
+        assert_eq!(fs::read(kept).expect("the picture"), b"before");
+        assert_eq!(blocks[2], said[2]);
     }
 
     #[test]

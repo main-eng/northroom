@@ -25,7 +25,7 @@ struct AskedView: View {
             if !words.isEmpty { Bubble(text: words) }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .sheet(item: $opened) { LargePicture(picture: $0.picture) }
+        .sheet(item: $opened) { LargePicture(picture: $0.picture).givesWay() }
     }
 }
 
