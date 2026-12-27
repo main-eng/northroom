@@ -970,7 +970,7 @@ fn paint_tabs(tabs: &Tabs, bar: Bounds<Pixels>, window: &mut Window, cx: &mut Ap
 /// foot. On glass it is the line alone, clear of the pane's round corner.
 fn mark_open_tab(at: Bounds<Pixels>, window: &mut Window) {
     let clear = if kit::scene::live() {
-        kit::scene::RADIUS
+        kit::scene::standing_corners()
     } else {
         fill(window, at, color(Token::Background));
         0.0

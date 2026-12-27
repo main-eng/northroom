@@ -13,9 +13,12 @@
 
 use crate::hosted::Picture;
 use crate::platform::Pixels as Read;
+use crate::scene::Laid;
 use crate::theme::{Token, color};
 use gpui::{App, Bounds, Hsla, Pixels, Rgba, Window, px};
 use northroom_core::Relock;
+use northroom_core::scene::{MOST_LEVEL, Pressed};
+use northroom_core::skin::glass::Glass;
 use northroom_core::theme::{Oklch, Theme, oklch_to_srgb8};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -33,7 +36,8 @@ const NEAR_TEXT: f32 = 0.12;
 const NEAR_KEY: f32 = 0.10;
 /// Letters at this size are a few grey pixels, so they are laid on a little stronger.
 const INK: f32 = 1.25;
-/// The frosted copy is this many cells across, about what the scene blurs over (`scene.wgsl`).
+/// Glass that blurs all it can is drawn from a copy this many cells across, about what the scene
+/// blurs over, and from one twice as large for each step less (`scene.wgsl`).
 const FROST: usize = 80;
 
 type Colour = [f32; 3];
@@ -53,22 +57,14 @@ struct Inks {
     keys: [Colour; KEYS],
 }
 
-/// A pane of the window, in shares of the window's width.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Pane {
-    pub left: f32,
-    pub top: f32,
-    pub width: f32,
-    pub height: f32,
-    pub radius: f32,
-}
-
 /// What the window looked like, sorted.
 pub struct Shot {
     width: usize,
     height: usize,
     shares: Vec<u8>,
-    panes: Vec<Pane>,
+    panes: Vec<Laid>,
+    /// The glass they were laid by.
+    by: Glass,
     /// It was drawn over a scene, so its panes were clear and are not in the frame.
     glass: bool,
     /// The window's width in points.
@@ -118,14 +114,15 @@ pub struct Taken {
     image: image::RgbaImage,
     scale: f32,
     inks: Inks,
-    panes: Vec<Pane>,
+    panes: Vec<Laid>,
+    by: Glass,
     glass: bool,
 }
 
 /// Reads back the frame `window` drew last. Call before the next one is drawn, on the UI thread.
 /// `None` where there is no frame to read or none can be.
 pub fn take(window: &mut Window) -> Option<Taken> {
-    let panes = crate::scene::last_panes();
+    let (panes, by) = crate::scene::last_laid();
     let image = (!panes.is_empty() && crate::layer::readable())
         .then(|| window.render_to_image().ok())
         .flatten()
@@ -158,7 +155,8 @@ pub fn take(window: &mut Window) -> Option<Taken> {
             ]
             .map(ink),
         },
-        panes: shares_of(&panes, image.width() as f32),
+        panes,
+        by,
         glass: crate::scene::live(),
         image,
     })
@@ -167,19 +165,6 @@ pub fn take(window: &mut Window) -> Option<Taken> {
 fn rgb(color: Hsla) -> Colour {
     let color: Rgba = color.into();
     [color.r, color.g, color.b]
-}
-
-fn shares_of(panes: &[northroom_core::scene::Pane], wide: f32) -> Vec<Pane> {
-    panes
-        .iter()
-        .map(|pane| Pane {
-            left: pane.x / wide,
-            top: pane.y / wide,
-            width: pane.width / wide,
-            height: pane.height / wide,
-            radius: pane.radius / wide,
-        })
-        .collect()
 }
 
 impl Taken {
@@ -221,6 +206,7 @@ impl Taken {
             points: wide as f32 / self.scale,
             inks: self.inks,
             panes: self.panes,
+            by: self.by,
             glass: self.glass,
         }
     }
@@ -234,7 +220,8 @@ struct Frame {
     rgba: Vec<[f32; 4]>,
     points: f32,
     inks: Inks,
-    panes: Vec<Pane>,
+    panes: Vec<Laid>,
+    by: Glass,
     glass: bool,
 }
 
@@ -284,6 +271,7 @@ impl Frame {
                 .flat_map(|pixel| sorted(*pixel, &self.inks))
                 .collect(),
             panes: self.panes.clone(),
+            by: self.by,
             glass: self.glass,
             points: self.points,
             version: VERSIONS.fetch_add(1, Ordering::Relaxed) + 1,
@@ -394,9 +382,15 @@ impl Shot {
             .max(1.0) as usize
     }
 
-    /// The window `width` pixels across in the colours of `theme`, over `picture` when it has
-    /// one (in the window's colour space). For a thread of its own.
-    pub fn painted(&self, theme: &Theme, picture: Option<&Read>, width: usize) -> Read {
+    /// The window `width` pixels across in the colours of `theme`, over `picture` when it has one
+    /// (in the window's colour space), through `glass`. For a thread of its own.
+    pub fn painted(
+        &self,
+        theme: &Theme,
+        picture: Option<&Read>,
+        glass: &Glass,
+        width: usize,
+    ) -> Read {
         let height = self.tall(width);
         let paints = Paints::of(theme);
         let mut canvas = match picture {
@@ -414,12 +408,16 @@ impl Shot {
                     seen
                 };
                 if veil.glass {
-                    let holds = theme.glass_holds();
-                    let frost = Frost::of(&sharp, width, height, holds);
-                    let glass = |x: f32, y: f32| veiled(frost.at(x, y));
-                    self.lay_glass(&mut canvas, width, &paints, glass);
+                    let ([r, g, b], holds) = (paints.ground, theme.glass_holds());
+                    let tint = [r, g, b, veil.alpha as f32];
+                    let as_glass =
+                        |seen: Colour| northroom_core::scene::as_glass(seen, holds, tint);
+                    let blur = glass.blur as f32 / 100.0;
+                    let frost = Frost::of(&sharp, (width, height), blur, as_glass);
+                    let seen = |x: f32, y: f32| veiled(frost.at(x, y));
+                    self.lay_glass(&mut canvas, width, &paints, glass, seen);
                 } else {
-                    self.each_pane(&mut canvas, width, 1.0, |pixel, (x, y), away, _| {
+                    self.each_pane(&mut canvas, width, glass, 1.0, |pixel, (x, y), away, _| {
                         let under = sharp[y as usize * width + x as usize];
                         mix(pixel, veiled(under), (0.5 - away).clamp(0.0, 1.0));
                     });
@@ -448,12 +446,13 @@ impl Shot {
         &self,
         canvas: &mut [Colour],
         width: usize,
+        glass: &Glass,
         reach: f32,
         mut draw: impl FnMut(&mut Colour, (f32, f32), f32, &Placed),
     ) {
         let height = canvas.len() / width;
         for pane in &self.panes {
-            let pane = Placed::of(pane, width as f32, self.drawn_in(width));
+            let pane = self.placed(pane, glass, width);
             let span = |from: f32, to: f32, most: usize| {
                 (from - reach).max(0.0) as usize..((to + reach).ceil().max(0.0) as usize).min(most)
             };
@@ -466,11 +465,12 @@ impl Shot {
         }
     }
 
-    /// Without a scene the panes meet. Over one they stand apart (`scene::inset`), so those of a
-    /// frame drawn without are drawn in by as much, in pixels.
-    fn drawn_in(&self, width: usize) -> f32 {
-        let points = if self.glass { 0.0 } else { crate::scene::APART };
-        points * width as f32 / self.points
+    /// Where `pane` is on a canvas `width` across, as `glass` has it.
+    fn placed(&self, pane: &Laid, glass: &Glass, width: usize) -> Placed {
+        let tall = self.points * self.height as f32 / self.width as f32;
+        let whole = gpui::size(px(self.points), px(tall));
+        let (frame, radius) = pane.in_glass(whole, &self.by, glass);
+        Placed::of(frame, radius, width as f32 / self.points)
     }
 
     /// The panes as `scene.wgsl` draws them: a soft shadow, the frosted picture under the
@@ -480,19 +480,22 @@ impl Shot {
         canvas: &mut [Colour],
         width: usize,
         paints: &Paints,
-        glass: impl Fn(f32, f32) -> Colour,
+        glass: &Glass,
+        behind: impl Fn(f32, f32) -> Colour,
     ) {
         let point = width as f32 / self.points;
         let [r, g, b, bright] = paints.rim;
         let light = [r, g, b];
-        self.each_pane(canvas, width, 26.0 * point, |pixel, (x, y), away, pane| {
+        let shadow = 0.30 * Pressed::from(glass).shadow;
+        let reach = 26.0 * point;
+        self.each_pane(canvas, width, glass, reach, |pixel, (x, y), away, pane| {
             let inside = (0.5 - away).clamp(0.0, 1.0);
-            let shade = 0.30 * (1.0 - inside) * (-away.max(0.0) / point * 0.16).exp();
+            let shade = shadow * (1.0 - inside) * (-away.max(0.0) / point * 0.16).exp();
             for part in pixel.iter_mut() {
                 *part *= 1.0 - shade;
             }
             if inside > 0.0 {
-                let mut seen = glass(x, y);
+                let mut seen = behind(x, y);
                 let down = ((y - pane.top) / pane.height).clamp(0.0, 1.0);
                 let rim = (1.0 - (away + 0.5).abs()).max(0.0) * (1.0 - 0.72 * down) * 0.6;
                 for (part, light) in seen.iter_mut().zip(light) {
@@ -505,7 +508,8 @@ impl Shot {
 
     /// The panes of a theme with no picture: a shade off the ground, with a line round them.
     fn lay_panels(&self, canvas: &mut [Colour], width: usize, paints: &Paints) {
-        self.each_pane(canvas, width, 1.0, |pixel, _, away, _| {
+        // A theme with no picture has no glass, so they are as they were laid.
+        self.each_pane(canvas, width, &self.by, 1.0, |pixel, _, away, _| {
             mix(pixel, paints.surface, (0.5 - away).clamp(0.0, 1.0));
             mix(
                 pixel,
@@ -559,15 +563,16 @@ struct Placed {
 }
 
 impl Placed {
-    fn of(pane: &Pane, wide: f32, drawn_in: f32) -> Self {
-        let (width, height) = (pane.width * wide, pane.height * wide);
-        let by = drawn_in.min(width / 4.0).min(height / 4.0);
+    /// A pane at `frame`, on a canvas with `scale` pixels to a point.
+    fn of(frame: Bounds<Pixels>, radius: f32, scale: f32) -> Self {
+        let pixels = |points: Pixels| f32::from(points) * scale;
+        let (width, height) = (pixels(frame.size.width), pixels(frame.size.height));
         Self {
-            left: pane.left * wide + by,
-            top: pane.top * wide + by,
-            width: width - 2.0 * by,
-            height: height - 2.0 * by,
-            radius: (pane.radius * wide).min(width / 2.0).min(height / 2.0),
+            left: pixels(frame.left()),
+            top: pixels(frame.top()),
+            width,
+            height,
+            radius: (radius * scale).min(width / 2.0).min(height / 2.0),
         }
     }
 
@@ -602,7 +607,7 @@ fn covering(picture: &Read, width: usize, height: usize) -> Vec<Colour> {
         .collect()
 }
 
-/// A picture so small that one cell is what the glass blurs over.
+/// The picture behind the glass, so small that one cell is what the glass blurs over.
 struct Frost {
     cells: Vec<Colour>,
     across: usize,
@@ -612,9 +617,26 @@ struct Frost {
 }
 
 impl Frost {
-    fn of(canvas: &[Colour], width: usize, height: usize, holds: [f32; 2]) -> Self {
-        let across = FROST.min(width);
+    /// `canvas`, blurred by `blur` of the most there is, each cell as the glass has it
+    /// (`as_glass`).
+    fn of(
+        canvas: &[Colour],
+        (width, height): (usize, usize),
+        blur: f32,
+        as_glass: impl Fn(Colour) -> Colour,
+    ) -> Self {
+        let cells = (FROST as f32 * (MOST_LEVEL * (1.0 - blur)).exp2()) as usize;
+        let across = cells.min(width);
         let down = (across * height).div_ceil(width).max(1);
+        if cells > width {
+            // Sharper than a tile has pixels for.
+            return Self {
+                cells: canvas.iter().map(|seen| as_glass(*seen)).collect(),
+                across,
+                down,
+                scale: (1.0, 1.0),
+            };
+        }
         let bytes: Vec<u8> = (canvas.iter().flatten())
             .map(|part| (part * 255.0).round() as u8)
             .collect();
@@ -634,7 +656,7 @@ impl Frost {
                         }
                     }
                 }
-                northroom_core::scene::as_glass(sum, holds)
+                as_glass(sum)
             })
             .collect();
         Self {

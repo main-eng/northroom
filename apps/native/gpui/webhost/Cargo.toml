@@ -9,6 +9,12 @@ description = "The page host in Rust: live HTML pages off the network, and web t
 name = "webhost"
 path = "src/lib.rs"
 
+# A page over a theme's glass, pictured by the system's own web view on the main thread, so it runs
+# as a program of its own, with no test harness.
+[[test]]
+name = "clear_page"
+harness = false
+
 [dependencies]
 northroom-core.workspace = true
 serde = { version = "1", features = ["derive"] }

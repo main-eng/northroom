@@ -131,8 +131,9 @@ pub fn paint_around(window: &mut Window, area: Bounds<Pixels>, color: Hsla) {
 }
 
 /// The window background in `token`, drawn first, over the skin's picture when it has one
-/// (`backdrop`). During prepaint it clears last frame's holes. It keeps the window's backing the
-/// same colour, opaque (`mac::colour_backing`), and paints everywhere outside the holes.
+/// (`backdrop`), or the skin's scene where the shell paints that (`crate::scene`). During prepaint
+/// it clears last frame's holes. It keeps the window's backing the same colour, opaque
+/// (`mac::colour_backing`), and paints everywhere outside the holes.
 pub fn ground(token: crate::theme::Token) -> impl IntoElement {
     canvas(
         move |_, window, _| {
@@ -150,6 +151,7 @@ pub fn ground(token: crate::theme::Token) -> impl IntoElement {
         move |bounds, _, window, _| {
             let picture = crate::backdrop::picture(window, bounds);
             if crate::scene::live() {
+                crate::scene::paint(window, bounds);
                 return;
             }
             if let Some(picture) = picture {
@@ -298,8 +300,8 @@ pub(crate) use mac::let_go_unplaced;
 
 #[cfg(not(target_os = "macos"))]
 mod elsewhere {
-    //! No native views are hosted on this platform; the core's preview and the page host are
-    //! macOS only. Holes are still cut, over the window background.
+    //! No native views are hosted on this platform: a film, a page and a skin's scene are read
+    //! back and painted by the shell. Holes are still cut, over the window background.
 
     use gpui::{Bounds, Pixels, Window};
     use std::ffi::c_void;

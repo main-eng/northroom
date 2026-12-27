@@ -237,7 +237,7 @@ fn build(
             }
             Control::Slider { value, .. } => (
                 kit::controls::slider::SIZE,
-                Some(cx.new(|_| Slider::new(*value)).into()),
+                Some(cx.new(|_| Slider::new(*value, 100.0)).into()),
             ),
             Control::Skins {
                 tiles,
@@ -664,7 +664,7 @@ impl Stage {
     fn add_sliders(&mut self, y: f32, cx: &mut Context<Self>) {
         let mut x = 64.0;
         for value in [0.0, 50.0, 100.0] {
-            let mut slider = Slider::new(value);
+            let mut slider = Slider::new(value, 100.0);
             slider.frame = frame(x, y + 2.0, 256.0, 20.0);
             self.add(cx.new(|_| slider));
             x += 280.0;

@@ -1,9 +1,13 @@
 //! The scene's own thread. It draws whenever the window changes (`View::place`) and, while the
-//! scene moves, at `PACE`, into the layer the shell keeps under its window; so the picture lives
-//! without the shell drawing anything again.
+//! scene moves, at `PACE`. On a Mac it draws into the layer the shell keeps under its window, so
+//! the picture lives without the shell drawing anything again. A window of the other systems has
+//! no place for a layer, so there each frame is read back for the shell to paint first in its own
+//! (`View::on_frame`, `View::take`): the same frame, by the same shader. The next is not begun
+//! until the shell took the last, so a window nobody sees costs nothing.
 
 use super::title::{self, Act, Named, Reel};
 use super::{numbers, Air, Art, Laid, Moment, Renderer, Room, Stage, SURFACE};
+use crate::model::draw::ReadBack;
 use crate::Relock;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -13,6 +17,10 @@ use std::time::{Duration, Instant};
 const PACE: Duration = Duration::from_millis(33);
 /// While the picture follows the pointer it is drawn at the screen's pace, or the eye sees steps.
 const FOLLOWING_PACE: Duration = Duration::from_millis(15);
+/// The most pixels a frame has that the shell paints while the scene moves. Every one is copied to
+/// the processor and back, which at this many costs about a quarter of one core: a larger window
+/// is on a screen dense enough that its painting still looks sharp.
+const MOST_MOVING: f32 = 2560.0 * 1600.0;
 /// How much of the way to the pointer the picture goes in a second, and what is close enough.
 const FOLLOWS: f32 = 3.2;
 const ARRIVED: f32 = 0.002;
@@ -21,7 +29,8 @@ const ARRIVED: f32 = 0.002;
 #[cfg(target_os = "macos")]
 const RETRY: Duration = Duration::from_millis(250);
 
-/// A drawn frame, for a check's window captures: BGRA in the window's colour space.
+/// A drawn frame, for the shell to paint or for a check's window captures: BGRA in the window's
+/// colour space.
 pub struct Frame {
     pub width: u32,
     pub height: u32,
@@ -47,19 +56,37 @@ struct State {
     leaving: bool,
     /// The words of the picture there is, for a window of another size.
     named: Option<Named>,
+    /// The shell paints the frames.
+    paints: bool,
+    /// There is no GPU here but a processor that acts as one: rain drawn on it would take most of
+    /// it, so the scene stands still.
+    slow: bool,
     /// Something in it is on its way (`Reel::moving`).
     playing: bool,
     changed: bool,
+    /// What it was told last is being drawn.
+    drawing: bool,
     stop: bool,
     ready: bool,
     failed: bool,
     frame: Option<Arc<Frame>>,
+    /// The frame read back for the shell, until it takes it.
+    painted: Option<Frame>,
+}
+
+impl State {
+    fn moves(&self) -> bool {
+        self.stage.moves && !self.slow
+    }
 }
 
 #[derive(Default)]
 struct Shared {
     state: Mutex<State>,
     wake: Condvar,
+    /// Called on the scene's thread once a frame is there to `take`; none where frames go into a
+    /// layer.
+    on_frame: Option<fn()>,
 }
 
 impl Shared {
@@ -78,9 +105,14 @@ pub struct View {
 }
 
 impl View {
-    /// Starts the scene's thread, which waits for `wear` and `place`.
-    pub fn open() -> Self {
-        let shared = Arc::new(Shared::default());
+    /// Starts the scene's thread, which waits for `wear` and `place`. With `on_frame` the shell
+    /// paints the frames itself, and is told of each.
+    pub fn open(on_frame: Option<fn()>) -> Self {
+        let shared = Arc::new(Shared {
+            on_frame,
+            ..Shared::default()
+        });
+        shared.state.relock().paints = on_frame.is_some();
         let running = shared.clone();
         let thread = std::thread::Builder::new()
             .name("scene".into())
@@ -182,6 +214,15 @@ impl View {
         self.shared.state.relock().failed
     }
 
+    /// The frame drawn since the last call, for the shell to paint.
+    pub fn take(&self) -> Option<Frame> {
+        let taken = self.shared.state.relock().painted.take();
+        if taken.is_some() {
+            self.shared.wake.notify_one();
+        }
+        taken
+    }
+
     /// The last frame, in a check that saves pictures.
     pub fn frame(&self) -> Option<Arc<Frame>> {
         self.shared.state.relock().frame.clone()
@@ -190,8 +231,11 @@ impl View {
     /// Everything it was told is in its last frame.
     pub fn settled(&self) -> bool {
         let state = self.shared.state.relock();
-        let shown = state.bare || (state.ready && state.frame.is_some());
-        state.failed || (shown && !state.changed && !state.playing)
+        // What the shell paints itself it takes as it draws the picture.
+        let kept = self.shared.on_frame.is_some() || state.frame.is_some();
+        let shown = state.bare || (state.ready && kept);
+        let done = !state.changed && !state.drawing && !state.playing;
+        state.failed || (shown && done)
     }
 
     fn end(&mut self) {
@@ -279,6 +323,7 @@ fn run(shared: &Shared) {
         Ok(renderer) => Drawing::with(renderer),
         Err(why) => return fail(shared, &why),
     };
+    shared.state.relock().slow = drawing.is_slow();
     let mut clock = Clock::new();
     while let Some(work) = next_work(shared, &mut clock) {
         if let Err(why) = drawing.show(shared, &mut clock, work) {
@@ -307,12 +352,18 @@ fn due(state: &State, clock: &Clock, now: Instant) -> Option<Duration> {
     if state.changed {
         return Some(Duration::ZERO);
     }
-    let pace = if clock.reel.moving() || clock.following(state.pointer) {
+    if state.painted.is_some() {
+        // Another would only take its place unseen.
+        return None;
+    }
+    // A frame the shell paints costs as much again each time, so the pointer has no pace of its own.
+    let follows = !state.paints && clock.following(state.pointer);
+    let pace = if clock.reel.moving() || follows {
         FOLLOWING_PACE
     } else {
         PACE
     };
-    let moves = state.stage.moves || clock.reel.moving();
+    let moves = state.moves() || clock.reel.moving();
     moves.then(|| pace.saturating_sub(now.saturating_duration_since(clock.last)))
 }
 
@@ -336,8 +387,9 @@ fn next_work(shared: &Shared, clock: &mut Clock) -> Option<Work> {
             }
         };
     }
-    state.changed = false;
-    clock.step(state.pointer, state.stage.moves);
+    // The next frame of a scene that moves is nothing new to wait for.
+    state.drawing = std::mem::take(&mut state.changed);
+    clock.step(state.pointer, state.moves());
     let now = clock.now();
     let (act, calm) = state.act;
     clock.reel.play(act, calm, now);
@@ -356,9 +408,35 @@ fn next_work(shared: &Shared, clock: &mut Clock) -> Option<Work> {
     })
 }
 
+/// `stage` with no more than `MOST_MOVING` pixels, or `None` when it has no more.
+fn in_fewer_pixels(stage: &Stage) -> Option<Stage> {
+    let share = (MOST_MOVING / (stage.width as f32 * stage.height as f32)).sqrt();
+    if share >= 1.0 {
+        return None;
+    }
+    let mut fewer = stage.clone();
+    fewer.width = (stage.width as f32 * share) as u32;
+    fewer.height = (stage.height as f32 * share) as u32;
+    fewer.scale *= share;
+    for pane in &mut fewer.panes {
+        for side in [
+            &mut pane.x,
+            &mut pane.y,
+            &mut pane.width,
+            &mut pane.height,
+            &mut pane.radius,
+        ] {
+            *side *= share;
+        }
+    }
+    Some(fewer)
+}
+
 /// What the thread draws with.
 pub(super) struct Drawing {
     renderer: Renderer,
+    /// Where frames for the shell are drawn and read back.
+    read_back_into: Option<ReadBack>,
     uniforms: wgpu::Buffer,
     laid: Option<Laid>,
     room: Option<Room>,
@@ -380,6 +458,7 @@ impl Drawing {
         Self {
             uniforms: renderer.uniforms(),
             renderer,
+            read_back_into: None,
             laid: None,
             room: None,
             title: None,
@@ -388,13 +467,24 @@ impl Drawing {
         }
     }
 
+    fn is_slow(&self) -> bool {
+        self.renderer.gpu.adapter.get_info().device_type == wgpu::DeviceType::Cpu
+    }
+
     fn show(&mut self, shared: &Shared, clock: &mut Clock, work: Work) -> Result<(), String> {
+        let shown = self.show_work(shared, clock, work);
+        shared.state.relock().drawing = false;
+        shown
+    }
+
+    fn show_work(&mut self, shared: &Shared, clock: &mut Clock, work: Work) -> Result<(), String> {
         if work.bare {
             // What it drew before is another skin's, and must not come back.
             self.laid = None;
             let mut state = shared.state.relock();
             state.ready = false;
             state.frame = None;
+            state.painted = None;
             return Ok(());
         }
         if let Some(art) = &work.art {
@@ -429,6 +519,8 @@ impl Drawing {
         };
         if first {
             crate::notify_shown();
+        } else if let Some(told) = shared.on_frame {
+            told();
         }
         Ok(())
     }
@@ -485,12 +577,23 @@ impl Drawing {
         laid: &Laid,
         work: &Work,
     ) -> Result<bool, String> {
+        if shared.on_frame.is_some() {
+            let moves = work.stage.moves && !self.is_slow() && !reel.plays();
+            let fewer = moves.then(|| in_fewer_pixels(&work.stage)).flatten();
+            let stage = fewer.as_ref().unwrap_or(&work.stage);
+            let frame = self.read_back(reel, laid, stage, work.moment)?;
+            shared.state.relock().painted = Some(frame);
+            return Ok(true);
+        }
         // A check's capture shows the scene even while the window is covered and the layer takes
         // no frame, so the frame is kept before it is presented.
         let keeps = keeps_frames();
         if keeps {
             let frame = self.film(reel, laid, &work.stage, work.moment)?;
-            shared.state.relock().frame = Some(Arc::new(frame));
+            let mut state = shared.state.relock();
+            state.frame = Some(Arc::new(frame));
+            // The layer of a window nobody sees takes none, and a check's is one.
+            state.drawing = false;
         }
         #[cfg(target_os = "macos")]
         if self.present(shared, reel, laid, work)? {
@@ -502,8 +605,11 @@ impl Drawing {
     /// Hands the GPU the frame's numbers, and room of its size.
     fn ready(&mut self, laid: &Laid, stage: &Stage, moment: Moment) {
         let size = (stage.width, stage.height);
-        if self.room.as_ref().is_none_or(|room| room.size != size) {
-            self.room = Some(self.renderer.room(laid, &self.uniforms, size));
+        let shrinks = stage.glass.shrinks();
+        let fits = |room: &Room| (room.size, room.shrinks) == (size, shrinks);
+        if !self.room.as_ref().is_some_and(fits) {
+            let room = self.renderer.room(laid, &self.uniforms, size, shrinks);
+            self.room = Some(room);
         }
         let bytes: Vec<u8> = numbers(laid, stage, moment)
             .iter()
@@ -511,6 +617,33 @@ impl Drawing {
             .collect();
         let queue = &self.renderer.gpu.queue;
         queue.write_buffer(&self.uniforms, 0, &bytes);
+    }
+
+    /// The frame for the shell to paint. What it is drawn and copied into is kept: it is as large
+    /// as the window, and there may be another in a thirtieth of a second.
+    fn read_back(
+        &mut self,
+        reel: &Reel,
+        laid: &Laid,
+        stage: &Stage,
+        moment: Moment,
+    ) -> Result<Frame, String> {
+        self.ready(laid, stage, moment);
+        let size = (stage.width, stage.height);
+        let gpu = self.renderer.gpu.clone();
+        let kept = self
+            .read_back_into
+            .take()
+            .filter(|kept| kept.size() == size);
+        let kept = kept.unwrap_or_else(|| ReadBack::new(&gpu, size, SURFACE));
+        let commands = self.commands(reel, laid, kept.target());
+        let bgra = kept.read(&gpu, commands)?;
+        self.read_back_into = Some(kept);
+        Ok(Frame {
+            width: size.0,
+            height: size.1,
+            bgra,
+        })
     }
 
     /// The everyday frame, read back.
@@ -668,6 +801,62 @@ mod tests {
         state.pointer = [0.0, 0.0];
         let left = due(&state, &clock, clock.last).expect("moving");
         assert_eq!(left, PACE);
+        state.pointer = [1.0, 0.0];
+        state.paints = true;
+        let left = due(&state, &clock, clock.last).expect("moving");
+        assert_eq!(left, PACE, "however the pointer moves");
+        state.painted = Some(Frame {
+            width: 1,
+            height: 1,
+            bgra: vec![0; 4],
+        });
+        assert_eq!(due(&state, &clock, clock.last), None, "the last is unseen");
+        state.changed = true;
+        assert_eq!(due(&state, &clock, clock.last), Some(Duration::ZERO));
+    }
+
+    /// Or a check that waits to save a picture of a moving scene would wait for its limit each time.
+    #[test]
+    fn only_a_change_is_waited_for_and_not_each_frame_of_a_scene_that_moves() {
+        let shared = Shared::default();
+        {
+            let mut state = shared.state.relock();
+            (state.stage.width, state.stage.height) = (800, 600);
+            state.stage.moves = true;
+            state.changed = true;
+        }
+        let mut clock = Clock::new();
+        next_work(&shared, &mut clock).expect("the change");
+        assert!(std::mem::take(&mut shared.state.relock().drawing));
+        next_work(&shared, &mut clock).expect("the frame after it");
+        assert!(!shared.state.relock().drawing);
+    }
+
+    #[test]
+    fn a_large_window_that_moves_is_painted_from_fewer_pixels_and_looks_the_same() {
+        let stage = |width, height| Stage {
+            width,
+            height,
+            scale: 2.0,
+            panes: vec![super::super::Pane {
+                x: 384.0,
+                width: 3456.0,
+                height: 2160.0,
+                radius: 24.0,
+                ..Default::default()
+            }],
+            ..Stage::default()
+        };
+        assert_eq!(in_fewer_pixels(&stage(2560, 1600)), None);
+        let fewer = in_fewer_pixels(&stage(3840, 2160)).expect("a 4K window");
+        let pixels = fewer.width as f32 * fewer.height as f32;
+        assert!(pixels <= MOST_MOVING && pixels > MOST_MOVING * 0.99);
+        // Everything is where it was, in shares of the window.
+        let share = fewer.width as f32 / 3840.0;
+        let pane = fewer.panes[0];
+        let close = |now: f32, was: f32| (now / was - share).abs() < 0.001;
+        assert!(close(pane.x, 384.0) && close(pane.width, 3456.0) && close(pane.radius, 24.0));
+        assert!(close(fewer.scale, 2.0) && close(fewer.height as f32, 2160.0));
     }
 
     /// The picture a skin's own could not be read in place of is not shown under it again.

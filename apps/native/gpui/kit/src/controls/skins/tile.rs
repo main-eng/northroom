@@ -210,8 +210,15 @@ fn made(
         &tile.cta,
         &tile.needs_you,
     ];
-    let strength = tile.strength.to_bits();
-    (shot.version, width, &painting, colours, strength).hash(&mut version);
+    let shows = [
+        tile.strength,
+        tile.glass.blur,
+        tile.glass.spacing,
+        tile.glass.corners,
+        tile.glass.solid,
+    ]
+    .map(f64::to_bits);
+    (shot.version, width, &painting, colours, shows).hash(&mut version);
     thumbs::made(&format!("tile/{}", tile.id), version.finish(), || {
         let (shot, tile) = (shot.clone(), tile.clone());
         Box::new(move || painted(&shot, &tile, &painting, width))
@@ -231,14 +238,16 @@ fn painted(shot: &Shot, tile: &SkinTile, painting: &Painting, width: usize) -> O
     let plain = tile.theme(None, false)?;
     let theme = reading.and_then(|reading| {
         let glass = painting.glass();
-        let worst = if glass {
-            reading.frosted(plain.mode)
+        let blur = if glass {
+            tile.glass.blur as f32 / 100.0
         } else {
-            reading.worst(plain.mode)
+            0.0
         };
+        let worst = reading.blurred(plain.mode, blur);
         tile.theme(Some(worst), glass)
     });
-    Some(shot.painted(&theme.unwrap_or(plain), picture.as_ref(), width))
+    let theme = theme.unwrap_or(plain);
+    Some(shot.painted(&theme, picture.as_ref(), &tile.glass, width))
 }
 
 fn paint_ground(window: &mut Window, tile: &SkinTile, preview: Bounds<Pixels>, radius: f32) {

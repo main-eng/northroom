@@ -160,6 +160,17 @@ jobs:
           export TMPDIR="$RUNNER_TEMP"
           sh scripts/starts-check.sh "$installed/Northroom.exe" "$RUNNER_TEMP/starts" || { echo "::error::the installed app drew no window"; exit 1; }
           echo "The installed app started and drew its window." >> "$GITHUB_STEP_SUMMARY"
+          NR_START_SECONDS=30 python3 scripts/glass-check.py "$installed/Northroom.exe" "$RUNNER_TEMP/glass" \
+            || { echo "::error::a theme's painting does not show through the glass"; exit 1; }
+
+      - name: Keep the pictures of the window
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: northroom-windows-glass
+          path: ${{ runner.temp }}/glass/*.png
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Update and uninstall over a host that runs
         # Windows replaces and removes no program that runs. The setup has the host with no window
@@ -343,6 +354,18 @@ jobs:
             sh scripts/starts-check.sh "$RUNNER_TEMP/installed/Northroom.AppImage" "$RUNNER_TEMP/starts" \
             || { echo "::error::the AppImage drew no window"; exit 1; }
           echo "The AppImage started and drew its window." >> "$GITHUB_STEP_SUMMARY"
+          GPUI_X11_SCALE_FACTOR=2 NR_START_SECONDS=30 xvfb-run -a -s "-screen 0 2880x1800x24" \
+            python3 scripts/glass-check.py "$RUNNER_TEMP/installed/Northroom.AppImage" "$RUNNER_TEMP/glass" \
+            || { echo "::error::a theme's painting does not show through the glass"; exit 1; }
+
+      - name: Keep the pictures of the window
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: northroom-linux-glass
+          path: ${{ runner.temp }}/glass/*.png
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload the build for the update check
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -129,6 +129,8 @@ pub(crate) struct Engine {
     closed: Cell<bool>,
     /// The last pressed button, for the drags that follow.
     held: Cell<Option<Button>>,
+    /// Whether snapshots leave clear what the page does not paint (`set_clear`).
+    clear: Cell<bool>,
     _opened: Opened,
 }
 
@@ -250,6 +252,7 @@ impl Engine {
             handler,
             closed: Cell::new(false),
             held: Cell::new(None),
+            clear: Cell::new(false),
             _opened: Opened::new(),
         });
         engine.listen(&content);
@@ -393,12 +396,22 @@ impl Engine {
         answer
     }
 
+    /// Whether snapshots leave clear what the page does not paint, in place of white.
+    pub fn set_clear(&self, clear: bool) {
+        self.clear.set(clear);
+    }
+
     /// Snapshots what the view last drew, at one pixel per CSS pixel.
     pub fn snapshot(&self) -> Promise<Result<Picture, String>> {
         let (resolver, answer) = promise();
+        let options = if self.clear.get() {
+            SnapshotOptions::TRANSPARENT_BACKGROUND
+        } else {
+            SnapshotOptions::NONE
+        };
         self.view.snapshot(
             SnapshotRegion::Visible,
-            SnapshotOptions::NONE,
+            options,
             None::<&gio::Cancellable>,
             move |result| {
                 resolver.resolve(

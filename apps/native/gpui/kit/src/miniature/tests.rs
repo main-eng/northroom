@@ -1,4 +1,5 @@
 use super::*;
+use crate::scene::Kind;
 use northroom_core::theme::{Appearance, Backdrop, Mode, derive};
 
 const INKS: Inks = Inks {
@@ -27,17 +28,34 @@ fn shot() -> Shot {
         width,
         height,
         shares,
-        panes: vec![Pane {
-            left: 0.5,
-            top: 0.0,
-            width: 0.5,
-            height: 0.625,
-            radius: 0.0,
-        }],
+        panes: vec![right_half(80.0)],
+        by: Glass {
+            spacing: 0.0,
+            ..Glass::PLAIN
+        },
         glass: true,
         points: 80.0,
         version: 1,
         sized: Mutex::new(None),
+    }
+}
+
+/// The right half of a window so many `points` wide, as a pane that stands in it.
+fn right_half(points: f32) -> Laid {
+    let half = points / 2.0;
+    Laid {
+        frame: crate::core::frame(half, 0.0, half, points * 0.625),
+        radius: 0.0,
+        kind: Kind::Stands,
+    }
+}
+
+/// Glass with no space between its panes, which blurs by `blur`.
+fn touching(blur: f64) -> Glass {
+    Glass {
+        blur,
+        spacing: 0.0,
+        ..Glass::PLAIN
     }
 }
 
@@ -50,6 +68,7 @@ fn theme(picture: Option<[u8; 3]>) -> Theme {
             worst,
             strength: 100.0,
             glass: true,
+            solid: 0.0,
         }),
         ..Appearance::shipped(Mode::Dark)
     };
@@ -96,7 +115,7 @@ fn a_pixel_is_sorted_by_the_colour_it_was_drawn_in() {
 fn a_theme_pours_its_own_colours_into_the_window() {
     let theme = theme(None);
     let paints = Paints::of(&theme);
-    let made = shot().painted(&theme, None, 80);
+    let made = shot().painted(&theme, None, &Glass::PLAIN, 80);
     assert_eq!((made.width, made.height), (80, 50));
     assert!(near(pixel(&made, 10, 25), paints.ground), "beside the pane");
     assert!(near(pixel(&made, 50, 40), paints.surface), "the pane");
@@ -117,32 +136,40 @@ fn a_painting_is_sharp_beside_the_glass_and_frosted_under_it() {
     };
     let mut window = shot();
     window.points = 800.0;
+    window.panes = vec![right_half(800.0)];
     let mut theme = theme(Some([128; 3]));
-    let made = window.painted(&theme, Some(&picture), 80);
-    let step = |x: usize| (pixel(&made, x, 45)[0] - pixel(&made, x + 1, 45)[0]).abs();
-    assert!(step(10) > 0.9, "sharp: {}", step(10));
-    assert!(step(60) < 0.05, "frosted: {}", step(60));
+    let step = |made: &Read, x: usize| (pixel(made, x, 45)[0] - pixel(made, x + 1, 45)[0]).abs();
+    let made = window.painted(&theme, Some(&picture), &touching(100.0), 80);
+    assert!(step(&made, 10) > 0.9, "sharp: {}", step(&made, 10));
+    assert!(step(&made, 60) < 0.05, "frosted: {}", step(&made, 60));
+    let clear = window.painted(&theme, Some(&picture), &touching(0.0), 80);
+    assert!(step(&clear, 60) > 0.1, "clear: {}", step(&clear, 60));
     let glass = pixel(&made, 60, 45);
     assert!(
         glass[2] > glass[0],
         "under the theme's blue tint: {glass:?}"
     );
-    // A film, and any picture off a Mac, shows sharp behind a plain veil.
+    // A film shows sharp behind a plain veil.
     let veil = theme.veil.as_mut().expect("a veil");
     (veil.glass, veil.alpha) = (false, 0.5);
-    let made = window.painted(&theme, Some(&picture), 80);
-    let step = (pixel(&made, 60, 45)[0] - pixel(&made, 61, 45)[0]).abs();
+    let made = window.painted(&theme, Some(&picture), &touching(100.0), 80);
+    let step = step(&made, 60);
     assert!((step - 0.5).abs() < 0.02, "veiled: {step}");
 }
 
 #[test]
-fn panes_of_a_window_without_a_scene_stand_apart_over_a_painting() {
-    let mut window = shot();
-    assert_eq!(window.drawn_in(80), 0.0);
-    window.glass = false;
-    assert_eq!(window.drawn_in(160), 2.0 * crate::scene::APART);
-    let pane = Placed::of(&window.panes[0], 80.0, window.drawn_in(80));
-    assert_eq!(pane.left, 40.0 + crate::scene::APART);
+fn a_pane_stands_as_far_from_the_others_as_the_theme_s_glass_has_it() {
+    let window = shot();
+    let left = |spacing| {
+        let glass = Glass {
+            spacing,
+            ..Glass::PLAIN
+        };
+        window.placed(&window.panes[0], &glass, 160).left
+    };
+    // Two pixels to a point.
+    assert_eq!((left(0.0), left(8.0), left(24.0)), (80.0, 88.0, 104.0));
+    let pane = window.placed(&window.panes[0], &Glass::PLAIN, 80);
     assert!(pane.outside((41.0, 25.0)) > 0.0);
     assert!(pane.outside((60.0, 25.0)) < 0.0);
 }
@@ -157,6 +184,7 @@ fn a_live_page_shows_where_the_frame_left_it_room() {
         points: 80.0,
         inks: INKS,
         panes: Vec::new(),
+        by: Glass::PLAIN,
         glass: true,
     };
     // The window drew over the page here.

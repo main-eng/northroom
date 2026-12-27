@@ -6,7 +6,7 @@ use super::changes::{Field, Given};
 use super::{Settings, ThemeChoice, MODES, PRESETS, THEME_TERMINAL};
 use crate::settings::page::{Control, Row};
 use crate::skin::share::{self, Arrived, Parcel, Sending};
-use crate::skin::{self, Skin};
+use crate::skin::{self, glass, Skin};
 use crate::strings::{self, key};
 use serde_json::{json, Map, Value};
 use std::io::{Error, Result};
@@ -82,6 +82,17 @@ impl Settings {
         if let Some(picture) = mine.picture {
             let strength = json!(picture.clamp(0.0, 100.0));
             changed |= described.insert("strength".to_owned(), strength.clone()) != Some(strength);
+        }
+        if !mine.glass.is_empty() {
+            let was: glass::Named = (described.get("glass").cloned())
+                .and_then(|was| serde_json::from_value(was).ok())
+                .unwrap_or_default();
+            let mut now = was.clone();
+            for part in glass::Part::ALL {
+                now.set(part, mine.glass.part(part).or(was.part(part)));
+            }
+            changed |= now != was;
+            described.insert("glass".to_owned(), json!(now));
         }
         if let Some(style) = &mine.style {
             let was = described.insert("style".to_owned(), json!(style));

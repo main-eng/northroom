@@ -29,7 +29,7 @@ final class Painting: Sendable {
             before.shader == shader && before.pictured.files == pictured.files ? before.scene : nil
         }
         guard let scene = same ?? PaintedScene(pictured, shader: shader, window: window),
-            let frosted = scene.frosted(pictured.scene, window: window)
+            let frosted = scene.frosted(pictured.scene, blur: pictured.blur, window: window)
         else { return nil }
         self.pictured = pictured
         self.shader = shader
@@ -62,6 +62,9 @@ private enum Numbers {
     static let drift = 20
     /// How many lamps there are.
     static let lights = 73
+    /// How blurred the painting is behind glass, and how many times smaller that is drawn.
+    static let level = 208
+    static let shrinks = 209
 }
 
 /// A painting on the GPU, and what draws it. Nothing of it changes once it is made.
@@ -85,7 +88,8 @@ final class PaintedScene: @unchecked Sendable {
     /// Stands for the frosted copy, which only glass drawn by the shader itself is read from.
     private let blank: MTLTexture
 
-    /// The frosted copy is this many times smaller than the window (`FROST_SHRINKS`).
+    /// The painting behind glass is drawn this many times smaller than the window, and larger for
+    /// clearer glass (`Pictured.Blur`).
     private static let shrinks = 8
 
     /// The pixels a point the moving scene is drawn at: enough for a painting, and less than
@@ -233,13 +237,24 @@ final class PaintedScene: @unchecked Sendable {
         encoder.endEncoding()
     }
 
-    /// The scene as it is behind glass in a `window` so many points large, drawn small.
-    func frosted(_ numbers: [Float], window: CGSize) -> CGImage? {
+    /// The scene as it is behind glass in a `window` so many points large, drawn as small as its
+    /// `blur` allows.
+    func frosted(_ numbers: [Float], blur: Pictured.Blur?, window: CGSize) -> CGImage? {
         guard numbers.count > Numbers.lights else { return nil }
+        var numbers = numbers
+        var shrinks = PaintedScene.shrinks
+        if let blur, numbers.count > Numbers.shrinks {
+            shrinks = min(max(blur.shrinks, 1), PaintedScene.shrinks)
+            numbers[Numbers.level] = blur.level
+            numbers[Numbers.shrinks] = Float(shrinks)
+            // This stands still, and rain that hangs still says nothing.
+            numbers[Numbers.rain] = 0
+            numbers[Numbers.drift] = 0
+        }
         let scale = PaintedScene.scale
         let size = CGSize(width: window.width * scale, height: window.height * scale)
-        let width = Int((size.width / CGFloat(PaintedScene.shrinks)).rounded(.up))
-        let height = Int((size.height / CGFloat(PaintedScene.shrinks)).rounded(.up))
+        let width = Int((size.width / CGFloat(shrinks)).rounded(.up))
+        let height = Int((size.height / CGFloat(shrinks)).rounded(.up))
         guard
             let target = PaintedScene.texture(
                 width: width, height: height, usage: .renderTarget, on: device),

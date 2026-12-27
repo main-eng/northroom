@@ -16,13 +16,13 @@ use crate::run::{Once, Promise, promise};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, COREWEBVIEW2_WEB_ERROR_STATUS,
-    COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_4, ICoreWebView2_8,
-    ICoreWebView2_21, ICoreWebView2Controller, ICoreWebView2Controller3,
-    ICoreWebView2CustomSchemeRegistration, ICoreWebView2Environment, ICoreWebView2Environment10,
-    ICoreWebView2EnvironmentOptions, ICoreWebView2ExecuteScriptResult,
-    ICoreWebView2WebResourceRequestedEventArgs,
+    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, COREWEBVIEW2_COLOR,
+    COREWEBVIEW2_WEB_ERROR_STATUS, COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2,
+    ICoreWebView2_4, ICoreWebView2_8, ICoreWebView2_21, ICoreWebView2Controller,
+    ICoreWebView2Controller2, ICoreWebView2Controller3, ICoreWebView2CustomSchemeRegistration,
+    ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions,
+    ICoreWebView2ExecuteScriptResult, ICoreWebView2WebResourceRequestedEventArgs,
 };
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, CapturePreviewCompletedHandler,
@@ -715,6 +715,27 @@ impl Engine {
             once.resolve(Err(error.message()));
         }
         answer
+    }
+
+    /// Whether the view leaves clear what the page does not paint, in place of white.
+    pub fn set_clear(&self, clear: bool) {
+        let paper = if clear { 0 } else { 255 };
+        // SAFETY: plain WebView2 calls on the main thread.
+        let done = unsafe {
+            self.controller
+                .cast::<ICoreWebView2Controller2>()
+                .and_then(|controller| {
+                    controller.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                        A: paper,
+                        R: paper,
+                        G: paper,
+                        B: paper,
+                    })
+                })
+        };
+        if let Err(error) = done {
+            eprintln!("html\tthe page keeps its own ground: {}", error.message());
+        }
     }
 
     /// Snapshots what the view last drew, at one pixel per CSS pixel.

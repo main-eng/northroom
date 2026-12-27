@@ -944,25 +944,77 @@ fn upload_dfg(gpu: &Gpu, table: &[[f32; 2]]) -> wgpu::TextureView {
     texture.create_view(&Default::default())
 }
 
-/// What a texture of `size` pixels in `format` reads back as: its pixels, row by row.
+/// What `commands` draw into `texture`, `size` pixels large: its pixels, row by row.
 pub fn read_back(
     gpu: &Gpu,
     texture: &wgpu::Texture,
     size: (u32, u32),
     commands: wgpu::CommandBuffer,
 ) -> Result<Vec<u8>, String> {
-    let row_bytes = (size.0 * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("model read back"),
-        size: u64::from(row_bytes) * u64::from(size.1),
+    copied(gpu, texture, &copy_buffer(gpu, size), size, commands)
+}
+
+/// A texture to draw into and the buffer it is read back through, both kept for the next frame.
+pub struct ReadBack {
+    texture: wgpu::Texture,
+    target: wgpu::TextureView,
+    buffer: wgpu::Buffer,
+    size: (u32, u32),
+}
+
+impl ReadBack {
+    pub fn new(gpu: &Gpu, size: (u32, u32), format: wgpu::TextureFormat) -> Self {
+        let texture = target(gpu, size, format);
+        Self {
+            target: texture.create_view(&Default::default()),
+            texture,
+            buffer: copy_buffer(gpu, size),
+            size,
+        }
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// What to draw into.
+    pub fn target(&self) -> &wgpu::TextureView {
+        &self.target
+    }
+
+    /// What `commands` drew into the target, row by row.
+    pub fn read(&self, gpu: &Gpu, commands: wgpu::CommandBuffer) -> Result<Vec<u8>, String> {
+        copied(gpu, &self.texture, &self.buffer, self.size, commands)
+    }
+}
+
+/// The bytes of a row in a buffer a texture `width` pixels wide is copied to.
+fn row_bytes(width: u32) -> u32 {
+    (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+}
+
+fn copy_buffer(gpu: &Gpu, size: (u32, u32)) -> wgpu::Buffer {
+    gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("read back"),
+        size: u64::from(row_bytes(size.0)) * u64::from(size.1),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
-    });
+    })
+}
+
+fn copied(
+    gpu: &Gpu,
+    texture: &wgpu::Texture,
+    buffer: &wgpu::Buffer,
+    size: (u32, u32),
+    commands: wgpu::CommandBuffer,
+) -> Result<Vec<u8>, String> {
+    let row_bytes = row_bytes(size.0);
     let mut copy = gpu.device.create_command_encoder(&Default::default());
     copy.copy_texture_to_buffer(
         texture.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
+            buffer,
             layout: wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(row_bytes),
@@ -981,14 +1033,17 @@ pub fn read_back(
     };
     buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
     gpu.wait_for(Some(submission)).map_err(|error| error.0)?;
-    let mapped = buffer
-        .slice(..)
-        .get_mapped_range()
-        .map_err(|error| format!("read the model's picture back: {error}"))?;
     let mut pixels = Vec::with_capacity((size.0 * size.1 * 4) as usize);
-    for row in mapped.chunks(row_bytes as usize) {
-        pixels.extend_from_slice(&row[..(size.0 * 4) as usize]);
+    {
+        let mapped = buffer
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|error| format!("read the picture back: {error}"))?;
+        for row in mapped.chunks(row_bytes as usize) {
+            pixels.extend_from_slice(&row[..(size.0 * 4) as usize]);
+        }
     }
+    buffer.unmap();
     Ok(pixels)
 }
 

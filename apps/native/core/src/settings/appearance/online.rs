@@ -3,6 +3,7 @@
 
 use super::Settings;
 use crate::settings::page::{SkinPicture, SkinTile};
+use crate::skin::glass::Glass;
 use crate::skin::library::{self, Entry};
 use crate::skin::share::{self, Arrived};
 use crate::skin::{Skin, STRENGTH};
@@ -108,6 +109,8 @@ impl Settings {
             terminal: Default::default(),
             picture: Some(SkinPicture::Library(side.preview.clone())),
             strength: STRENGTH,
+            // The list says nothing of it.
+            glass: Glass::PLAIN,
             coming: self
                 .coming
                 .as_ref()

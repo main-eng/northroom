@@ -20,7 +20,7 @@ pub const SIZE: (f32, f32) = (256.0, 20.0);
 const TRACK: (f32, f32, f32, f32) = (0.0, 7.0, 217.0, 6.0);
 const HANDLE: f32 = 12.0;
 
-/// The value changed during a drag, 0 to 100 in whole steps.
+/// The value changed during a drag, in whole steps.
 pub struct Moved(pub f64);
 /// The drag ended.
 pub struct Released;
@@ -28,6 +28,8 @@ pub struct Released;
 #[derive(Clone)]
 pub struct Slider {
     pub value: f64,
+    /// What it holds at the end of its track.
+    most: f64,
     pub frame: Bounds<Pixels>,
     dragging: bool,
 }
@@ -36,9 +38,10 @@ impl EventEmitter<Moved> for Slider {}
 impl EventEmitter<Released> for Slider {}
 
 impl Slider {
-    pub fn new(value: f64) -> Self {
+    pub fn new(value: f64, most: f64) -> Self {
         Self {
             value,
+            most,
             frame: Bounds::default(),
             dragging: false,
         }
@@ -53,7 +56,7 @@ impl Slider {
     fn drag(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let x = f32::from(at.x - self.frame.origin.x);
         let share = (x - TRACK.0 - HANDLE / 2.0) / (TRACK.2 - HANDLE);
-        let next = nr_slider_value(f64::from(share));
+        let next = nr_slider_value(f64::from(share), self.most);
         if next != self.value {
             self.value = next;
             cx.emit(Moved(next));
@@ -66,7 +69,8 @@ impl Slider {
         let (left, down, wide, tall) = TRACK;
         let track = frame(x + left, y + down, wide, tall);
         // The handle's centre stays half a handle in from each end of the track.
-        let centre = x + left + HANDLE / 2.0 + (wide - HANDLE) * self.value as f32 / 100.0;
+        let share = (self.value / self.most) as f32;
+        let centre = x + left + HANDLE / 2.0 + (wide - HANDLE) * share;
         rounded(window, track, color(Token::Field), tall / 2.0);
         window.paint_quad(
             gpui::fill(

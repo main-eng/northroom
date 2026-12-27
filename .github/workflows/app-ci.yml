@@ -277,6 +277,11 @@ jobs:
       - name: Run the tests
         run: cargo test --locked -j 4 --workspace --no-fail-fast
 
+      - name: Test that a live page is clear on the glass
+        # WebKitGTK draws nothing without a display. The other systems' run is with the tests above.
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: xvfb-run -a cargo test --locked -j 4 -p webhost --test clear_page
+
       - name: Test the scribe's program
         # With its speech engine, which builds transcribe.cpp from source with the runner's CMake.
         # Only on a Mac, the one platform that has a microphone in this shell yet (ADR-0022).

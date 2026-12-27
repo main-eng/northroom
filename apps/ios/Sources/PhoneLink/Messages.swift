@@ -481,15 +481,32 @@ public struct Pictured: Codable, Equatable, Sendable {
     public var worst: String
     /// The numbers the scene's shader reads. The first eight are the phone's own to fill in.
     public var scene: [Float]
+    /// How the glass blurs; none from a computer whose glass is always as frosted as it gets.
+    public var blur: Blur?
+
+    /// The blur of the painting behind glass, as the scene's shader reads it.
+    public struct Blur: Codable, Equatable, Sendable {
+        /// How small a copy of the painting it is drawn from: 0 is the painting itself.
+        public var level: Float
+        /// How many times smaller than the window it is drawn.
+        public var shrinks: Int
+
+        public init(level: Float, shrinks: Int) {
+            self.level = level
+            self.shrinks = shrinks
+        }
+    }
 
     public init(
-        picture: String, depth: String? = nil, night: String? = nil, worst: String, scene: [Float]
+        picture: String, depth: String? = nil, night: String? = nil, worst: String, scene: [Float],
+        blur: Blur? = nil
     ) {
         self.picture = picture
         self.depth = depth
         self.night = night
         self.worst = worst
         self.scene = scene
+        self.blur = blur
     }
 }
 

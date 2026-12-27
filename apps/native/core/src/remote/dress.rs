@@ -7,7 +7,8 @@
 //! one keeps it, and asks for nothing twice.
 
 use super::protocol::{Dress, Look, Looks, Pictured, Piece, Stamp};
-use crate::scene::{Air, Pixels, Stage};
+use crate::scene::sent::Blur;
+use crate::scene::{Air, Pixels, Pressed, Stage};
 use crate::settings::appearance::{Choice, Settings};
 use crate::skin::{FaceRole, ShownScene, Skin};
 use crate::theme::{derive, oklch_to_srgb8, Mode, OnGlass, Theme, Token};
@@ -297,9 +298,10 @@ fn look_of(
     let heading = chosen
         .and_then(|chosen| chosen.face(FaceRole::Heading))
         .and_then(|face| art.file(&face));
-    let pictured = picture
-        .zip(scene)
-        .map(|(picture, (_, scene))| pictured(picture, &scene, &theme, art));
+    let pictured = picture.zip(scene).map(|(picture, (chosen, scene))| {
+        let made = Pressed::from(&settings.glass_of(chosen));
+        pictured(picture, &scene, &theme, made, art)
+    });
     let mut look = Look::of(&theme);
     look.dress = Some(Dress {
         colors: colors(&theme, pictured.is_some()),
@@ -309,7 +311,13 @@ fn look_of(
     Some(look)
 }
 
-fn pictured(picture: String, scene: &ShownScene, theme: &Theme, art: &mut Shelf) -> Pictured {
+fn pictured(
+    picture: String,
+    scene: &ShownScene,
+    theme: &Theme,
+    made: Pressed,
+    art: &mut Shelf,
+) -> Pictured {
     let painted = &scene.painted;
     let night = painted.night.as_deref().and_then(|night| art.file(night));
     let air = Air {
@@ -328,6 +336,7 @@ fn pictured(picture: String, scene: &ShownScene, theme: &Theme, art: &mut Shelf)
         edge,
         veil: theme.token(Token::Scene).1 as f32,
         holds: theme.glass_holds(),
+        glass: made,
         ..Stage::default()
     };
     let worst = theme.veil.map_or(theme.background, |veil| veil.ground);
@@ -335,6 +344,7 @@ fn pictured(picture: String, scene: &ShownScene, theme: &Theme, art: &mut Shelf)
         worst: hex(oklch_to_srgb8(worst)),
         depth: painted.depth.as_deref().and_then(|depth| art.depth(depth)),
         scene: crate::scene::sent::at_rest(&air, night.is_some(), glass),
+        blur: Blur::of(made),
         picture,
         night,
     }

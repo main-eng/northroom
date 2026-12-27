@@ -110,6 +110,22 @@ struct ThemeTests {
         #expect(painting.scene.picture.width == 8192 && painting.scene.picture.height == 48)
     }
 
+    /// Clear glass shows the painting's lines, which a small copy has none of.
+    @Test func theClearerTheGlassTheLargerThePaintingBehindIt() async throws {
+        let (here, shader) = try (keep(picture(40, 80)), keep(shader))
+        defer { forget(here, shader) }
+        let scene = try #require(await Gallery().painting(pictured(here), shader: shader)).scene
+        let numbers = [Float](repeating: 0, count: 212)
+        let window = CGSize(width: 40, height: 80)
+        func wide(_ blur: Pictured.Blur?) -> Int? {
+            scene.frosted(numbers, blur: blur, window: window)?.width
+        }
+        #expect(wide(nil) == 10, "a computer from before says nothing")
+        #expect(wide(.init(level: 5.2, shrinks: 8)) == 10)
+        #expect(wide(.init(level: 0, shrinks: 1)) == 80)
+        #expect(wide(.init(level: 0, shrinks: 0)) == 80, "a computer may say anything")
+    }
+
     @Test func aPaintingThatIsNotMadeLeavesTheLast() async throws {
         let (here, shader) = try (keep(picture(40, 80)), keep(shader))
         defer { forget(here, shader) }

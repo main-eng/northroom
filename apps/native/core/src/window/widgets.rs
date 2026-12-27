@@ -26,8 +26,8 @@ pub const DOWN: u16 = 32;
 pub const LEAST: (u16, u16) = (6, 5);
 /// What a new pin takes where there is room: a third of Home by a half.
 const NEW: (u16, u16) = (16, 16);
-/// The points between two widgets, as the person has it: at first what is between the window's
-/// panes, whose glass is drawn by this too (`kit::scene`), and never more than the most.
+/// The points between two widgets, as the person has it, and never more than the most: at first
+/// what is between the window's panes in a theme that says nothing of it (`skin::glass`).
 pub const SPACE: u16 = 8;
 pub const MOST_SPACE: u16 = 48;
 /// What one press on the spacing's buttons changes it by.

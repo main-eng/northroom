@@ -11,6 +11,7 @@
 //! ```
 
 use super::{accent_color, accent_for_color, well_formed, ThemeChoice, NEUTRAL};
+use crate::skin::glass;
 use crate::theme::Mode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -257,6 +258,12 @@ pub struct Changes {
     /// How much of the theme's picture shows, 0 to 100.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picture: Option<f64>,
+    /// What the person changed of its glass.
+    #[serde(
+        deserialize_with = "glass::read",
+        skip_serializing_if = "glass::Named::is_empty"
+    )]
+    pub glass: glass::Named,
     /// The shipped skin whose style it wears in place of its own (`skin::Described::style`), or
     /// empty for none.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -296,7 +303,7 @@ impl Changes {
     pub fn count(&self) -> usize {
         let whole = [self.picture.is_some(), self.style.is_some()];
         let whole = whole.into_iter().filter(|changed| *changed).count();
-        self.light.count() + self.dark.count() + whole
+        self.light.count() + self.dark.count() + self.glass.count() + whole
     }
 }
 

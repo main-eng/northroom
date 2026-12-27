@@ -449,8 +449,12 @@ impl Settings {
                 ));
                 (View::Swatch(swatch), size)
             }
-            Control::Slider { action, value } => {
-                let slider = cx.new(|_| Slider::new(value));
+            Control::Slider {
+                action,
+                value,
+                most,
+            } => {
+                let slider = cx.new(|_| Slider::new(value, most));
                 self.events.push(cx.subscribe_in(
                     &slider,
                     window,

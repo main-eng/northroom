@@ -14,6 +14,7 @@
 pub mod art;
 pub mod daylight;
 pub mod fonts;
+pub mod glass;
 pub mod icon;
 pub mod library;
 pub mod picture;
@@ -258,6 +259,12 @@ pub struct Described {
     /// How much of the picture shows, 0 to 100.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strength: Option<f64>,
+    /// How the window's panes stand on its picture.
+    #[serde(
+        deserialize_with = "glass::read",
+        skip_serializing_if = "glass::Named::is_empty"
+    )]
+    pub glass: glass::Named,
     #[serde(skip_serializing_if = "Colors::is_empty")]
     pub light: Colors,
     #[serde(skip_serializing_if = "Colors::is_empty")]
@@ -498,6 +505,19 @@ impl Skin {
             .filter(|strength| strength.is_finite())
             .unwrap_or(STRENGTH)
             .clamp(0.0, 100.0)
+    }
+
+    /// Its glass when the person has changed none of it.
+    pub fn glass(&self) -> glass::Glass {
+        self.described.glass.over(glass::Glass::PLAIN)
+    }
+
+    /// Whether the window's panes stand as glass over its picture.
+    pub fn has_glass(&self) -> bool {
+        [Mode::Light, Mode::Dark]
+            .into_iter()
+            .filter_map(|mode| self.picture(mode))
+            .any(|path| is_scene(&path))
     }
 
     pub fn colors(&self, mode: Mode) -> &Colors {
@@ -830,17 +850,16 @@ pub fn shown_scene() -> ShownScene {
 }
 
 /// Whether the picture at `path` shows as a living scene with the window's panes as glass over
-/// it (`crate::scene`). An animation keeps its own frames, and off a Mac there is no layer to
-/// draw a scene in, so both show behind the window's veil.
+/// it (`crate::scene`). An animation keeps its own frames, so it shows behind the window's veil.
 pub fn is_scene(path: &Path) -> bool {
-    cfg!(target_os = "macos") && !is_gif(path) && !SCENE_REFUSED.load(Ordering::Relaxed)
+    !is_gif(path) && !SCENE_REFUSED.load(Ordering::Relaxed)
 }
 
 /// Whether this computer turned out not to draw scenes. It is not asked again until the app is
 /// opened anew.
 static SCENE_REFUSED: AtomicBool = AtomicBool::new(false);
 
-/// This computer draws no scene. The picture shows as it does off a Mac from now on, behind the
+/// This computer draws no scene. The picture shows as a GIF does from now on, behind the
 /// veil measured for it sharp, or text would stand on more of it than it can be read over.
 pub(crate) fn refuse_scenes() {
     SCENE_REFUSED.store(true, Ordering::Relaxed);

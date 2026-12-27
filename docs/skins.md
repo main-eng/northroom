@@ -60,7 +60,8 @@ Try High Contrast for stronger separation between panels, Graphite for a neutral
 or Newsprint for warmer paper.
 
 **Customize**, beside the theme in use, opens the settings of that theme: how much of its
-picture shows, its borders and sounds, and the colours of the mode shown. Switch between
+picture shows, how blurred it is behind the glass, the space round the panes, its sounds, and
+the colours of the mode shown. Switch between
 **Light** and **Dark** there to adjust the two modes independently. While a theme of colours is
 on, each mode can have one of its own: Newsprint during the day and Graphite at night.
 **Themes** goes back to the grid.
@@ -136,6 +137,7 @@ each: their colours, and a picture, materials or frames of their own.
   "keywords": "castle bridge lake night",
   "picture": "scenes/night.svg",
   "strength": 90,
+  "glass": { "blur": 100, "spacing": 8, "corners": 12, "solid": 0 },
   "materials": { "titleBar": "materials/stone.svg", "sidebar": "materials/oak.svg" },
   "frames": {
     "titleBar": "frames/studs.svg",
@@ -182,6 +184,16 @@ each: their colours, and a picture, materials or frames of their own.
   Programs still receive the exact terminal colours you picked.
 - **`strength`** (0 to 100) controls how much of the picture shows in open areas. Moving the
   Picture slider overrides this value.
+- **`glass`** is how the window's panes stand on the picture. Each value works by itself:
+  - `blur` (0 to 100): 100 is frosted, 0 shows the picture sharp through the pane.
+  - `spacing` (0 to 24): the points between two panes, and nearly as many to the window's edge.
+    At 0 the panes touch and reach the edges.
+  - `corners` (0 to 24): how far a pane's corners are rounded, in points.
+  - `solid` (0 to 100): how much of the picture the glass hides beyond what its text needs. 100
+    shows none of it.
+
+  **Blur** and **Spacing** in Customize change the first two for you alone.
+
 - **`keywords`** are words for what the picture shows, with spaces between them. Typing one
   in Settings ▸ Appearance finds the skin, as its name and its collection do.
 - Every file is named from the skin's folder, and a name that leads out of it (`../x`, `/x`)
@@ -189,7 +201,7 @@ each: their colours, and a picture, materials or frames of their own.
 
 ## A living picture
 
-On a Mac the window is glass over one picture. The sidebar, the open file, the terminal, the
+The window is glass over one picture. The sidebar, the open file, the terminal, the
 message box, menus and widgets are panes of frosted glass, each taking the light of what is
 behind it. Between and beside them the picture is as sharp as it was painted.
 
@@ -225,13 +237,13 @@ behind it. Between and beside them the picture is as sharp as it was painted.
 
 Numbers out of range are held to what still draws well. A scene is numbers and colours, never
 code. The picture stops moving when the window is not the active one, when the system asks for
-reduced motion and when **Motion** is off in **Customize**. On Linux and Windows the
-same picture shows still, behind a plain veil. A paired iPhone shows the scene on its Home, and the
-skin's glass, colours and heading face everywhere.
+reduced motion and when **Motion** is off in **Customize**. It is the same on a Mac, Windows and
+Linux; a computer without a graphics processor shows it still. A paired iPhone shows the scene on
+its Home, and the skin's glass, colours and heading face everywhere.
 
 The glass gives the picture behind it fuller colour, most where it is nearly grey, since its tint
 takes colour away again. It thickens until body text keeps 7:1 against the brightest or the darkest
-fiftieth of the picture, and grey text 4.5:1. What `scene` adds to the picture, a lamp's glow or
+fiftieth of the picture, and grey text 4.5:1, however blurred or clear it is. What `scene` adds to the picture, a lamp's glow or
 mist, is never brighter or darker than that behind a pane. A picture without blown-out whites in
 the dark theme, or deep blacks in the light one, keeps the glass clearer.
 
@@ -254,7 +266,7 @@ are offered there, so one of your own needs none.
 - **`weight`** is the weight of the heading face. **`light`** and **`dark`** are its colours, where
   the theme's own do not read well there.
 
-## GIFs and borders
+## GIFs
 
 Choose **From a picture…** and select a GIF to make a looping wallpaper. Turn **Motion** off to
 keep the first frame. The desktop app plays the loop in open areas, keeping the first frame
@@ -265,14 +277,8 @@ The player reads one frame ahead. For animation, keep the GIF within 32 MiB, 409
 either side and 8,847,360 pixels in total. A larger GIF can still supply a static picture.
 The loop repeats for as long as it is visible, with a minimum frame delay of 33 ms.
 
-**Borders** controls the bottom of the title bar and the right edge of the sidebar.
-**From the theme** keeps the artwork, fitting the panel to the waves on water themes.
-**Fitted wave** and **Moving wave** give any theme the same curved edge. **Off** hides the
-two edges and leaves the divider above sessions alone. **Edge light** adds a moving highlight.
-Reduce Motion keeps the wave and highlight still.
-
-These choices stay with the person across themes. Sharing a skin includes its GIF and leaves
-the recipient's motion and border preferences in place.
+**Motion** stays with the person across themes. Sharing a skin includes its GIF and leaves the
+recipient's choice in place.
 
 ## The picture
 
@@ -284,7 +290,7 @@ For a day and night pair, set `light.picture` and `dark.picture` separately and 
 the same in both, so one `depth` serves them and **Daylight** can pass one into the other. Put the subject right of centre: the sidebar and
 the open file cover the left. Leave room at the edges for narrow windows.
 
-A GIF, and any picture on Linux and Windows, shows behind a plain veil: at the chosen strength
+A GIF shows behind a plain veil: at the chosen strength
 on an empty tab and beside words, and at a fifth of it or less behind them.
 
 ## Materials

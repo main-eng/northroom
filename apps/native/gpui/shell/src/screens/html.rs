@@ -320,13 +320,7 @@ impl Html {
         if self.failed.is_some() || self.carried != Carried::REST {
             return None;
         }
-        #[cfg(target_os = "macos")]
         let frame = self.stands(window);
-        #[cfg(not(target_os = "macos"))]
-        let frame = {
-            let _ = window;
-            self.frame
-        };
         notice.update(cx, |notice, cx| notice.place(frame, cx));
         Some(notice.clone())
     }
@@ -511,27 +505,26 @@ impl Stack {
     }
 }
 
-/// What is behind a page that lets something through: Home itself for a background of the
-/// person's `own`, unless the scene is there already, else the theme's panel.
-#[cfg(target_os = "macos")]
-fn behind(own: bool, glass: bool) -> [f64; 3] {
-    let ground = kit::theme::stated(match own && !glass {
-        true => kit::theme::Token::Ground,
-        false => kit::theme::Token::Panel,
-    });
-    [ground.r, ground.g, ground.b].map(f64::from)
+/// What a page stands on, whatever draws it.
+struct Stands {
+    /// Its corners, in points.
+    radius: f32,
+    /// What is behind a page that lets something through: Home itself for a background of the
+    /// person's own, unless the scene is there already, else the theme's panel. `None` where that
+    /// is the scene, which shows.
+    behind: Option<kit::theme::Token>,
+    /// Whether the page leaves clear what it does not paint.
+    clear: bool,
 }
 
-/// Lays the scene's glass under a pinned page in `frame`, standing as `stance` says.
-#[cfg(target_os = "macos")]
-fn lay_glass(frame: Bounds<Pixels>, stance: kit::hosted::Stance, window: &Window) {
+/// `frame` as large and as low as `stance` has it, but for how it is turned.
+fn stood(frame: Bounds<Pixels>, stance: kit::hosted::Stance) -> Bounds<Pixels> {
     let grown = gpui::size(
         frame.size.width * stance.scale as f32,
         frame.size.height * stance.scale as f32,
     );
     let middle = frame.center() + gpui::point(gpui::px(0.0), gpui::px(stance.drop as f32));
-    let pane = Bounds::centered_at(middle, grown);
-    kit::scene::turned_pane(window, pane, kit::scene::RADIUS, stance.tilt as f32);
+    Bounds::centered_at(middle, grown)
 }
 
 /// What `page` shows, for a check: its text, how far down it is scrolled, the colours of its
@@ -584,10 +577,7 @@ impl Html {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let bounds = self.shows(self.frame);
-            window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-                self.drawn.paint(self.frame, window);
-            });
+            self.draw(window);
             if !self.drawn.shown.ready.get() {
                 return;
             }
@@ -597,7 +587,6 @@ impl Html {
 
     /// Where the page is: over a skin's scene it stands as a pane does, but a pinned one is given
     /// a place that is already clear of the others.
-    #[cfg(target_os = "macos")]
     fn stands(&self, window: &Window) -> Bounds<Pixels> {
         match self.showing {
             Showing::Widget { .. } => self.frame,
@@ -605,41 +594,76 @@ impl Html {
         }
     }
 
-    /// Places the web view. Over a skin's scene a pinned page is clear where it paints nothing, so
-    /// it is on glass. A pinned page has round corners either way.
-    #[cfg(target_os = "macos")]
-    fn place_host(&self, window: &Window) {
+    /// Lays the scene's glass under a page that stands on it, and says what the page is over. Over
+    /// a skin's scene a pinned page is clear where it paints nothing, so it is on glass. A pinned
+    /// page has round corners either way.
+    fn stand(&self, frame: Bounds<Pixels>, window: &Window) -> Stands {
         let glass = kit::scene::live();
         let on = match &self.showing {
             Showing::Widget { background, .. } => Some(background),
             Showing::Tab { .. } => None,
         };
-        let pinned = on.is_some();
-        let frame = self.stands(window);
-        let Carried {
-            stance,
-            within,
-            lifted,
-        } = self.carried;
+        let Carried { stance, lifted, .. } = self.carried;
         // Said without a scene too: the themes' tiles draw the panes of any (`kit::miniature`).
         if on.is_some_and(Background::on_glass) {
-            lay_glass(self.shows(frame), stance, window);
+            let pane = stood(self.shows(frame), stance);
+            kit::scene::floating_pane(window, pane, stance.tilt as f32);
         }
-        let clear = glass && pinned && !lifted;
+        let pinned = on.is_some();
         let own = matches!(on, Some(Background::Own(_)));
-        let radius = if glass || pinned {
-            kit::scene::RADIUS
-        } else {
-            0.0
+        let behind = match own && !glass {
+            true => kit::theme::Token::Ground,
+            false => kit::theme::Token::Panel,
         };
-        let mut host = self.stack.host.borrow_mut();
-        host.shape(f64::from(radius), clear, behind(own, glass));
-        match within {
-            Some(within) => host.stand_cut(frame, within, window),
-            None => host.stand(frame, stance, window),
+        Stands {
+            radius: match (pinned, glass) {
+                (true, _) => kit::scene::corners(),
+                (false, true) => kit::scene::standing_corners(),
+                (false, false) => 0.0,
+            },
+            behind: (!glass || !pinned || lifted).then_some(behind),
+            clear: pinned && (glass || own),
         }
-        self.page.set_clear(pinned && (glass || own));
+    }
+
+    /// Places the web view, standing as `stand` says.
+    #[cfg(target_os = "macos")]
+    fn place_host(&self, window: &Window) {
+        let frame = self.stands(window);
+        let Stands {
+            radius,
+            behind,
+            clear,
+        } = self.stand(frame, window);
+        let ground = kit::theme::stated(behind.unwrap_or(kit::theme::Token::Panel));
+        let ground = [ground.r, ground.g, ground.b].map(f64::from);
+        let mut host = self.stack.host.borrow_mut();
+        host.shape(f64::from(radius), behind.is_none(), ground);
+        match self.carried.within {
+            Some(within) => host.stand_cut(frame, within, window),
+            None => host.stand(frame, self.carried.stance, window),
+        }
+        self.page.set_clear(clear);
         self.page.draw_at(f64::from(kit::zoom::now()));
+    }
+
+    /// Draws the page's last picture, standing as `stand` says. A picture is not turned.
+    #[cfg(not(target_os = "macos"))]
+    fn draw(&self, window: &mut Window) {
+        let frame = self.stands(window);
+        let Stands {
+            radius,
+            behind,
+            clear,
+        } = self.stand(frame, window);
+        let shows = stood(self.shows(frame), self.carried.stance);
+        if let Some(behind) = behind {
+            let ground = kit::theme::stated(behind);
+            kit::draw::rounded(window, shows, kit::display::shown(ground), radius);
+        }
+        self.page.set_clear(clear);
+        let whole = stood(frame, self.carried.stance);
+        self.drawn.paint(frame, (whole, shows), radius, window);
     }
 
     /// Forwards presses, drags, releases and scrolls over the page to its web view. A press
@@ -1072,8 +1096,15 @@ pub mod drawn {
             self.shown.image.borrow().clone()
         }
 
-        /// Sizes the page to `frame` and draws its last snapshot there.
-        pub fn paint(&self, frame: Bounds<Pixels>, window: &mut Window) {
+        /// Sizes the page to `frame` and draws its last snapshot over `whole`, as much of it as is
+        /// in `shows`, with corners round by `radius`.
+        pub fn paint(
+            &self,
+            frame: Bounds<Pixels>,
+            (whole, shows): (Bounds<Pixels>, Bounds<Pixels>),
+            radius: f32,
+            window: &mut Window,
+        ) {
             self.shown.frame.set(frame);
             self.shown.page.resize(
                 f32::from(frame.size.width).round() as u32,
@@ -1083,7 +1114,8 @@ pub mod drawn {
                 let _ = window.drop_image(image);
             }
             if let Some(image) = self.shown.image.borrow().clone() {
-                let _ = window.paint_image(frame, frame, Default::default(), image, 0, false);
+                let round = gpui::Corners::all(gpui::px(radius));
+                let _ = window.paint_image(shows, whole, round, image, 0, false);
                 self.shown.painted.set(true);
             }
         }

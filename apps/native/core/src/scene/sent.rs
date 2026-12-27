@@ -4,7 +4,7 @@
 //! the time and the pixels a point. It frosts a small copy as this computer does (`frost`) and
 //! lays its glass over that itself, so it is told of no panes.
 
-use super::{eased, numbered, Air, Moment, Pixels, Stage};
+use super::{eased, numbered, Air, Moment, Pixels, Pressed, Stage, GLASS_AT, MOST_SHRINKS};
 use serde::Serialize;
 use std::sync::OnceLock;
 
@@ -49,14 +49,40 @@ pub fn shader() -> Option<&'static Shader> {
         .as_ref()
 }
 
+/// The least a copy eight times smaller than the window is blurred: less leaves the picture's lines
+/// thinner than its pixels, which then shows as steps.
+const LEAST_LEVEL_SMALL: f32 = 3.0;
+
+/// How the picture is blurred behind the glass, as the shader reads it: how small a copy of the
+/// picture it is drawn from, and how many times smaller than the window it is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Blur {
+    level: f32,
+    shrinks: u32,
+}
+
+impl Blur {
+    pub fn of(glass: Pressed) -> Self {
+        Self {
+            level: glass.level(),
+            shrinks: glass.shrinks(),
+        }
+    }
+}
+
 /// The numbers of a scene with `air` in it, `both` pictures of a day that passes into its night
-/// showing, under the glass that `glass` says: its tint, its edge, its veil and what it holds.
+/// showing, under the glass that `glass` says: its tint, its edge, its veil and what it holds. A
+/// phone whose app came before `Blur` draws the frosted copy eight times smaller whatever they
+/// say, so they say that, and as much blur as so small a copy needs.
 pub fn at_rest(air: &Air, both: bool, glass: Stage) -> Vec<f32> {
     let stage = Stage {
         scale: 1.0,
         ..glass
     };
-    numbered((0, 0), air, both, &stage, Moment::default()).to_vec()
+    let mut numbers = numbered((0, 0), air, both, &stage, Moment::default());
+    numbers[GLASS_AT] = numbers[GLASS_AT].max(LEAST_LEVEL_SMALL);
+    numbers[GLASS_AT + 1] = MOST_SHRINKS as f32;
+    numbers.to_vec()
 }
 
 /// `depth` as the shader reads it (`eased`), as a PNG.
@@ -97,7 +123,7 @@ mod tests {
             tint: [0.1, 0.2, 0.3, 0.8],
             edge: [1.0, 1.0, 1.0, 0.2],
             veil: 0.1,
-            holds: [0.0, 0.3],
+            holds: [0.0, 0.3, 0.1],
             ..Stage::default()
         };
         let numbers = at_rest(&air, false, glass);
@@ -106,7 +132,23 @@ mod tests {
         assert_eq!(numbers[32..40], [0.1, 0.2, 0.3, 0.1, 1.0, 1.0, 1.0, 0.2]);
         // No panes and no lights, and how opaque the glass's tint is.
         assert_eq!(numbers[72..75], [0.0, 0.0, 0.8]);
-        assert_eq!(numbers[numbers.len() - 4..], [0.0, 0.3, 0.0, 0.0]);
+        assert_eq!(numbers[204..], [0.0, 0.3, 0.1, 0.0, 5.2, 8.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_phone_that_draws_only_the_small_copy_is_told_so_and_another_how_clear_the_glass_is() {
+        let clear = Pressed {
+            blur: 0.0,
+            shadow: 0.0,
+        };
+        let glass = Stage {
+            glass: clear,
+            ..Stage::default()
+        };
+        let numbers = at_rest(&Air::default(), false, glass);
+        assert_eq!(numbers[GLASS_AT..], [LEAST_LEVEL_SMALL, 8.0, 0.0, 0.0]);
+        let blur = serde_json::to_value(Blur::of(clear)).expect("words");
+        assert_eq!(blur, serde_json::json!({ "level": 0.0, "shrinks": 1 }));
     }
 
     #[test]

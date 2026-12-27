@@ -612,8 +612,7 @@ impl Shown {
             ),
         );
         let corner = bounds.origin + point(px(shown.left as f32), px(0.0));
-        let glass = kit::scene::inset(window, screen);
-        kit::scene::pane(window, glass, kit::scene::RADIUS);
+        let glass = kit::scene::stand(window, screen);
         self.sheet = bounds.intersect(&glass);
         // What scrolls ends at the glass, inside its rim, not in the gap round it.
         let rim = if kit::scene::live() { 1.0 } else { 0.0 };

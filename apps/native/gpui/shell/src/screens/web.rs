@@ -575,7 +575,7 @@ impl Web {
     /// Places the web view at `page`, its corners following its pane's over a skin's scene.
     fn place_page(&mut self, page: Bounds<Pixels>, window: &Window) {
         let corners = if kit::scene::live() {
-            f64::from(kit::scene::RADIUS) - IN_GLASS
+            (f64::from(kit::scene::standing_corners()) - IN_GLASS).max(0.0)
         } else {
             0.0
         };

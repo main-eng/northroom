@@ -389,7 +389,8 @@ A computer from 1.16.0 or before sends the five colours alone.
       "picture": "56157e0a05ea28bd0a30262a13d114a7",
       "depth": "93042ae5ae572efc43091f3e8d4bb5d7",
       "worst": "#c9c2b3",
-      "scene": [0, 0, 0, 0, 0, 0, 0, 1]
+      "scene": [0, 0, 0, 0, 0, 0, 0, 1],
+      "blur": { "level": 5.2, "shrinks": 8 }
     },
     "heading": "f4d83d34d1f6c741193e4acf4b3dff95"
   }
@@ -403,7 +404,9 @@ A computer from 1.16.0 or before sends the five colours alone.
   same place by `night`. `worst` is the glass where the picture makes it worst for text, for a colour
   that is to be read on it. `scene` is the numbers the shader reads at buffer 0. The device writes the
   first eight: its size and the picture's in pixels, the pointer (the phone's tilt), the time in
-  seconds and the scale; what the rest say is in `scene::sent`.
+  seconds and the scale; what the rest say is in `scene::sent`. `blur` is how the picture is blurred
+  behind the glass: `shrinks` is how many times smaller than the window the device draws that copy,
+  and it writes both over numbers 208 and 209 as it does. Without `blur` it is eight times smaller.
 - `heading`: the face of headings, a font file.
 - `mode`: `light` or `dark` when the person chose one on the computer or left it to the sun there, for
   the device to keep to. Without it the device follows its own.

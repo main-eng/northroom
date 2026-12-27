@@ -581,6 +581,9 @@ pub struct Script {
     /// `NR_BLOCK` and `NR_TEXT`: the page block a step acts on and the text it sets.
     pub block: usize,
     pub text: String,
+    /// `NR_SCENE=painted`: a Mac's shell paints a theme's scene itself, as Windows and Linux have
+    /// it do (`kit::scene`).
+    pub paints_scene: bool,
     pub terminal: TerminalSettings,
 }
 
@@ -610,6 +613,7 @@ impl Script {
                 .and_then(|block| block.parse().ok())
                 .unwrap_or(0),
             text: set("NR_TEXT").unwrap_or_default(),
+            paints_scene: set("NR_SCENE").as_deref() == Some("painted"),
             terminal: TerminalSettings {
                 drag: numbers("NR_TERM_DRAG"),
                 paste: set("NR_TERM_PASTE")

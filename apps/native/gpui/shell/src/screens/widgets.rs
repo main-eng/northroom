@@ -63,25 +63,20 @@ pub(super) fn skin_script(background: &Background) -> String {
     }
     let _ = write!(
         script,
-        "root.setAttribute('data-nr-widget',''); ({GROUND})({}, {}); return null; }})()",
-        serde_json::json!(ground_of(background, glass)),
-        serde_json::json!(under(background))
+        "root.setAttribute('data-nr-widget',''); ({GROUND})({}); return null; }})()",
+        serde_json::json!(ground_of(background, glass))
     );
     script
 }
 
 /// Has the page stand on the CSS background it is given in place of its own, or on its own again
-/// when that is null. With a colour `under` it, that is the page's and the background is laid
-/// over it, behind everything on the page. A sheet of the app's does it, so what the page says of
-/// itself is not lost.
-const GROUND: &str = "(ground, under) => { const kept = window.__nrGround;\
+/// when that is null. A sheet of the app's does it, so what the page says of itself is not lost.
+const GROUND: &str = "(ground) => { const kept = window.__nrGround;\
     const others = document.adoptedStyleSheets.filter((sheet) => sheet !== kept);\
     if (ground === null) { document.adoptedStyleSheets = others; return }\
     const sheet = new CSSStyleSheet();\
     sheet.insertRule(':root {}'); sheet.insertRule('body { background: none !important }', 1);\
-    sheet.cssRules[0].style.setProperty('background', under ?? ground, 'important');\
-    if (under !== null) { sheet.insertRule(':root::before { content: \"\" !important; display: block !important; position: fixed !important; inset: 0 !important; z-index: -2147483648 !important; pointer-events: none !important }', 2);\
-        sheet.cssRules[2].style.setProperty('background', ground, 'important') }\
+    sheet.cssRules[0].style.setProperty('background', ground, 'important');\
     window.__nrGround = sheet; document.adoptedStyleSheets = [...others, sheet] }";
 
 /// `token`'s colour as CSS.
@@ -89,13 +84,6 @@ fn css(token: Token) -> String {
     let color = kit::theme::stated(token);
     let [r, g, b] = [color.r, color.g, color.b].map(|part| (part * 255.0).round() as u8);
     format!("#{r:02x}{g:02x}{b:02x}")
-}
-
-/// Home's ground, for a background of the person's own that lets something through. On a Mac Home
-/// itself is behind the page (`html::behind`); elsewhere a page's picture is taken over white.
-fn under(background: &Background) -> Option<String> {
-    let lets_through = matches!(background, Background::Own(_)) && !cfg!(target_os = "macos");
-    lets_through.then(|| css(Token::Ground))
 }
 
 /// The CSS a page's own ground gives way to; `None` where the page keeps its own.
@@ -1433,7 +1421,7 @@ impl Widgets {
         for bounds in around(self.tab.bounds(), hand) {
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 let line = color(Token::Foreground).alpha(0.45);
-                stroke(window, edge, line, kit::scene::RADIUS - 1.0, 2.0);
+                stroke(window, edge, line, kit::scene::corners() - 1.0, 2.0);
             });
         }
     }
@@ -1514,10 +1502,10 @@ fn paint_edge(tile: Rect, stance: Stance, lined: bool, window: &mut Window) {
         return;
     }
     if stance == Stance::REST {
-        round_corners(tile.bounds(), kit::scene::RADIUS, window);
+        round_corners(tile.bounds(), kit::scene::corners(), window);
         if lined {
             let edge = kit::core::inset(tile.bounds(), 0.5, 0.5);
-            let radius = kit::scene::RADIUS - 0.5;
+            let radius = kit::scene::corners() - 0.5;
             stroke(window, edge, color(Token::Border), radius, 1.0);
         }
     } else if lined {
@@ -1627,7 +1615,7 @@ fn card(
     let bounds = tile.bounds();
     let shown = kit::core::inset(bounds, 0.5, 0.5);
     let edge = |value: Pixels| f64::from(value);
-    let radius = f64::from(kit::scene::RADIUS);
+    let radius = f64::from(kit::scene::corners());
     let (left, top) = (edge(shown.left()) + radius, edge(shown.top()) + radius);
     let (right, bottom) = (edge(shown.right()) - radius, edge(shown.bottom()) - radius);
     let middles = [(right, bottom), (left, bottom), (left, top), (right, top)];

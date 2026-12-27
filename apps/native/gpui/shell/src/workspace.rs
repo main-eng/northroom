@@ -72,6 +72,8 @@ pub struct Workspace {
     pub sidebar: Entity<Sidebar>,
     pub widgets: Entity<Widgets>,
     pub settings: Option<Entity<Settings>>,
+    /// The window's last frame was drawn for the themes' tiles (`open_settings_bared`).
+    bared: bool,
     pub first_run: Option<Entity<FirstRun>>,
     /// The message box a tab that shows nothing has, where a session begins.
     pub begin: Entity<Begin>,
@@ -111,6 +113,7 @@ impl Workspace {
             sidebar: sidebar.clone(),
             widgets: widgets.clone(),
             settings: None,
+            bared: false,
             first_run: None,
             begin: begin.clone(),
             begins_typing: None,
@@ -350,6 +353,9 @@ impl Workspace {
     fn sync_settings(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         match (shown, self.settings.is_some()) {
             (true, false) => {
+                if kit::scene::in_frame() && !self.bared {
+                    return self.open_settings_bared(window, cx);
+                }
                 self.take_miniature(window, cx);
                 self.settings = Some(self.made(Settings::new, window, cx));
             }
@@ -363,6 +369,22 @@ impl Workspace {
         if let Some(settings) = &self.settings {
             settings.update(cx, |settings, cx| settings.reload(window, cx));
         }
+    }
+
+    /// Opens settings once the window has drawn a frame without its scene. The tiles show each
+    /// theme's own scene under what stands on it, so the window they are taken from has none.
+    fn open_settings_bared(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = cx.entity();
+        window.defer(cx, move |window, cx| {
+            kit::scene::bared(window, cx, |window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.bared = true;
+                    workspace.sync_settings(nr_shell_view().settings, window, cx);
+                    workspace.bared = false;
+                    cx.notify();
+                });
+            });
+        });
     }
 
     /// Replaces the file view when the shown file changes: another file, another tab, or the
@@ -532,8 +554,7 @@ impl Workspace {
             |_, _, _| (),
             move |_, (), window, _| {
                 if let Some(under) = under {
-                    let glass = kit::scene::inset(window, under);
-                    kit::scene::pane(window, glass, kit::scene::RADIUS);
+                    kit::scene::stand(window, under);
                 }
             },
         )

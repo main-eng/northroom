@@ -22,6 +22,7 @@ fn tile(id: &str, name: &str, collection: &'static str, keywords: &str) -> SkinT
         needs_you: "#f0f0f0".to_owned(),
         terminal: ["#f0f0f0"; 4].map(str::to_owned),
         picture: None,
+        glass: northroom_core::skin::glass::Glass::PLAIN,
         strength: 45.0,
         coming: false,
     }

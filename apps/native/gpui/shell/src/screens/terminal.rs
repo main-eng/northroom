@@ -262,8 +262,7 @@ impl Terminal {
             return;
         }
         window.set_cursor_style(self.pointer_style(), hitbox);
-        let glass = kit::scene::inset(window, bounds);
-        kit::scene::pane(window, glass, kit::scene::RADIUS);
+        kit::scene::stand(window, bounds);
         let bounds = self.grid();
         let mut lent: NrTerminalFrame = kit::core::zeroed();
         // SAFETY: storage for one frame.

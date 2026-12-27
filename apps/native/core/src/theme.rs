@@ -198,9 +198,11 @@ pub enum TerminalColors {
 pub struct Backdrop {
     pub worst: [u8; 3],
     pub strength: f64,
-    /// It shows through the window's panes as frosted glass (`skin::is_scene`), and `worst` is
-    /// its worst spot once frosted.
+    /// It shows through the window's panes as glass (`skin::is_scene`), and `worst` is its worst
+    /// spot as that glass has it, blurred or sharp.
     pub glass: bool,
+    /// How much of it the glass hides beyond what text needs, 0 to 100 (`skin::glass`).
+    pub solid: f64,
 }
 
 /// The colours of a session's four states, each `#RRGGBB`, or empty to take the one the theme
@@ -833,13 +835,16 @@ const FINISHED_TOWARD_MUTED: f64 = 0.4;
 /// …at this share of its chroma: the same colour, calmer.
 const FINISHED_CHROMA: f64 = 0.42;
 
-/// How many steps the veil takes from the ground the person asks for to an opaque one.
-const VEIL_STEPS: u32 = 100;
+/// How finely the most of a picture that text allows is looked for.
+const VEIL_STEPS: u32 = 200;
 /// Even a picture with a dark average can have fine, bright lines between letters. Limit its
 /// contribution behind type, leaving the open scene below at the strength the person chose.
 const MAX_BEHIND_TEXT: f64 = 0.20;
-/// Frost leaves no line of the picture to run between letters, so glass lets more of it through.
-const MAX_BEHIND_GLASS: f64 = 0.46;
+/// Glass shows as much of the picture as the text on it allows, and the slider is a share of that.
+/// Where text allows less than this, the slider is a share of this, so that a skin of its usual
+/// strength still shows all that is allowed. No spot is lighter or darker than the one text was
+/// checked over: the scene holds it to that (`Theme::glass_holds`).
+const ASKED_OF_GLASS: f64 = 0.46;
 /// The title bar's own ground over the veil, so the tabs read a shade apart from what they show.
 const TITLE_BAR_VEIL: f64 = 0.35;
 
@@ -867,12 +872,14 @@ impl Veil {
         } else {
             0.0
         };
-        let most = if picture.glass {
-            MAX_BEHIND_GLASS
+        let allowed = most_behind(picture.worst, background, text_extreme);
+        let under_text = if picture.glass {
+            let clear = 1.0 - (picture.solid / 100.0).clamp(0.0, 1.0);
+            (shown * allowed.max(ASKED_OF_GLASS)).min(allowed) * clear
         } else {
-            MAX_BEHIND_TEXT
+            (shown * MAX_BEHIND_TEXT).min(allowed)
         };
-        let under_text = shown * most;
+        let alpha = 1.0 - under_text;
         let worst_light = relative_luminance(picture.worst);
         // Glass stands over the picture itself, all of it in sight at what a skin asks when it
         // does not say. Less than that fades it, and none leaves the ground alone.
@@ -881,24 +888,26 @@ impl Veil {
         } else {
             shown
         };
-        (0..=VEIL_STEPS)
-            .map(|step| 1.0 - under_text * (1.0 - f64::from(step) / f64::from(VEIL_STEPS)))
-            .map(|alpha| Self {
-                alpha,
-                ground: veiled(background, picture.worst, alpha),
-                worst_light,
-                scene: 1.0 - open,
-                glass: picture.glass,
-            })
-            .find(|veil| contrast_ratio(text_extreme, veil.ground) >= FOREGROUND_MINIMUM_RATIO)
-            .unwrap_or(Self {
-                alpha: 1.0,
-                ground: background,
-                worst_light,
-                scene: 1.0 - open,
-                glass: picture.glass,
-            })
+        Self {
+            alpha,
+            ground: veiled(background, picture.worst, alpha),
+            worst_light,
+            scene: 1.0 - open,
+            glass: picture.glass,
+        }
     }
+}
+
+/// The most of a picture that may show under text where it is `worst` for it, 0 to 1, for the
+/// lightest or darkest text there can be to stand out from it.
+fn most_behind(worst: [u8; 3], background: Oklch, text_extreme: Oklch) -> f64 {
+    (0..=VEIL_STEPS)
+        .map(|step| f64::from(step) / f64::from(VEIL_STEPS))
+        .find(|&alpha| {
+            let ground = veiled(background, worst, alpha);
+            contrast_ratio(text_extreme, ground) >= FOREGROUND_MINIMUM_RATIO
+        })
+        .map_or(0.0, |alpha| 1.0 - alpha)
 }
 
 /// The six ANSI hues in OKLCH degrees: red, green, yellow, blue, magenta, cyan.
@@ -1103,15 +1112,19 @@ impl Theme {
     }
 
     /// The least and the most light the picture may have behind the window's glass, as contrast is
-    /// measured: its worst spot, which this theme's text was checked over. What a scene adds to
-    /// the picture, a lamp's glow or mist, is held to it (`scene.wgsl`, `as_glass`).
-    pub fn glass_holds(&self) -> [f32; 2] {
+    /// measured: its worst spot, which this theme's text was checked over. Then the light the
+    /// glass has there under its tint. What a scene adds to the picture, a lamp's glow or mist, is
+    /// held to them, and a colour the tint changes more (`scene.wgsl`, `as_glass`).
+    pub fn glass_holds(&self) -> [f32; 3] {
         // A most of 0 would hold nothing.
         const DIMMEST: f64 = 0.002;
-        match (self.veil, self.mode) {
-            (Some(veil), Mode::Dark) => [0.0, veil.worst_light.max(DIMMEST) as f32],
-            (Some(veil), Mode::Light) => [veil.worst_light as f32, 1.0],
-            (None, _) => [0.0; 2],
+        let Some(veil) = self.veil else {
+            return [0.0; 3];
+        };
+        let ground = relative_luminance(oklch_to_srgb8(veil.ground)) as f32;
+        match self.mode {
+            Mode::Dark => [0.0, veil.worst_light.max(DIMMEST) as f32, ground],
+            Mode::Light => [veil.worst_light as f32, 1.0, ground],
         }
     }
 
@@ -1364,18 +1377,29 @@ mod token_tests {
     }
 
     fn behind(worst: [u8; 3], strength: f64, glass: bool, mode: Mode) -> super::Theme {
-        derive(
-            &Appearance {
-                picture: Some(super::Backdrop {
-                    worst,
-                    strength,
-                    glass,
-                }),
-                ..Appearance::shipped(mode)
+        standing_on(
+            super::Backdrop {
+                worst,
+                strength,
+                glass,
+                solid: 0.0,
             },
             mode,
         )
-        .expect("a picture")
+    }
+
+    fn standing_on(picture: super::Backdrop, mode: Mode) -> super::Theme {
+        let picture = Some(picture);
+        let appearance = Appearance {
+            picture,
+            ..Appearance::shipped(mode)
+        };
+        derive(&appearance, mode).expect("a picture")
+    }
+
+    /// How much of the picture shows where text stands on it.
+    fn under_text(theme: &super::Theme) -> f64 {
+        1.0 - theme.veil.expect("a picture").alpha
     }
 
     #[test]
@@ -1402,13 +1426,12 @@ mod token_tests {
     #[test]
     fn glass_lets_more_of_the_picture_through_and_its_text_still_reads() {
         let clear = behind([40, 30, 60], 100.0, true, Mode::Dark);
-        let veil = clear.veil.expect("glass");
-        assert!((veil.alpha - (1.0 - super::MAX_BEHIND_GLASS)).abs() < 1e-9);
+        assert!(under_text(&clear) > super::ASKED_OF_GLASS);
         // The scene holds what it adds to the picture to the spot the text was checked over.
         let worst = super::relative_luminance([40, 30, 60]) as f32;
-        assert_eq!(clear.glass_holds(), [0.0, worst]);
+        assert_eq!(clear.glass_holds()[..2], [0.0, worst]);
         let paper = behind([40, 30, 60], 100.0, true, Mode::Light);
-        assert_eq!(paper.glass_holds(), [worst, 1.0]);
+        assert_eq!(paper.glass_holds()[..2], [worst, 1.0]);
         // The scene lays the glass's tint; nothing of the shell's lies over it.
         for token in [
             Token::TitleBar,
@@ -1434,6 +1457,38 @@ mod token_tests {
             assert!(contrast_ratio(held.foreground, ground) >= 7.0 - 0.01);
             assert!(contrast_ratio(held.muted_foreground, ground) >= 4.5 - 0.01);
         }
+    }
+
+    #[test]
+    fn the_glass_s_slider_is_a_share_of_what_its_text_allows() {
+        let behind = |worst, strength| under_text(&behind(worst, strength, true, Mode::Dark));
+        // Dim, so its text allows most of it.
+        let dim = [40, 30, 60];
+        let most = behind(dim, 100.0);
+        assert!((behind(dim, 50.0) - most / 2.0).abs() < 1e-9);
+        // So bright that its text allows little, all of which shows at the strength the app's own
+        // skins have.
+        let bright = [255; 3];
+        let most = behind(bright, 100.0);
+        assert!(most < super::ASKED_OF_GLASS, "{most}");
+        assert_eq!(behind(bright, 79.0), most);
+        assert!(behind(bright, 5.0) < most);
+    }
+
+    #[test]
+    fn solid_glass_hides_what_text_would_have_allowed() {
+        let shows = |solid| {
+            let picture = super::Backdrop {
+                worst: [40, 30, 60],
+                strength: 100.0,
+                glass: true,
+                solid,
+            };
+            under_text(&standing_on(picture, Mode::Dark))
+        };
+        assert!((shows(50.0) - shows(0.0) / 2.0).abs() < 1e-9);
+        assert_eq!(shows(100.0), 0.0);
+        assert_eq!(shows(400.0), 0.0, "a file may say anything");
     }
 
     #[test]

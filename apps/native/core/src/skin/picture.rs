@@ -65,32 +65,52 @@ impl Reading {
         }
     }
 
-    /// The spot text of `mode` is worst over while this picture of the day passes into that of
-    /// the `night` under `light`, sharp or through glass (`glass`).
-    pub fn passing(&self, night: &Self, light: Light, mode: Mode, glass: bool) -> [u8; 3] {
-        let cells = |reading: &Self| match glass {
-            true => reading.frosted.clone(),
-            false => reading.spots.clone(),
-        };
-        let (day, night) = (cells(self), cells(night));
-        if day.len() != night.len() {
-            // Of pictures too small to compare spot by spot, the worse is the worst.
-            return worst(&[worst(&day, mode), worst(&night, mode)], mode);
-        }
-        let mixed: Vec<[u8; 3]> = day
-            .iter()
-            .zip(night.iter())
-            .map(|(day, night)| {
-                [0, 1, 2].map(|at| {
-                    let between = f32::from(day[at])
-                        + (f32::from(night[at]) - f32::from(day[at])) * light.night;
-                    let warmed = between * (1.0 + (WARM[at] - 1.0) * light.warm);
-                    warmed.round().clamp(0.0, 255.0) as u8
-                })
-            })
-            .collect();
-        worst(&mixed, mode)
+    /// The spot text of `mode` is worst over where the picture shows blurred, by as much of the
+    /// most glass blurs as `blur` says: none of it is the picture as it is. Between the two it
+    /// passes from one to the other, and a spot worse than it is held to it
+    /// (`Theme::glass_holds`).
+    pub fn blurred(&self, mode: Mode, blur: f32) -> [u8; 3] {
+        between(self.worst(mode), self.frosted(mode), blur)
     }
+
+    /// `blurred`, while this picture of the day passes into that of the `night` under `light`.
+    pub fn passing(&self, night: &Self, light: Light, mode: Mode, blur: f32) -> [u8; 3] {
+        between(
+            passing((&self.spots, &night.spots), light, mode),
+            passing((&self.frosted, &night.frosted), light, mode),
+            blur,
+        )
+    }
+}
+
+/// The worst of the cells of a day that passes into its night under `light`, for text of `mode`.
+fn passing((day, night): (&[[u8; 3]], &[[u8; 3]]), light: Light, mode: Mode) -> [u8; 3] {
+    if day.len() != night.len() {
+        // Of pictures too small to compare spot by spot, the worse is the worst.
+        return worst(&[worst(day, mode), worst(night, mode)], mode);
+    }
+    let mixed: Vec<[u8; 3]> = day
+        .iter()
+        .zip(night.iter())
+        .map(|(day, night)| {
+            [0, 1, 2].map(|at| {
+                let between =
+                    f32::from(day[at]) + (f32::from(night[at]) - f32::from(day[at])) * light.night;
+                let warmed = between * (1.0 + (WARM[at] - 1.0) * light.warm);
+                warmed.round().clamp(0.0, 255.0) as u8
+            })
+        })
+        .collect();
+    worst(&mixed, mode)
+}
+
+/// The colour `share` of the way from one to the other.
+fn between(from: [u8; 3], to: [u8; 3], share: f32) -> [u8; 3] {
+    let share = share.clamp(0.0, 1.0);
+    [0, 1, 2].map(|at| {
+        let (from, to) = (f32::from(from[at]), f32::from(to[at]));
+        (from + (to - from) * share).round() as u8
+    })
 }
 
 /// What a low sun does to a picture's red, green and blue at its warmest, as `scene.wgsl` does it.
@@ -392,19 +412,31 @@ mod tests {
     }
 
     #[test]
+    fn the_clearer_the_glass_the_nearer_its_worst_spot_is_the_picture_s_own() {
+        // Fine lines, which frost has none of.
+        let lines = picture(320, 200, |x, _| if x % 8 < 4 { [240; 3] } else { [0; 3] });
+        let reading = read_of(320, 200, &lines);
+        let [clear, half, frosted] =
+            [0.0, 0.5, 1.0].map(|blur| reading.blurred(Mode::Dark, blur)[0]);
+        assert_eq!(clear, reading.worst(Mode::Dark)[0]);
+        assert_eq!(frosted, reading.frosted(Mode::Dark)[0]);
+        assert!(frosted < half && half < clear, "{frosted} {half} {clear}");
+    }
+
+    #[test]
     fn while_two_pictures_pass_the_worst_spot_is_that_of_what_shows() {
         let plain = |tone: u8| read_of(100, 60, &picture(100, 60, |_, _| [tone; 3]));
         let (day, night) = (plain(220), plain(20));
-        let at = |share: f32, glass| day.passing(&night, Light::by(share), Mode::Dark, glass);
-        assert_eq!(at(0.0, false), [220; 3]);
-        assert_eq!(at(1.0, true), [20; 3]);
-        let [red, green, blue] = at(0.5, true);
+        let at = |share: f32, blur| day.passing(&night, Light::by(share), Mode::Dark, blur);
+        assert_eq!(at(0.0, 0.0), [220; 3]);
+        assert_eq!(at(1.0, 1.0), [20; 3]);
+        let [red, green, blue] = at(0.5, 1.0);
         assert!(red > green && green > blue, "warm at sunset");
         assert_eq!(green, 115);
         // A picture too small to have the same cells.
         let small = read_of(3, 2, &picture(3, 2, |_, _| [250; 3]));
         assert_eq!(
-            day.passing(&small, Light::by(0.5), Mode::Dark, false),
+            day.passing(&small, Light::by(0.5), Mode::Dark, 0.0),
             [250; 3]
         );
     }

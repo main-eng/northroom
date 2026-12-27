@@ -450,7 +450,7 @@ impl Render for Sidebar {
                     },
                     |_, (frame, line), window, cx| {
                         use northroom_core::skin::{Frame, Surface};
-                        kit::scene::pane(window, frame, kit::scene::RADIUS);
+                        kit::scene::standing_pane(window, frame);
                         kit::materials::lay(window, Surface::Sidebar, frame);
                         kit::draw::fill(
                             window,

@@ -12,6 +12,7 @@
 pub mod find;
 pub mod layout;
 
+use crate::skin::glass::Glass;
 use crate::theme::{derive, hex_to_oklch, Appearance, Backdrop, Mode, Theme};
 
 /// Settings' one page: the appearance choices (`appearance::page`).
@@ -140,8 +141,12 @@ pub enum Control {
     },
     /// A colour's hex beside the swatch that opens the picker; `act` is handed each hex picked.
     Color { action: String, hex: String },
-    /// 0 to 100; `act` is handed each value as it is dragged.
-    Slider { action: String, value: f64 },
+    /// 0 to `most`; `act` is handed each value as it is dragged.
+    Slider {
+        action: String,
+        value: f64,
+        most: f64,
+    },
     /// Every theme as a tile under a search field and a row of collections, the one in use
     /// ringed. A press hands `action` a tile's id; an arrow key hands `try_action` the next
     /// tile's, which is put on without counting as one the person used, and Escape hands it
@@ -205,15 +210,17 @@ pub struct SkinTile {
     pub picture: Option<SkinPicture>,
     /// How much of the picture shows, 0 to 100.
     pub strength: f64,
+    /// The glass it shows through.
+    pub glass: Glass,
     /// Whether it is on its way from the library (`skin::library`).
     pub coming: bool,
 }
 
 impl SkinTile {
     /// The whole theme the tile stands for, as the window would have it over a picture whose
-    /// worst spot for text is `worst`, through `glass` or behind the veil. `None` when a colour
-    /// is not `#RRGGBB`.
-    pub fn theme(&self, worst: Option<[u8; 3]>, glass: bool) -> Option<Theme> {
+    /// worst spot for text is `worst`, through its glass (`glazed`) or behind the veil. `None`
+    /// when a colour is not `#RRGGBB`.
+    pub fn theme(&self, worst: Option<[u8; 3]>, glazed: bool) -> Option<Theme> {
         let light = |hex: &str| Some(hex_to_oklch(hex)?.l);
         let dark = light(&self.foreground)? > light(&self.background)?;
         let mode = if dark { Mode::Dark } else { Mode::Light };
@@ -226,7 +233,8 @@ impl SkinTile {
         appearance.picture = worst.map(|worst| Backdrop {
             worst,
             strength: self.strength,
-            glass,
+            glass: glazed,
+            solid: self.glass.solid,
         });
         derive(&appearance, mode)
     }
@@ -360,6 +368,7 @@ mod tests {
         let contrast = Control::Slider {
             action: "contrast".to_owned(),
             value: 50.0,
+            most: 100.0,
         };
         page.row(Row::new("Contrast").with(contrast.clone()));
         assert_eq!(page.summary, None);

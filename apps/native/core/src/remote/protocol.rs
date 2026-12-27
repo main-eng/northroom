@@ -711,6 +711,8 @@ pub struct Pictured {
     pub worst: String,
     /// The shader's numbers (`scene::sent::at_rest`).
     pub scene: Vec<f32>,
+    /// How its glass blurs, for a phone that draws the copy behind it as large as that needs.
+    pub blur: crate::scene::sent::Blur,
 }
 
 impl Look {

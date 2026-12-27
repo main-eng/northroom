@@ -560,6 +560,7 @@ mod tests {
         Control::Slider {
             action: action.to_owned(),
             value: 0.0,
+            most: 100.0,
         }
     }
 

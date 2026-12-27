@@ -4665,6 +4665,7 @@ pub(crate) fn apply_appearance() {
         let chosen = settings.folder_skin();
         crate::skin::show(chosen.as_ref(), mode, settings.sky());
         crate::skin::fonts::show(chosen.as_ref(), [&settings.font, &settings.code_font]);
+        crate::skin::glass::show(settings.glass());
         let mut look = settings.theme_of(mode).appearance();
         look.picture = settings.backdrop(mode);
         derive(&look, mode).map(|theme| theme.over_materials(&settings.materials(mode)))
@@ -5154,7 +5155,7 @@ pub unsafe extern "C" fn nr_theme_color(name: *const c_char, out: *mut NrColor) 
 }
 
 /// The light the glass of the theme in effect holds the picture to (`Theme::glass_holds`).
-pub fn glass_holds() -> [f32; 2] {
+pub fn glass_holds() -> [f32; 3] {
     app().theme.relock().glass_holds()
 }
 

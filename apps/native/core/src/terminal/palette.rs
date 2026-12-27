@@ -391,6 +391,7 @@ mod tests {
                     worst,
                     strength: 100.0,
                     glass: false,
+                    solid: 0.0,
                 }),
                 terminal: TerminalColors::Named([[118, 118, 118]; 16]),
                 ..Appearance::shipped(mode)

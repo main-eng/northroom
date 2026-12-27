@@ -89,6 +89,7 @@ mod tests {
             terminal: Default::default(),
             picture: None,
             strength: 0.0,
+            glass: crate::skin::glass::Glass::PLAIN,
             coming: false,
         }
     }

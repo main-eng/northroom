@@ -24,7 +24,7 @@ pub fn now() -> f64 {
 }
 
 /// How long what moves for as long as something lasts waits between its steps: a mark that turns
-/// while an agent works, a border that flows. Each step draws the whole window again, so at the
+/// while an agent works. Each step draws the whole window again, so at the
 /// display's own rate a small mark would take a good part of a processor for hours, and of every
 /// frame the person scrolls or types in. Thirty steps a second, as the scene under the window has.
 /// A little short of that, since a frame goes out with the display's next refresh after it.

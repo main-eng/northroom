@@ -57,6 +57,8 @@ struct PageInner {
     on_said: RefCell<Option<Box<Hears>>>,
     /// The size requested before the view exists.
     size: Cell<(u32, u32)>,
+    /// Whether it leaves clear what the page does not paint (`HtmlPage::set_clear`).
+    clear: Cell<bool>,
 }
 
 impl PageInner {
@@ -113,6 +115,7 @@ impl HtmlPage {
                 on_loaded: RefCell::new(None),
                 on_said: RefCell::new(None),
                 size: Cell::new(size),
+                clear: Cell::new(false),
             }),
             file: file.to_path_buf(),
             folder,
@@ -162,6 +165,7 @@ impl HtmlPage {
             Ok(engine) => {
                 let (width, height) = self.inner.size.get();
                 engine.resize(width, height);
+                engine.set_clear(self.inner.clear.get());
                 engine.load(&self.inner.files.entry());
                 *self.inner.engine.borrow_mut() = Some(engine);
             }
@@ -210,6 +214,17 @@ impl HtmlPage {
         }
         if let Some(engine) = self.inner.engine.borrow().as_ref() {
             engine.resize(size.0, size.1);
+        }
+    }
+
+    /// Whether pictures leave clear what the page does not paint, so what is under it shows, as
+    /// `mac/html_page.rs` has it.
+    pub fn set_clear(&self, clear: bool) {
+        if self.inner.clear.replace(clear) == clear {
+            return;
+        }
+        if let Some(engine) = self.inner.engine.borrow().as_ref() {
+            engine.set_clear(clear);
         }
     }
 

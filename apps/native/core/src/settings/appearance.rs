@@ -3,6 +3,7 @@
 //! theme kernel.
 
 use crate::settings::page::{Control, Page, Row, Section, SkinPicture, SkinTile};
+use crate::skin::glass::{Glass, Part};
 use crate::skin::{self, daylight::Light, picture::Palette, Skin};
 use crate::strings::{self, key, Key};
 use crate::theme::{
@@ -279,28 +280,6 @@ impl ThemeChoice {
     }
 }
 
-/// A person's border preference survives a switch to another skin.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-#[repr(C)]
-pub enum Border {
-    Wave,
-    Flow,
-    Off,
-    /// The theme's own. Also what a name this version does not know reads as, one a later
-    /// version wrote, so the rest of the appearance is still read.
-    #[default]
-    #[serde(other)]
-    Theme,
-}
-
-const BORDERS: [(Border, &str, Key); 4] = [
-    (Border::Theme, "theme", key::APPEARANCE_BORDER_THEME),
-    (Border::Wave, "wave", key::APPEARANCE_BORDER_WAVE),
-    (Border::Flow, "flow", key::APPEARANCE_BORDER_FLOW),
-    (Border::Off, "off", key::APPEARANCE_SOUNDS_OFF),
-];
-
 /// The colour theme each mode is in, by id, where the two differ.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pair {
@@ -370,10 +349,6 @@ pub struct Settings {
     /// (`skin::Sounds`): on until the person turns them off.
     #[serde(default = "sounds_on", skip_serializing_if = "is_on")]
     pub sounds: bool,
-    #[serde(skip_serializing_if = "Border::is_theme")]
-    pub border: Border,
-    #[serde(rename = "edgeLight", skip_serializing_if = "is_off")]
-    pub edge_light: bool,
     /// Whether a skin's picture moves: its scene, or its GIF. Named for the GIFs that came first.
     #[serde(rename = "playGif", skip_serializing_if = "is_on")]
     pub motion: bool,
@@ -445,8 +420,6 @@ impl Default for Settings {
             rotate: Rotate::Off,
             rotated: None,
             sounds: true,
-            border: Border::Theme,
-            edge_light: false,
             motion: true,
             text_size: crate::window::text_size::ACTUAL,
             font: String::new(),
@@ -839,17 +812,19 @@ impl Settings {
         glass: bool,
     ) -> Option<Backdrop> {
         let reading = skin::reading(scene.painted.picture.as_deref()?)?;
+        let made = self.glass_of(chosen);
+        let blur = if glass { made.blur as f32 / 100.0 } else { 0.0 };
         // Two pictures at once are measured as they show, one through the other.
         let night = scene.painted.night.as_deref().and_then(skin::reading);
         let worst = match night {
-            Some(night) => reading.passing(&night, scene.light, mode, glass),
-            None if glass => reading.frosted(mode),
-            None => reading.worst(mode),
+            Some(night) => reading.passing(&night, scene.light, mode, blur),
+            None => reading.blurred(mode, blur),
         };
         Some(Backdrop {
             worst,
             strength: self.picture().unwrap_or_else(|| chosen.strength()),
             glass,
+            solid: made.solid,
         })
     }
 }
@@ -866,14 +841,16 @@ pub const PICTURE_ACTION: &str = "appearance.picture";
 pub const STYLE_ACTION: &str = "appearance.style";
 /// Whether a skin's sounds play: `SWITCH_ON` or `SWITCH_OFF`.
 pub const SOUNDS_ACTION: &str = "appearance.sounds";
-const BORDER_ACTION: &str = "appearance.border";
-const LIGHT_ACTION: &str = "appearance.edgeLight";
+/// One of the values of the glass, 0 to its most: this and `glass::Part::name`.
+const GLASS_ACTION: &str = "appearance.glass.";
 const MOTION_ACTION: &str = "appearance.playGif";
 /// Takes back something the person changed of the theme in use (`Settings::reset`):
-/// `<mode>.<field>`, `RESET_PICTURE`, `RESET_STYLE` or `RESET_ALL`.
+/// `<mode>.<field>`, `RESET_PICTURE`, `RESET_GLASS` and a part, `RESET_STYLE` or `RESET_ALL`.
 pub const RESET_ACTION: &str = "appearance.reset";
 const RESET_PICTURE: &str = "picture";
 const RESET_STYLE: &str = "style";
+/// This and `glass::Part::name`.
+const RESET_GLASS: &str = "glass.";
 const RESET_ALL: &str = "all";
 const SWITCH_ON: &str = "on";
 const SWITCH_OFF: &str = "off";
@@ -888,30 +865,6 @@ fn is_on(value: &bool) -> bool {
 
 fn is_off(value: &bool) -> bool {
     !value
-}
-
-impl Border {
-    fn is_theme(&self) -> bool {
-        *self == Self::Theme
-    }
-
-    fn control(self, language: &str) -> Control {
-        let mut selected = "theme";
-        let choices = BORDERS
-            .into_iter()
-            .map(|(kind, id, name)| {
-                if kind == self {
-                    selected = id;
-                }
-                crate::settings::page::Choice {
-                    id: id.to_owned(),
-                    name: strings::text(language, name).to_owned(),
-                    swatch: None,
-                }
-            })
-            .collect();
-        Control::select(BORDER_ACTION, true, choices, selected, PRESET_SELECT_WIDTH)
-    }
 }
 /// The preset and accent dropdowns are narrower than the page default (`SELECT_WIDTH`).
 const PRESET_SELECT_WIDTH: f64 = 160.0;
@@ -979,7 +932,11 @@ impl Settings {
             theme.rows.push(row.with(Control::Slider {
                 action: PICTURE_ACTION.to_owned(),
                 value: self.picture().unwrap_or_else(|| chosen.strength()),
+                most: 100.0,
             }));
+        }
+        if let Some(chosen) = selected.filter(|chosen| chosen.has_glass()) {
+            theme.rows.extend(self.glass_rows(chosen, language));
         }
         if let Some(chosen) = selected.filter(|chosen| !skin::shipped::is_shipped(&chosen.id)) {
             theme.rows.extend(self.version_row(chosen, language));
@@ -1067,6 +1024,7 @@ impl Settings {
             row(key::APPEARANCE_CONTRAST, Field::Contrast).with(Control::Slider {
                 action: action(Field::Contrast.name()),
                 value: theme.contrast,
+                most: 100.0,
             }),
         ];
         // A state no one named a colour for shows the one worked out for it.
@@ -1142,15 +1100,16 @@ impl Settings {
             rotation::ACTION => self.choose_rotation(value),
             PICTURE_ACTION => self.show_picture(value),
             SOUNDS_ACTION => Self::toggle(&mut self.sounds, value),
-            LIGHT_ACTION => Self::toggle(&mut self.edge_light, value),
             MOTION_ACTION => Self::toggle(&mut self.motion, value),
-            BORDER_ACTION => self.set_border(value),
             text::SIZE_ACTION => self.choose_text_size(value),
             text::FONT_ACTION => text::choose(&mut self.font, value),
             text::CODE_FONT_ACTION => text::choose(&mut self.code_font, value),
             icon::ACTION => self.choose_icon(value),
             STYLE_ACTION => self.style_own_skin(value),
             RESET_ACTION => self.reset(value),
+            _ if action.starts_with(GLASS_ACTION) => {
+                self.shape_glass(&action[GLASS_ACTION.len()..], value)
+            }
             sharing::VERSION_ACTION => self.swap_version(),
             _ => self.set_theme_field(action, value),
         }
@@ -1170,6 +1129,36 @@ impl Settings {
             }
             _ => false,
         }
+    }
+
+    /// The glass of the theme in use, as its maker made it and the person changed it.
+    pub fn glass(&self) -> Glass {
+        let chosen = self.folder_skin();
+        chosen.map_or(Glass::PLAIN, |chosen| self.glass_of(&chosen))
+    }
+
+    /// `glass`, of the theme `chosen`.
+    pub(crate) fn glass_of(&self, chosen: &Skin) -> Glass {
+        let given = chosen.glass();
+        let mine = self.changes.get(chosen.key());
+        mine.map_or(given, |mine| mine.glass.over(given))
+    }
+
+    /// Sets the value of the glass named `part`, from its slider. Whether it is one.
+    fn shape_glass(&mut self, part: &str, value: &str) -> bool {
+        let (Some(part), Some(value)) = (Part::named(part), value.parse::<f64>().ok()) else {
+            return false;
+        };
+        let Some(chosen) = self.folder_skin().filter(|_| value.is_finite()) else {
+            return false;
+        };
+        let value = value.clamp(0.0, part.most()).round();
+        // Set back by hand to what the theme has, it is no change.
+        let changed = (value != chosen.glass().part(part)).then_some(value);
+        let mine = self.changes.entry(chosen.key().to_owned()).or_default();
+        mine.glass.set(part, changed);
+        self.changes.retain(|_, mine| !mine.is_empty());
+        true
     }
 
     /// Gives the skin in use the style of the shipped skin `value`, or none for an empty one, when
@@ -1221,6 +1210,29 @@ impl Settings {
         )
     }
 
+    /// Blur and Spacing, for a theme whose picture has the window's panes over it. The settings
+    /// file and a theme have the other values of the glass too (`skin::glass`).
+    fn glass_rows(&self, chosen: &Skin, language: &str) -> [Row; 2] {
+        let mine = self.changes.get(chosen.key()).map(|mine| &mine.glass);
+        let shown = mine.map_or(chosen.glass(), |mine| mine.over(chosen.glass()));
+        [
+            (key::APPEARANCE_BLUR, Part::Blur),
+            (key::APPEARANCE_SPACING, Part::Spacing),
+        ]
+        .map(|(label, part)| {
+            let mut row = Row::new(strings::text(language, label));
+            if mine.is_some_and(|mine| mine.part(part).is_some()) {
+                let what = format!("{RESET_GLASS}{}", part.name());
+                row = row.with(reset(what, key::APPEARANCE_RESET, language));
+            }
+            row.with(Control::Slider {
+                action: format!("{GLASS_ACTION}{}", part.name()),
+                value: shown.part(part),
+                most: part.most(),
+            })
+        })
+    }
+
     fn add_effects(&self, section: &mut Section, chosen: Option<&Skin>, language: &str) {
         let say = |name| strings::text(language, name);
         if chosen.is_some_and(Skin::has_motion) {
@@ -1232,25 +1244,6 @@ impl Settings {
                     self.motion,
                 )));
         }
-        section
-            .rows
-            .push(Row::new(say(key::APPEARANCE_BORDER)).with(self.border.control(language)));
-        if self.border != Border::Off {
-            section.rows.push(
-                Row::new(say(key::APPEARANCE_BORDER_LIGHT)).with(Self::switch(
-                    language,
-                    LIGHT_ACTION,
-                    self.edge_light,
-                )),
-            );
-        }
-    }
-
-    fn set_border(&mut self, value: &str) -> bool {
-        let Some((kind, _, _)) = BORDERS.into_iter().find(|(_, id, _)| *id == value) else {
-            return false;
-        };
-        std::mem::replace(&mut self.border, kind) != kind
     }
 
     fn switch(language: &str, action: &str, on: bool) -> Control {
@@ -1362,7 +1355,7 @@ impl Settings {
     }
 
     /// Takes back what the person changed of what is in use, so the theme's own shows: one field
-    /// of a mode, how much of the picture shows, its style, or everything. Whether there was such a
+    /// of a mode, how much of the picture shows, a value of its glass, its style, or everything. Whether there was such a
     /// change.
     fn reset(&mut self, what: &str) -> bool {
         let before = self.changes.clone();
@@ -1377,6 +1370,12 @@ impl Settings {
             }
             RESET_PICTURE => self.take_back(&light, |mine| mine.picture = None),
             RESET_STYLE => self.take_back(&light, |mine| mine.style = None),
+            _ if what.starts_with(RESET_GLASS) => {
+                let Some(part) = Part::named(&what[RESET_GLASS.len()..]) else {
+                    return false;
+                };
+                self.take_back(&light, |mine| mine.glass.set(part, None));
+            }
             _ => {
                 let Some((mode, field)) = what
                     .split_once('.')
@@ -1413,8 +1412,6 @@ impl Settings {
             || self.changes != read.changes
             || self.sounds != read.sounds
             || self.rotate != read.rotate
-            || self.border != read.border
-            || self.edge_light != read.edge_light
             || self.motion != read.motion
             || self.text_size != read.text_size
             || self.font != read.font
@@ -1436,8 +1433,6 @@ impl Settings {
             self.pair = read.pair;
             self.changes = read.changes;
             self.sounds = read.sounds;
-            self.border = read.border;
-            self.edge_light = read.edge_light;
             self.motion = read.motion;
             self.text_size = read.text_size;
             self.font = read.font;
@@ -1483,6 +1478,7 @@ fn tile(each: &Skin, mode: Mode, language: &str) -> SkinTile {
             terminal: Default::default(),
             picture: Some(SkinPicture::Bundled(mode)),
             strength: each.strength(),
+            glass: each.glass(),
             coming: false,
         };
     }
@@ -1531,6 +1527,7 @@ fn tile(each: &Skin, mode: Mode, language: &str) -> SkinTile {
         }),
         picture: picture.map(|path| SkinPicture::File(path.to_string_lossy().into_owned())),
         strength: each.strength(),
+        glass: each.glass(),
         coming: false,
     }
 }
@@ -1656,13 +1653,13 @@ fn sound(
     reads(kept.clone()).then_some(kept)
 }
 
-/// Contrast at `share` (0 to 1) along the slider: 0 to 100 in whole steps.
-pub fn contrast_at(share: f64) -> f64 {
-    (share.clamp(0.0, 1.0) * 100.0).round()
+/// The value at `share` (0 to 1) along a slider that ends at `most`, in whole steps.
+pub fn slider_at(share: f64, most: f64) -> f64 {
+    (share.clamp(0.0, 1.0) * most).round()
 }
 
-/// The slider's label: the contrast truncated to a whole number.
-pub fn contrast_words(value: f64) -> String {
+/// The slider's label: its value truncated to a whole number.
+pub fn slider_words(value: f64) -> String {
     (value.trunc() as i64).to_string()
 }
 
@@ -2082,7 +2079,8 @@ mod tests {
             light.rows[4].controls,
             [Control::Slider {
                 action: "appearance.light.contrast".into(),
-                value: 50.0
+                value: 50.0,
+                most: 100.0
             }]
         );
 
@@ -2211,14 +2209,10 @@ mod tests {
     #[test]
     fn the_slider_writes_its_contrast_as_a_whole_number() {
         assert_eq!(
-            (
-                contrast_words(50.0),
-                contrast_words(0.0),
-                contrast_words(99.6)
-            ),
+            (slider_words(50.0), slider_words(0.0), slider_words(99.6)),
             ("50".into(), "0".into(), "99".into())
         );
-        assert_eq!(contrast_words(contrast_at(0.624)), "62");
+        assert_eq!(slider_words(slider_at(0.624, 100.0)), "62");
     }
 
     #[test]
@@ -2420,73 +2414,81 @@ mod tests {
     }
 
     #[test]
-    fn picture_motion_and_borders_are_independent_and_persist_across_skins() {
+    fn whether_a_picture_moves_persists_across_skins() {
         let folder = tempfile::tempdir().expect("folder");
         let mut s = with_skins(
             folder.path(),
             &[("Lake.nrskin", r#"{ "dark":{"picture":"stars.GIF"} }"#)],
         );
-        assert_eq!(s.border, Border::Theme);
-        assert!(s.motion && !s.edge_light);
-        assert!(s.choose_skin("Lake.nrskin"));
+        assert!(s.motion && s.choose_skin("Lake.nrskin"));
         let has = |s: &Settings, id: &str| customized(s, Mode::Light).0.control(id).is_some();
         assert!(has(&s, MOTION_ACTION));
-        assert!(!s.act(BORDER_ACTION, "unknown"));
+        assert!(!has(&s, "appearance.glass.blur"), "no pane stands on a GIF");
         assert!(s.act(MOTION_ACTION, "off"));
-        assert!(s.act(LIGHT_ACTION, "on"));
-        assert!(s.act(BORDER_ACTION, "off"));
-        assert!(!has(&s, LIGHT_ACTION));
-        assert!(s.act(BORDER_ACTION, "flow"));
         assert!(s.choose_skin("nord"));
         assert!(!has(&s, MOTION_ACTION));
         let saved = serde_json::to_value(&s).expect("json");
         let read: Settings = serde_json::from_value(saved).expect("settings");
-        assert!(!read.motion && read.edge_light);
-        assert_eq!(read.border, Border::Flow);
+        assert!(!read.motion);
     }
 
     #[test]
-    fn a_border_this_version_does_not_know_leaves_the_rest_of_the_appearance_read() {
+    fn the_glass_is_the_theme_s_until_the_person_changes_a_value_and_stays_with_that_theme() {
         let folder = tempfile::tempdir().expect("folder");
-        let file = folder.path().join("settings.json");
-        std::fs::write(
-            &file,
-            r#"{ "appearance": { "theme": "dark", "border": "glow", "edgeLight": true } }"#,
-        )
-        .expect("written");
-        let read = Settings::read(&file).expect("read");
-        assert_eq!(read.border, Border::Theme, "the theme's own");
-        assert_eq!(read.theme, Choice::Dark, "the mode beside it");
-        assert!(read.edge_light, "the light beside it");
+        let mut s = with_skins(
+            folder.path(),
+            &[
+                (
+                    "Pond.nrskin",
+                    r#"{ "picture": "a.png", "glass": { "blur": 40, "corners": 4 } }"#,
+                ),
+                ("Hill.nrskin", r#"{ "picture": "b.png" }"#),
+            ],
+        );
+        assert!(s.choose_skin("Pond.nrskin"));
+        let pond = Glass {
+            blur: 40.0,
+            corners: 4.0,
+            ..Glass::PLAIN
+        };
+        assert_eq!(s.glass(), pond);
+        assert!(s.act("appearance.glass.spacing", "0"));
+        assert!(!s.act("appearance.glass.colour", "0"));
+        assert!(!s.act("appearance.glass.blur", "NaN"));
+        let touching = Glass {
+            spacing: 0.0,
+            ..pond
+        };
+        assert_eq!((s.glass(), s.changed()), (touching, 1));
+
+        assert!(s.choose_skin("Hill.nrskin"));
+        assert_eq!(s.glass(), Glass::PLAIN);
+        assert!(s.choose_skin("Pond.nrskin"));
+        assert_eq!(s.glass(), touching, "the changes wait with the theme");
+
+        let (page, _) = customized(&s, Mode::Light);
+        assert!(page.control("appearance.glass.blur").is_some());
+        assert!(s.act(RESET_ACTION, "glass.spacing"));
+        assert_eq!((s.glass(), s.changed()), (pond, 0));
+        // Dragged back to where the theme has it, it is no change either.
+        assert!(s.act("appearance.glass.blur", "70") && s.act("appearance.glass.blur", "40"));
+        assert_eq!(s.changed(), 0);
     }
 
     #[test]
-    fn a_border_light_or_still_picture_written_into_the_file_is_taken_up() {
+    fn glass_written_into_the_file_is_taken_up() {
         let folder = tempfile::tempdir().expect("folder");
         let file = folder.path().join("settings.json");
         let mut current = Settings::default();
         std::fs::write(
             &file,
-            r#"{ "appearance": { "border": "flow", "edgeLight": true, "playGif": false } }"#,
+            r#"{ "appearance": { "playGif": false, "changes": { "a": { "glass": { "solid": 60 } } } } }"#,
         )
         .expect("written");
         assert!(current.adopt(Settings::read(&file).expect("read")));
-        assert_eq!(current.border, Border::Flow);
-        assert!(current.edge_light && !current.motion);
+        assert!(!current.motion);
+        assert_eq!(current.changes["a"].glass.solid, Some(60.0));
         assert!(!current.adopt(Settings::read(&file).expect("read")), "once");
-        for (written, what) in [
-            (r#"{ "border": "flow", "edgeLight": true }"#, "the picture"),
-            (r#"{ "border": "flow" }"#, "the light"),
-            (r#"{}"#, "the border"),
-        ] {
-            std::fs::write(&file, format!(r#"{{ "appearance": {written} }}"#)).expect("written");
-            assert!(
-                current.adopt(Settings::read(&file).expect("read")),
-                "{what}"
-            );
-        }
-        assert_eq!(current.border, Border::Theme);
-        assert!(current.motion && !current.edge_light);
     }
 
     #[test]
@@ -2561,6 +2563,7 @@ mod tests {
                     worst,
                     strength: 100.0,
                     glass: skin::is_scene(&picture),
+                    solid: 0.0,
                 });
                 let theme = derive(&look, mode).expect("theme");
                 let ground = theme.veil.map_or(theme.background, |veil| veil.ground);
@@ -3330,10 +3333,10 @@ mod tests {
     }
     #[test]
     fn the_contrast_slider_steps_in_whole_numbers_within_its_track() {
-        assert_eq!(contrast_at(0.504), 50.0);
-        assert_eq!(contrast_at(0.506), 51.0);
-        assert_eq!(contrast_at(-0.2), 0.0);
-        assert_eq!(contrast_at(1.4), 100.0);
+        assert_eq!(slider_at(0.504, 100.0), 50.0);
+        assert_eq!(slider_at(0.506, 100.0), 51.0);
+        assert_eq!(slider_at(-0.2, 100.0), 0.0);
+        assert_eq!(slider_at(1.4, 24.0), 24.0);
     }
 
     #[test]

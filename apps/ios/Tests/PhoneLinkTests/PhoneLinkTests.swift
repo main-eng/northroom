@@ -127,7 +127,7 @@ struct PhoneLinkTests {
     @Test func aThemeIsReadWholeAndItsFilesAreAskedForOnce() throws {
         let message = ##"""
             {"type":"look","light":{"accent":"#a52f1f","needsYou":"#a52f1f","finished":"#5c6b45","working":"#201c17","idle":"#5f584c",
-            "dress":{"colors":{"ground":"#f5eedeae","foreground":"#201c17ff"},"picture":{"picture":"da1","depth":"de9","worst":"#c9c2b3","scene":[0,0.5]},"heading":"face"}},
+            "dress":{"colors":{"ground":"#f5eedeae","foreground":"#201c17ff"},"picture":{"picture":"da1","depth":"de9","worst":"#c9c2b3","scene":[0,0.5],"blur":{"level":2.6,"shrinks":1}},"heading":"face"}},
             "dark":{"accent":"#e8705b","needsYou":"#e8705b","finished":"#b7c49a","working":"#fffcf5","idle":"#d2cdc2",
             "dress":{"colors":{},"picture":{"picture":"419","depth":"de9","night":"da1","worst":"#595650","scene":[]},"heading":"face"}},
             "mode":"dark","moves":false,"shader":"5ade"}
@@ -138,6 +138,8 @@ struct PhoneLinkTests {
         }
         #expect(looks.light.dress?.colors["ground"] == "#f5eedeae")
         #expect(looks.light.dress?.picture?.scene == [0, 0.5])
+        #expect(looks.light.dress?.picture?.blur == .init(level: 2.6, shrinks: 1))
+        #expect(looks.dark.dress?.picture?.blur == nil, "a computer from before says nothing")
         #expect(looks.mode == "dark" && !looks.moves)
         // What is small comes first, and what both name comes once.
         #expect(looks.art == ["5ade", "face", "de9", "da1", "419"])

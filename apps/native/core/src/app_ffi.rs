@@ -228,22 +228,21 @@ pub unsafe extern "C" fn nr_settings_act(
     NrSettingsActed::Nothing
 }
 
-/// Motion preferences belong to the person, independent of the artwork they import.
+/// How the picture of the skin in use shows: whether it may move, which is the person's to say
+/// whatever the skin, and how the window's panes stand on it.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct NrSkinEffects {
-    pub border: crate::settings::appearance::Border,
-    pub edge_light: bool,
     pub motion: bool,
+    pub glass: crate::skin::glass::Glass,
 }
 
 #[no_mangle]
 pub extern "C" fn nr_skin_effects() -> NrSkinEffects {
-    crate::ffi::with_appearance(|s| NrSkinEffects {
-        border: s.border,
-        edge_light: s.edge_light,
-        motion: s.motion,
-    })
+    NrSkinEffects {
+        motion: crate::ffi::with_appearance(|settings| settings.motion),
+        glass: crate::skin::glass::shown(),
+    }
 }
 
 /// The picture of the skin in use, which the shell reads (`nr_skin_picture_read`) and draws
@@ -871,16 +870,16 @@ pub extern "C" fn nr_picker_place(
     }
 }
 
-/// The contrast value at `share` (0 to 1) along the appearance slider.
+/// The value at `share` (0 to 1) along a slider that ends at `most`.
 #[no_mangle]
-pub extern "C" fn nr_slider_value(share: f64) -> f64 {
-    crate::settings::appearance::contrast_at(share)
+pub extern "C" fn nr_slider_value(share: f64, most: f64) -> f64 {
+    crate::settings::appearance::slider_at(share, most)
 }
 
 /// The slider's value label, as a whole number.
 #[no_mangle]
 pub extern "C" fn nr_slider_words(value: f64) -> NrText {
-    lend(crate::settings::appearance::contrast_words(value))
+    lend(crate::settings::appearance::slider_words(value))
 }
 
 /// Theme token for a switch thumb, on or off, in the active theme.
