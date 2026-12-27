@@ -1565,6 +1565,11 @@ impl Page {
             }
             return;
         }
+        // The menu's entries go to the view that has the keys, which may be the tree's while words
+        // are still selected here.
+        if self.field.is_none() {
+            window.focus(&self.focus, cx);
+        }
         let read_only = page_read_only();
         let field = self.field.as_ref();
         let text = text_menu::Text {

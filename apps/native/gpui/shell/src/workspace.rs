@@ -373,6 +373,9 @@ impl Workspace {
             return;
         }
         self.opened_key = key;
+        // A picture shown large is of the view going. Left over the next, as a notice pressed opens
+        // one, it would be in front of a view that has the keys: Escape would stop its agent.
+        self.overlay.look_away(window, cx);
         // The view going keeps what it has not saved yet, while the core still holds its file.
         if let Some(opened) = &self.opened {
             opened.screen.leave(window, cx);

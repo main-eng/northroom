@@ -312,7 +312,7 @@ fn local_now() -> String {
     )
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -347,6 +347,7 @@ mod tests {
         assert!(trash(&file).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn what_goes_in_the_trash_has_a_record_of_where_it_was_and_two_of_a_name_both_fit() {
         let folder = tempfile::tempdir().unwrap();

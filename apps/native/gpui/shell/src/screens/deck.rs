@@ -128,8 +128,6 @@ pub struct Deck {
     /// when the press didn't drag.
     pressed_at: Option<Point<Pixels>>,
     finder: Option<Finder>,
-    /// What is copied or found once the text of a long PDF was read.
-    copying: Option<Task<()>>,
     searching: Option<Task<()>>,
     fill: Option<Fill>,
     /// Where a press in the run being typed was, while a drag from it selects there.
@@ -369,15 +367,6 @@ fn keep_copied(text: &str, cx: &mut App) {
     }
 }
 
-impl Drop for Deck {
-    /// What was asked to be copied is, though the person went on to another tab.
-    fn drop(&mut self) {
-        if let Some(copying) = self.copying.take() {
-            copying.detach();
-        }
-    }
-}
-
 impl Deck {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut deck = Self {
@@ -392,7 +381,6 @@ impl Deck {
             edge: DragEdge::default(),
             pressed_at: None,
             finder: None,
-            copying: None,
             searching: None,
             fill: None,
             typed_from: None,
@@ -945,7 +933,6 @@ impl Deck {
     /// thread; what is copied is what was selected then, whatever the window shows by now, and
     /// takes the place of nothing copied since.
     fn copy(&mut self, _: &kit::controls::input::Copy, _: &mut Window, cx: &mut Context<Self>) {
-        self.copying = None;
         let chosen = self.chosen();
         let (Some((first, _)), Some((last, _))) = (chosen.first(), chosen.last()) else {
             return;
@@ -965,7 +952,8 @@ impl Deck {
             Some((read, text))
         });
         let copy = ClaimedClipboard::now(cx);
-        self.copying = Some(cx.spawn(async move |_, cx| {
+        // It is copied though the person goes on to another tab.
+        cx.spawn(async move |_, cx| {
             let Some((read, text)) = read.await else {
                 return;
             };
@@ -975,7 +963,8 @@ impl Deck {
                     copy.write(&text, cx);
                 }
             });
-        }));
+        })
+        .detach();
     }
 
     /// Selects the whole text of the page most in view.

@@ -178,6 +178,11 @@ The Mac a review runs on never runs this code.
 - A layer over the window (`popover::layer`) that fills its parent, which has no size: it is drawn
   whole and takes no press. Give it the window's size (after 1.19.0: a picture opened large let
   every press through to the conversation).
+- A layer opened from a view and left up when another view takes its place: the new one has the keys
+  and can't be seen (after 1.19.0: Escape at a large picture stopped the agent of the session a
+  notice had opened under it).
+- A menu whose entries go to the view that has the keys, opened by a press that gave the view under
+  it none (after 1.19.0: Copy on a page's selected words copied the tree's file).
 - A command run to learn something, with what it does held back meanwhile. What it does later, such
   as an effect the window carries out, is not held back (after 1.19.0: Look Up copied the tree's
   file).
@@ -218,6 +223,8 @@ The Mac a review runs on never runs this code.
   into place (1.6.1).
 - A call that not every disk takes, as another computer's over the network, and whose refusal fails
   the save. Fall back to what they all take (1.19.0: `File::sync_data` on a Mac is the full flush).
+- What is kept for after a restart, deleted as it is read and written again only at an orderly end.
+  Windows ends a program with no window without telling it (after 1.19.0: every open conversation).
 - A date or size kept of a file before the last thing that changes it: copying a resource fork moves
   the date (1.19.0: the phone's second save was thrown away).
 - A program started in a folder from someone else finds that folder's own first: by an empty part of

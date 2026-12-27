@@ -20,11 +20,16 @@ pub struct ClaimedClipboard {
 impl ClaimedClipboard {
     /// The person asks for a copy now.
     pub fn now(cx: &App) -> Self {
-        let asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
+        let heard = CATCHING.take();
+        // One that is caught is no copy, and an earlier one still being read stands.
+        let asked = match heard {
+            Some(_) => ASKED.load(Ordering::Relaxed),
+            None => ASKED.fetch_add(1, Ordering::Relaxed) + 1,
+        };
         Self {
             asked,
             held: other_copies(cx),
-            heard: CATCHING.take(),
+            heard,
         }
     }
 
@@ -574,8 +579,14 @@ mod tests {
             write_clipboard_files(&[std::path::PathBuf::from("/drive/Notes")], cx);
             assert!(stop_catching(), "no words were copied");
             assert_eq!(read_clipboard(cx).as_deref(), Some("theirs"));
+            // One the person asked for before, which is still being read, is copied all the same.
+            let copy = ClaimedClipboard::now(cx);
+            hears();
+            ClaimedClipboard::now(cx).write("looked up", cx);
+            copy.write("copied", cx);
+            assert_eq!(read_clipboard(cx).as_deref(), Some("copied"));
         });
-        assert_eq!(*heard.borrow(), ["at once", "once read"]);
+        assert_eq!(*heard.borrow(), ["at once", "once read", "looked up"]);
     }
 
     /// Linux counts no copies: one made in another program is known by its words.

@@ -24,6 +24,9 @@ use windows::Win32::System::Threading::PROCESS_CREATION_FLAGS;
 /// The most output sent to an app at a time.
 const PIECE: usize = 64 * 1024;
 
+/// How long after a connection that could not be taken the next is waited for.
+const ACCEPT_AGAIN: Duration = Duration::from_millis(100);
+
 /// The app that has joined.
 struct Client {
     /// Which it is, counted from the first.
@@ -141,7 +144,13 @@ impl Keeper {
         std::thread::spawn(move || keeper.read_output(shown));
         let keeper = Arc::clone(self);
         std::thread::spawn(move || {
-            while let Ok(joined) = socket::accept(&listener) {
+            loop {
+                // One that fails is not the last: with nobody listening, the next app would take the
+                // session for gone and start another in its place.
+                let Ok(joined) = socket::accept(&listener) else {
+                    std::thread::sleep(ACCEPT_AGAIN);
+                    continue;
+                };
                 let keeper = Arc::clone(&keeper);
                 std::thread::spawn(move || keeper.meet(&joined));
             }

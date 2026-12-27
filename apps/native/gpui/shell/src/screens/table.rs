@@ -34,7 +34,7 @@ use gpui::{
     App, AppContext, Bounds, ContentMask, Context, Entity, EventEmitter, FocusHandle, Hitbox,
     HitboxBehavior, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels, Point,
-    Render, Rgba, ScrollDelta, ScrollEvent, Styled, Subscription, Task, Window, canvas, point, px,
+    Render, Rgba, ScrollDelta, ScrollEvent, Styled, Subscription, Window, canvas, point, px,
 };
 use kit::controls::input::{self, Command as FieldKey, Committed, Field, Ground, Keys};
 use kit::controls::{Drawn, Frame};
@@ -104,8 +104,6 @@ pub struct Table {
     editor: Option<Editor>,
     /// What is said under the chosen cell: why it did not take a change.
     note: Option<&'static str>,
-    /// What is being copied from a long file.
-    copying: Option<Task<()>>,
 }
 
 impl Table {
@@ -126,7 +124,6 @@ impl Table {
             edge: DragEdge::default(),
             editor: None,
             note: None,
-            copying: None,
         };
         table.reload(window, cx);
         table
@@ -378,8 +375,6 @@ impl Table {
         if let Some(block) = self.block() {
             return self.copy_block(block, cx);
         }
-        // One still being read for an earlier copy would replace this one.
-        self.copying = None;
         let Some((row, column)) = self.chosen else {
             return;
         };
@@ -394,7 +389,6 @@ impl Table {
 
     /// Copies the block of cells chosen.
     fn copy_block(&mut self, block: Block, cx: &mut Context<Self>) {
-        self.copying = None;
         match table_block_copied(self.sheet, block) {
             Some(block::Copied::Said(text)) => write_clipboard(&text, cx),
             Some(copied) => self.copy_read(move || copied.read(), cx),
@@ -414,7 +408,7 @@ impl Table {
         let asked = (self.chosen, self.reach);
         let copy = ClaimedClipboard::now(cx);
         let read = cx.background_executor().spawn(async move { read() });
-        self.copying = Some(cx.spawn(async move |table, cx| {
+        cx.spawn(async move |table, cx| {
             let copied = read.await;
             let _ = table.update(cx, |table, cx| match copied {
                 Ok(copied) => copy.write(&copied, cx),
@@ -424,7 +418,8 @@ impl Table {
                 }
                 Err(_) => {}
             });
-        }));
+        })
+        .detach();
     }
 
     /// Pastes the clipboard's text into the chosen cell, without the line break that ends it.

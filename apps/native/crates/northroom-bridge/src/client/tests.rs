@@ -851,6 +851,14 @@ fn an_earlier_conversation_that_can_t_be_taken_up_leaves_the_one_open() {
     };
     assert_eq!(note["error"]["text"], "No such session");
     assert!(!client.failed());
+    // What the agent says in the one it could not open is not of the one that is.
+    let says_in = |session: &str| {
+        let update = json!({ "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "Built." } });
+        update_of(session, update)
+    };
+    assert!(!client.keeps(&says_in("gone")));
+    assert!(client.keeps(&says_in("theirs")));
     let outs = client.say(words("Still here?"));
     let [Out::Keep(_), Out::Deliver(prompt), Out::Report(_)] = outs.as_slice() else {
         panic!("{outs:?}");

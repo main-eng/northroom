@@ -440,7 +440,7 @@ pub fn forget(keeps_in: &Path, conversation: &str) {
 /// The conversations the app's sessions take up again at their next start: each named by the
 /// command a session kept to resume its agent as the app quit (`transcript::keep_resume`), in
 /// the app data of every drive under `support`, and in `metadata`, the open drive's, which a
-/// check keeps elsewhere. Read before the sessions start, since each takes its command.
+/// check keeps elsewhere.
 pub(crate) fn resumed(support: &Path, metadata: Option<&Path>) -> HashSet<String> {
     let drives = crate::drive::selection::metadata_directories(support);
     let commands = drives
@@ -908,8 +908,8 @@ mod tests {
         let mut named: Vec<String> = named.into_iter().collect();
         named.sort();
         assert_eq!(named, ["3f2a-c91", "77b0-e12", "c4ec-k01"]);
-        // A session that took its command names it no more.
-        crate::terminal::transcript::take_resume(&other, "session-4");
+        // A session whose agent was gone at the next quit names it no more.
+        crate::terminal::transcript::keep_resume(&other, "session-4", None).expect("cleared");
         assert!(!resumed(support.path(), None).contains("77b0-e12"));
     }
 

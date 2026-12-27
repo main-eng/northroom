@@ -137,7 +137,7 @@ pub fn choose(entry: &Entry, on: &On, window: &mut Window, cx: &mut App) -> bool
         (id, ..) => {
             if let Some(what) = Send::of(id) {
                 match &on.words {
-                    Some(words) => send_words(what, words, on.at, window),
+                    Some(words) => send_or_say(what, words, on.at, window, cx),
                     None => send(what, on.at, window, cx),
                 }
                 return true;
@@ -156,7 +156,7 @@ pub fn choose(entry: &Entry, on: &On, window: &mut Window, cx: &mut App) -> bool
 /// web page as it does to a service. With none selected the window is told.
 pub fn send(what: Send, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
     if let Some(words) = selected_in_a_web_page(window) {
-        return send_words(what, &words, at, window);
+        return send_or_say(what, &words, at, window, cx);
     }
     let handle = window.window_handle();
     // An action reaches its view once this update is done, and so does what goes round it.
@@ -175,12 +175,21 @@ pub fn send(what: Send, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
 
 /// Has the system do `what` with `words`, which the view in `window` said were selected.
 fn send_heard(what: Send, words: &str, at: Point<Pixels>, window: AnyWindowHandle, cx: &mut App) {
-    let sent = window.update(cx, |_, window, cx| match words.trim() {
-        "" => tell(Told::NothingSelected, window, cx),
-        words => send_words(what, words, at, window),
+    let sent = window.update(cx, |_, window, cx| {
+        send_or_say(what, words, at, window, cx);
     });
     if let Err(error) = sent {
         eprintln!("words\tthe window closed before its words were read: {error}");
+    }
+}
+
+/// Has the system do `what` with `words` without the space around them, or tells the window that
+/// they are none. A selection often begins with the end of the line before, and Windows opens no
+/// sheet whose title, the first line, is empty.
+fn send_or_say(what: Send, words: &str, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    match words.trim() {
+        "" => tell(Told::NothingSelected, window, cx),
+        words => send_words(what, words, at, window),
     }
 }
 

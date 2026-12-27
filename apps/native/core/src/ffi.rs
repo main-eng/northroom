@@ -649,10 +649,10 @@ fn start_unshown(session: &Session) {
 }
 
 /// Starts every session that was open at the last quit, so each agent opens its conversation
-/// again (`transcript::take_resume`) without the person going to it first. Then what the bridge kept that no session reads, and the agents' programs nothing
-/// runs, are taken out (`sessions::bridge::tidy`).
+/// again (`transcript::kept_resume`) without the person going to it first. Then what the bridge
+/// kept that no session reads, and the agents' programs nothing runs, are taken out
+/// (`sessions::bridge::tidy`).
 pub(crate) fn start_kept_sessions() {
-    // Read before the sessions start, as each takes the command it resumes with.
     let metadata =
         places::with_own(|columns| columns.workspace().metadata_directory().to_path_buf());
     let paths = crate::paths::get();
@@ -712,7 +712,7 @@ fn start_session(session: &Session, view: crate::terminal::ViewSize) -> Terminal
     // one known to, has it typed once it waits at its prompt.
     let resume = metadata
         .as_deref()
-        .and_then(|metadata| crate::terminal::transcript::take_resume(metadata, id))
+        .and_then(|metadata| crate::terminal::transcript::kept_resume(metadata, id))
         .map(by_the_bridge_there_now);
     // A known agent asked for by its plain command, or with flags that only choose what its
     // conversation has options for, is run by the app's bridge (ADR-0021).
@@ -730,10 +730,6 @@ fn start_session(session: &Session, view: crate::terminal::ViewSize) -> Terminal
         .clone()
         .and_then(|keep| Terminal::rejoin(view, launch.clone(), keep, palette));
     if let Some(rejoined) = rejoined {
-        // What was kept in case its keeper was gone is not shown above a session that is.
-        if let Some(metadata) = &metadata {
-            crate::terminal::transcript::take(metadata, id);
-        }
         // Its agent is still in the conversation it was in at the quit, and says so only at
         // its next turn: known from now, another session that resumes it is shown this one.
         let resumed = first.as_deref();
@@ -746,10 +742,10 @@ fn start_session(session: &Session, view: crate::terminal::ViewSize) -> Terminal
         Some(command) if by_shell => launch.running_first(HOST_SHELL, command),
         Some(_) | None => launch,
     };
-    // The terminal's output from before the last quit shows above the new shell, once.
+    // The terminal's output from before the last quit shows above the new shell.
     let restored = metadata
         .as_deref()
-        .and_then(|metadata| crate::terminal::transcript::take(metadata, id))
+        .and_then(|metadata| crate::terminal::transcript::kept(metadata, id))
         .map(|text| crate::terminal::transcript::shown(&text, interface_language()))
         .unwrap_or_default();
     let started = Terminal::start_under(view, launch, keep, palette, &restored);

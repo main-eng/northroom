@@ -617,6 +617,12 @@ pub(crate) fn start_apart(
         .stdin(Stdio::null())
         .stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log));
+    // Windows renames and deletes no folder a program works in: it works in its own, and not in one
+    // of the person's that the app was started from.
+    #[cfg(windows)]
+    if let Some(folder) = Path::new(program).parent() {
+        command.current_dir(folder);
+    }
     #[cfg(unix)]
     // SAFETY: `setsid` is safe to call between fork and exec; it only detaches the new
     // process from this one's terminal and session.

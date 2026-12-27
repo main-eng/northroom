@@ -183,10 +183,7 @@ impl Overlay {
                       _: &Closed,
                       window: &mut Window,
                       cx: &mut Context<Workspace>| {
-            let looked = workspace.overlay.looked.take();
-            if let Some(keys) = looked.and_then(|looked| looked.before) {
-                window.focus(&keys, cx);
-            }
+            workspace.overlay.look_away(window, cx);
             cx.notify();
         };
         self.looked = Some(Looking {
@@ -194,6 +191,13 @@ impl Overlay {
             look,
             before,
         });
+    }
+
+    /// Puts the large picture away, if one shows, and gives the keys back to what had them.
+    pub fn look_away(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some(keys) = self.looked.take().and_then(|looked| looked.before) {
+            window.focus(&keys, cx);
+        }
     }
 
     /// Opens the command palette over the window, or closes it.

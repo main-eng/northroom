@@ -205,6 +205,8 @@ xcrun swiftc -O -parse-as-library -emit-library -module-name NorthroomTranslate 
   -target "$(uname -m)-apple-macosx14.0" -warnings-as-errors \
   -Xlinker -install_name -Xlinker @rpath/NorthroomTranslate.dylib \
   -o "$translate" "$here/gpui/shell/translate/NorthroomTranslate.swift"
+# Read before an ad-hoc build leaves it out, so what it loads is checked below in every build.
+translate_loads=$(loads "$translate"; rpaths "$translate")
 if [ "$identity" = - ]; then rm -r "$app/Contents/Frameworks"; else sign "$translate"; fi
 # The keeper is signed first, as code inside the app; it needs no entitlement of its own.
 sign --identifier "$identifier.keeper" "$app/Contents/MacOS/northroom-keeper"
@@ -220,11 +222,13 @@ codesign --deep --strict --verify "$app"
 
 # Fail on any non-system library or build machine path. The translation library lists its own name
 # first, which is no path.
-left=$(for binary in "$app/Contents/MacOS/"* "$dock/Contents/MacOS/"* "$translate"; do
-  [ -f "$binary" ] || continue
-  loads "$binary"
-  rpaths "$binary"
-done | grep -v -e '^/System/' -e '^/usr/lib/' -e '^@rpath/NorthroomTranslate\.dylib$' || true)
+left=$({
+  echo "$translate_loads"
+  for binary in "$app/Contents/MacOS/"* "$dock/Contents/MacOS/"*; do
+    loads "$binary"
+    rpaths "$binary"
+  done
+} | grep -v -e '^/System/' -e '^/usr/lib/' -e '^@rpath/NorthroomTranslate\.dylib$' || true)
 if [ -n "$left" ]; then
   echo "the bundle loads libraries or names paths that are not the system's:" >&2
   echo "$left" >&2

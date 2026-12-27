@@ -10,13 +10,18 @@ const SMALL: u32 = 720;
 /// A file no larger than this is sent as it is.
 const LIGHT: usize = 256 * 1024;
 
+/// Whether `bytes` are sent as they are: they are light, or a JPEG or a HEIC, which are small for
+/// their pixels and say themselves which way up they are. `decode` does not turn a picture.
+fn goes_whole(bytes: &[u8]) -> bool {
+    bytes.len() <= LIGHT || bytes.starts_with(&[0xff, 0xd8]) || bytes.get(4..8) == Some(b"ftyp")
+}
+
 /// The picture at `path` to be drawn small, as a file a device reads: a PNG of it at a whole
-/// share of its size, or the file itself when that is light, has few pixels, or is a JPEG, which
-/// is small for its pixels and says itself which way up it is.
+/// share of its size, or the file itself when that goes whole or has few pixels.
 pub fn small(path: &Path) -> Option<Vec<u8>> {
     crate::media::picture_size_once(path)?;
     let bytes = std::fs::read(path).ok()?;
-    if bytes.len() <= LIGHT || bytes.starts_with(&[0xff, 0xd8]) {
+    if goes_whole(&bytes) {
         return Some(bytes);
     }
     let shrunk = decode(&bytes).and_then(|picture| {
@@ -82,6 +87,12 @@ mod tests {
         let light = encode_png(1600, 20, &vec![255; 1600 * 20 * 4]);
         std::fs::write(&path, &light).expect("a picture");
         assert_eq!(small(&path), Some(light));
+        // A photo from a phone held upright is upright there too.
+        for says_its_turn in [&b"\0\0\0\x24ftypheic"[..], &[0xff, 0xd8, 0xff]] {
+            let photo = [says_its_turn, &vec![0; LIGHT]].concat();
+            assert!(goes_whole(&photo));
+        }
+        assert!(!goes_whole(&heavy));
         // One that is heavy with few pixels has nothing to lose.
         let square = encode_png(400, 400, &noise(400 * 400 * 4));
         std::fs::write(&path, &square).expect("a picture");

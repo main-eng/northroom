@@ -1380,6 +1380,8 @@ impl Client {
             }
             Err(error) => {
                 self.session = before;
+                // One left before is still left: what its agent says there is not of this one.
+                self.left.extend(earlier);
                 outs.push(failure(error));
             }
         }
