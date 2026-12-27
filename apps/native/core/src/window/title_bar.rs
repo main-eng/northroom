@@ -20,8 +20,9 @@ const SWITCHER_CARET: f64 = 10.0;
 const SWITCHER_CARET_GAP: f64 = 4.0;
 const SWITCHER_END: f64 = 8.0;
 const PAST_SWITCHER: f64 = 6.0;
-/// Forward and Home follow Back, and the tabs start 4 pt after Home.
-const TABS_PAST_BACK: f64 = 3.0 * BUTTON + 4.0;
+/// Forward and Home follow Back. The tabs start 12 pt after Home, so that the buttons and the tabs
+/// read as two groups.
+const TABS_PAST_BACK: f64 = 3.0 * BUTTON + 12.0;
 /// The gap between tabs.
 const TAB_GAP: f64 = 2.0;
 /// How far the fade over an end of the tab row reaches once tabs are scrolled out of sight past
@@ -841,9 +842,9 @@ mod tests {
     use super::*;
     use crate::scroll::route::{WHEEL_CLICKS, WHEEL_POINTS};
 
-    /// A bar whose tab row holds 1038 pt: 8 pt in from the right end, less the 168 before
+    /// A bar whose tab row holds 1012 pt: 8 pt in from the right end, less the 202 before
     /// the first tab.
-    const WIDTH: f64 = 1214.0;
+    const WIDTH: f64 = 1222.0;
 
     /// No name shares its start with another's, for up to 64 tabs.
     const NONE_SHARED: [Option<f64>; 64] = [None; 64];
@@ -931,7 +932,7 @@ mod tests {
         assert_eq!(
             layout.tabs[0].frame,
             Frame {
-                x: 194.0,
+                x: 202.0,
                 y: 8.0,
                 width: 76.0,
                 height: 26.0
@@ -940,15 +941,15 @@ mod tests {
         assert_eq!(
             layout.tabs[0].glyph,
             Frame {
-                x: 202.0,
+                x: 210.0,
                 y: 14.0,
                 width: 14.0,
                 height: 14.0
             }
         );
-        assert_eq!(layout.tabs[1].frame.x, 194.0 + 76.0 + 2.0);
+        assert_eq!(layout.tabs[1].frame.x, 202.0 + 76.0 + 2.0);
         assert_eq!(layout.tabs[1].frame.width, 96.0);
-        assert_eq!(layout.tabs[1].label_x, 272.0 + 28.0);
+        assert_eq!(layout.tabs[1].label_x, 280.0 + 28.0);
         assert_eq!(layout.tabs[1].short, None, "a name that fits shows whole");
         // The cross sits inside the tab's right edge, over the end of the name, and is not
         // drawn with the pointer elsewhere.
@@ -956,7 +957,7 @@ mod tests {
             layout.tabs[1].close,
             Some(Close {
                 frame: Frame {
-                    x: 272.0 + 96.0 - 23.0,
+                    x: 280.0 + 96.0 - 23.0,
                     y: 11.0,
                     width: 20.0,
                     height: 20.0
@@ -974,10 +975,10 @@ mod tests {
         let closes = [true, true];
         let mut bar = TitleBar::default();
         let rested = bar.lay_out(&shown(&titles, &closes, 1)).clone();
-        // On the second tab, selected, which runs from 272 to 368.
+        // On the second tab, selected, which runs from 280 to 376.
         let pointed = bar
             .lay_out(&Shown {
-                pointer: Some((282.0, 20.0)),
+                pointer: Some((290.0, 20.0)),
                 ..shown(&titles, &closes, 1)
             })
             .clone();
@@ -997,13 +998,13 @@ mod tests {
         let cross = pointed.tabs[1].close.expect("it can close");
         assert!(cross.shown);
         assert_eq!(cross.frame, rested.tabs[1].close.expect("a cross").frame);
-        // The name runs from 300 to 360; the cross starts at 345. Nothing of the name is
+        // The name runs from 308 to 368; the cross starts at 353. Nothing of the name is
         // left 2 before it, after a fade of 16.
         assert_eq!(
             pointed.tabs[1].short,
             Some(Short::Faded(Fade {
-                start: 327.0,
-                end: 343.0
+                start: 335.0,
+                end: 351.0
             }))
         );
         // The other tab, selected or not, shows no cross and its whole name.
@@ -1011,7 +1012,7 @@ mod tests {
         assert_eq!(pointed.tabs[0].short, None);
         let other = bar
             .lay_out(&Shown {
-                pointer: Some((202.0, 20.0)),
+                pointer: Some((210.0, 20.0)),
                 ..shown(&titles, &closes, 1)
             })
             .clone();
@@ -1030,17 +1031,17 @@ mod tests {
         let mut bar = TitleBar::default();
         let layout = bar
             .lay_out(&Shown {
-                pointer: Some((202.0, 20.0)),
+                pointer: Some((210.0, 20.0)),
                 ..shown(&[40.0], &[false], 0)
             })
             .clone();
         assert_eq!((layout.tabs[0].close, layout.tabs[0].short), (None, None));
-        assert_eq!(bar.hit(256.0, 20.0), Control::Tab(0));
+        assert_eq!(bar.hit(264.0, 20.0), Control::Tab(0));
     }
 
     #[test]
     fn a_name_too_long_for_its_tab_fades_out_at_the_tabs_padding() {
-        // A tab is at most 176 wide: a name of 200 has 140 of it, from 222 to 362.
+        // A tab is at most 176 wide: a name of 200 has 140 of it, from 230 to 370.
         let mut bar = TitleBar::default();
         let rested = bar
             .lay_out(&shown(&[200.0, 40.0], &[true, true], 0))
@@ -1049,22 +1050,22 @@ mod tests {
         assert_eq!(
             rested.tabs[0].short,
             Some(Short::Faded(Fade {
-                start: 346.0,
-                end: 362.0
+                start: 354.0,
+                end: 370.0
             }))
         );
-        // On hover it is gone 2 before the cross, which starts at 347.
+        // On hover it is gone 2 before the cross, which starts at 355.
         let pointed = bar
             .lay_out(&Shown {
-                pointer: Some((202.0, 20.0)),
+                pointer: Some((210.0, 20.0)),
                 ..shown(&[200.0, 40.0], &[true, true], 0)
             })
             .clone();
         assert_eq!(
             pointed.tabs[0].short,
             Some(Short::Faded(Fade {
-                start: 329.0,
-                end: 345.0
+                start: 337.0,
+                end: 353.0
             }))
         );
     }
@@ -1079,13 +1080,13 @@ mod tests {
         assert_eq!(
             rested.tabs[0].short,
             Some(Short::Faded(Fade {
-                start: 236.0,
-                end: 250.0
+                start: 244.0,
+                end: 258.0
             }))
         );
         let pointed = bar
             .lay_out(&Shown {
-                pointer: Some((202.0, 20.0)),
+                pointer: Some((210.0, 20.0)),
                 ..shown(&titles, &closes, 0)
             })
             .clone();
@@ -1093,17 +1094,17 @@ mod tests {
         assert_eq!(
             pointed.tabs[0].short,
             Some(Short::Faded(Fade {
-                start: 227.5,
-                end: 233.0
+                start: 235.5,
+                end: 241.0
             }))
         );
-        assert_eq!(bar.hit(242.0, 20.0), Control::Close(0));
-        assert_eq!(bar.hit(232.0, 20.0), Control::Tab(0));
+        assert_eq!(bar.hit(250.0, 20.0), Control::Close(0));
+        assert_eq!(bar.hit(240.0, 20.0), Control::Tab(0));
     }
 
     #[test]
     fn a_crowded_tab_whose_shared_start_fills_its_room_is_cut_in_the_middle() {
-        // Twenty tabs at their least: a name has 28 from 222, fading from 236.
+        // Twenty tabs at their least: a name has 28 from 230, fading from 244.
         let titles = [176.0; 20];
         let closes = [true; 20];
         let mut shared = [Some(60.0); 20];
@@ -1117,18 +1118,18 @@ mod tests {
                 ..shown(&titles, &closes, 0)
             })
             .clone();
-        assert_eq!(rested.tabs[0].short, Some(Short::Cut { end: 250.0 }));
+        assert_eq!(rested.tabs[0].short, Some(Short::Cut { end: 258.0 }));
         assert!(matches!(rested.tabs[1].short, Some(Short::Faded(_))));
         assert!(matches!(rested.tabs[2].short, Some(Short::Faded(_))));
         // Under the pointer it ends before the cross instead.
         let pointed = bar
             .lay_out(&Shown {
                 shared: &shared,
-                pointer: Some((202.0, 20.0)),
+                pointer: Some((210.0, 20.0)),
                 ..shown(&titles, &closes, 0)
             })
             .clone();
-        assert_eq!(pointed.tabs[0].short, Some(Short::Cut { end: 233.0 }));
+        assert_eq!(pointed.tabs[0].short, Some(Short::Cut { end: 241.0 }));
         // A name that fits shows whole, whatever it shares.
         let roomy = bar
             .lay_out(&Shown {
@@ -1179,7 +1180,7 @@ mod tests {
         let titles = [176.0; 20];
         let closes = [true; 20];
         let mut bar = TitleBar::default();
-        // Scrolled 306, the fifth tab runs from 152 to 216: at 165 it is under Home, out of the
+        // Scrolled 306, the fifth tab runs from 160 to 224: at 165 it is under Home, out of the
         // row's view.
         let layout = bar
             .lay_out(&Shown {
@@ -1187,7 +1188,7 @@ mod tests {
                 ..shown(&titles, &closes, 19)
             })
             .clone();
-        assert_eq!(layout.tabs[4].frame.x, 152.0);
+        assert_eq!(layout.tabs[4].frame.x, 160.0);
         assert!(layout
             .tabs
             .iter()
@@ -1207,7 +1208,7 @@ mod tests {
             (Some(button(112.0)), Some(button(138.0)))
         );
         assert_eq!(beside.home, Some(button(164.0)));
-        assert_eq!(beside.tabs[0].frame.x, 194.0);
+        assert_eq!(beside.tabs[0].frame.x, 202.0);
         // In full screen they are hidden: the sidebar's button is 8 in, matching the right-end
         // inset, and everything after it moves left by 78.
         let hidden = Shown {
@@ -1220,15 +1221,15 @@ mod tests {
             (Some(button(8.0)), Some(button(34.0)), Some(button(60.0)))
         );
         assert_eq!(full.home, Some(button(86.0)));
-        assert_eq!(full.tabs_view.map(|view| view.x), Some(116.0));
+        assert_eq!(full.tabs_view.map(|view| view.x), Some(124.0));
         let lefts: Vec<f64> = full.tabs.iter().map(|tab| tab.frame.x).collect();
-        assert_eq!(lefts, [116.0, 194.0, 272.0]);
+        assert_eq!(lefts, [124.0, 202.0, 280.0]);
         assert_eq!(bar.hit(10.0, 20.0), Control::Sidebar);
-        assert_eq!(bar.hit(122.0, 20.0), Control::Tab(0));
+        assert_eq!(bar.hit(130.0, 20.0), Control::Tab(0));
         // A dragged tab takes its places from the row's new start.
-        bar.hold(0, 136.0, 20.0);
-        assert_eq!(bar.carry(196.0, 20.0, 2.0), Carry::Moved(0, 1));
-        assert_eq!(bar.lay_out(&hidden).tabs[1].frame.x, 176.0);
+        bar.hold(0, 144.0, 20.0);
+        assert_eq!(bar.carry(204.0, 20.0, 2.0), Carry::Moved(0, 1));
+        assert_eq!(bar.lay_out(&hidden).tabs[1].frame.x, 184.0);
         assert!(bar.let_go());
     }
 
@@ -1268,7 +1269,7 @@ mod tests {
         // the end fade, over the tabs still hidden, lies past it and not over its close button.
         let chosen = bar.lay_out(&shown(&titles, &closes, 15)).clone();
         assert_eq!(chosen.offset, 1054.0 + ROW_FADE - 1012.0);
-        assert_eq!(chosen.tabs[15].frame.x + 64.0, 194.0 + 1012.0 - ROW_FADE);
+        assert_eq!(chosen.tabs[15].frame.x + 64.0, 202.0 + 1012.0 - ROW_FADE);
         // Back to the first tab, the fade's room before it is clamped away.
         assert_eq!(bar.lay_out(&shown(&titles, &closes, 0)).offset, 0.0);
     }
@@ -1284,7 +1285,7 @@ mod tests {
         assert_eq!((first.length, first.offset), (1318.0, 0.0));
         let last = bar.lay_out(&shown(&titles, &closes, 19)).clone();
         assert_eq!(last.offset, 1318.0 - 1012.0);
-        assert_eq!(last.tabs[19].frame.x + 64.0, 194.0 + 1012.0);
+        assert_eq!(last.tabs[19].frame.x + 64.0, 202.0 + 1012.0);
         // Redrawn with no change, it stays put; a scroll stops at either end.
         assert_eq!(bar.lay_out(&shown(&titles, &closes, 19)).offset, 306.0);
         assert!(bar.scroll(-100.0, WHEEL_POINTS));
@@ -1330,15 +1331,15 @@ mod tests {
         assert_eq!(fits.row_fades(), (None, None));
         // Twenty tabs at the row's start hide 306 pt past its end, which fades its last 32.
         let start = bar.lay_out(&shown(&titles, &closes, 0)).clone();
-        assert_eq!(start.row_fades(), (None, fade(194.0 + 1012.0 - 32.0, 32.0)));
+        assert_eq!(start.row_fades(), (None, fade(202.0 + 1012.0 - 32.0, 32.0)));
         // Moved 10 pt, the start fades by as much as it hides.
         assert!(bar.scroll(10.0, WHEEL_POINTS));
         let moved = bar.lay_out(&shown(&titles, &closes, 0)).clone();
-        assert_eq!(moved.row_fades(), (fade(194.0, 10.0), fade(1174.0, 32.0)));
+        assert_eq!(moved.row_fades(), (fade(202.0, 10.0), fade(1182.0, 32.0)));
         // At the row's end only the start fades.
         assert!(bar.scroll(1000.0, WHEEL_POINTS));
         let end = bar.lay_out(&shown(&titles, &closes, 0)).clone();
-        assert_eq!(end.row_fades(), (fade(194.0, 32.0), None));
+        assert_eq!(end.row_fades(), (fade(202.0, 32.0), None));
     }
 
     #[test]
@@ -1359,7 +1360,7 @@ mod tests {
             })
             .clone();
         assert_eq!(closed.offset, 0.0);
-        assert_eq!(closed.tabs[2].frame.x, 194.0 + 2.0 * 66.0);
+        assert_eq!(closed.tabs[2].frame.x, 202.0 + 2.0 * 66.0);
         // The active tab closes: its neighbour is active now, and is brought into view.
         let next = bar
             .lay_out(&Shown {
@@ -1410,24 +1411,24 @@ mod tests {
         assert_eq!(bar.hit(120.0, 20.0), Control::Back);
         assert_eq!(bar.hit(150.0, 20.0), Control::Forward);
         assert_eq!(bar.hit(176.0, 20.0), Control::Home);
-        assert_eq!(bar.hit(202.0, 20.0), Control::Tab(0));
-        assert_eq!(bar.hit(282.0, 20.0), Control::Tab(1));
-        assert_eq!(bar.hit(352.0, 20.0), Control::Close(1));
-        assert_eq!(bar.hit(377.0, 20.0), Control::Bar);
+        assert_eq!(bar.hit(210.0, 20.0), Control::Tab(0));
+        assert_eq!(bar.hit(290.0, 20.0), Control::Tab(1));
+        assert_eq!(bar.hit(360.0, 20.0), Control::Close(1));
+        assert_eq!(bar.hit(385.0, 20.0), Control::Bar);
         assert_eq!(bar.hit(WIDTH - 20.0, 20.0), Control::Update);
         assert_eq!(bar.hit(600.0, 20.0), Control::Bar);
         assert_eq!(
-            bar.hit(202.0, 2.0),
+            bar.hit(210.0, 2.0),
             Control::Bar,
             "above the tab, on the bar"
         );
         assert_eq!(
-            (bar.tab_at(202.0, 20.0), bar.tab_at(352.0, 20.0)),
+            (bar.tab_at(210.0, 20.0), bar.tab_at(360.0, 20.0)),
             (Some(0), Some(1)),
             "a tab's cross is the tab's"
         );
         assert_eq!(
-            (bar.tab_at(377.0, 20.0), bar.tab_at(600.0, 20.0)),
+            (bar.tab_at(385.0, 20.0), bar.tab_at(600.0, 20.0)),
             (None, None)
         );
     }
@@ -1438,11 +1439,11 @@ mod tests {
         let closes = [false; 20];
         let mut bar = TitleBar::default();
         bar.lay_out(&shown(&titles, &closes, 19));
-        // Scrolled 306, the fifth tab runs from 152 to 216: only its part inside the row's
-        // view, from 194, is a tab.
-        assert_eq!(bar.layout().tabs[4].frame.x, 152.0);
-        assert_eq!(bar.hit(192.0, 20.0), Control::Bar);
-        assert_eq!(bar.hit(202.0, 20.0), Control::Tab(4));
+        // Scrolled 306, the fifth tab runs from 160 to 224: only its part inside the row's
+        // view, from 202, is a tab.
+        assert_eq!(bar.layout().tabs[4].frame.x, 160.0);
+        assert_eq!(bar.hit(200.0, 20.0), Control::Bar);
+        assert_eq!(bar.hit(210.0, 20.0), Control::Tab(4));
     }
 
     #[test]
@@ -1478,7 +1479,7 @@ mod tests {
             Some((button(164.0), HOME.to_owned()))
         );
         assert_eq!(
-            bar.tooltip(202.0, 20.0, &tips(true, true, "")),
+            bar.tooltip(210.0, 20.0, &tips(true, true, "")),
             None,
             "a tab says nothing"
         );
@@ -1545,23 +1546,23 @@ mod tests {
         let closes = [false; 3];
         let mut bar = TitleBar::default();
         bar.lay_out(&shown(&titles, &closes, 0));
-        // Three tabs 76 wide from 194: at 194, 272 and 350. The first is pressed 20 in.
-        bar.hold(0, 214.0, 20.0);
+        // Three tabs 76 wide from 202: at 202, 280 and 358. The first is pressed 20 in.
+        bar.hold(0, 222.0, 20.0);
         assert_eq!(
-            bar.carry(215.0, 20.0, 2.0),
+            bar.carry(223.0, 20.0, 2.0),
             Carry::Still,
             "1 point is no drag"
         );
         assert_eq!(bar.carried(), None);
-        assert_eq!(bar.carry(215.5, 20.0, 2.0), Carry::Carried, "1.5 points is");
+        assert_eq!(bar.carry(223.5, 20.0, 2.0), Carry::Carried, "1.5 points is");
         assert_eq!(bar.carried(), Some(0));
         let laid = bar.lay_out(&shown(&titles, &closes, 0)).clone();
-        assert_eq!(laid.tabs[0].frame.x, 195.5, "it follows the pointer");
-        assert_eq!(laid.tabs[0].label_x, 195.5 + 28.0);
-        assert_eq!(laid.tabs[1].frame.x, 272.0, "the others stay");
+        assert_eq!(laid.tabs[0].frame.x, 203.5, "it follows the pointer");
+        assert_eq!(laid.tabs[0].label_x, 203.5 + 28.0);
+        assert_eq!(laid.tabs[1].frame.x, 280.0, "the others stay");
         assert!(bar.let_go());
         assert!(!bar.let_go(), "nothing is held after");
-        assert_eq!(bar.carry(352.0, 20.0, 2.0), Carry::Still);
+        assert_eq!(bar.carry(360.0, 20.0, 2.0), Carry::Still);
     }
 
     #[test]
@@ -1570,30 +1571,30 @@ mod tests {
         let closes = [false; 3];
         let mut bar = TitleBar::default();
         bar.lay_out(&shown(&titles, &closes, 0));
-        bar.hold(0, 214.0, 20.0);
-        // Its left edge at 232 is nearer the first place (194) than the second (272); at 234,
+        bar.hold(0, 222.0, 20.0);
+        // Its left edge at 240 is nearer the first place (202) than the second (280); at 242,
         // the second.
-        assert_eq!(bar.carry(252.0, 20.0, 2.0), Carry::Carried);
-        assert_eq!(bar.carry(254.0, 20.0, 2.0), Carry::Moved(0, 1));
+        assert_eq!(bar.carry(260.0, 20.0, 2.0), Carry::Carried);
+        assert_eq!(bar.carry(262.0, 20.0, 2.0), Carry::Moved(0, 1));
         // Past the third before the next layout: counted from the new order.
-        assert_eq!(bar.carry(352.0, 20.0, 2.0), Carry::Moved(1, 2));
+        assert_eq!(bar.carry(360.0, 20.0, 2.0), Carry::Moved(1, 2));
         let laid = bar.lay_out(&shown(&titles, &closes, 2)).clone();
         assert_eq!(bar.carried(), Some(2));
-        assert_eq!((laid.tabs[0].frame.x, laid.tabs[1].frame.x), (194.0, 272.0));
-        assert_eq!(laid.tabs[2].frame.x, 332.0, "drawn under the pointer");
+        assert_eq!((laid.tabs[0].frame.x, laid.tabs[1].frame.x), (202.0, 280.0));
+        assert_eq!(laid.tabs[2].frame.x, 340.0, "drawn under the pointer");
         // It is clamped to the row's end and start.
         bar.carry(900.0, 20.0, 2.0);
         assert_eq!(
             bar.lay_out(&shown(&titles, &closes, 2)).tabs[2].frame.x,
-            350.0
+            358.0
         );
         assert_eq!(bar.carry(0.0, 20.0, 2.0), Carry::Moved(2, 0));
         assert_eq!(
             bar.lay_out(&shown(&titles, &closes, 0)).tabs[0].frame.x,
-            194.0
+            202.0
         );
         assert!(bar.let_go());
         let laid = bar.lay_out(&shown(&titles, &closes, 0)).clone();
-        assert_eq!(laid.tabs[0].frame.x, 194.0, "it settles in its place");
+        assert_eq!(laid.tabs[0].frame.x, 202.0, "it settles in its place");
     }
 }

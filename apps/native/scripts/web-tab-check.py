@@ -31,7 +31,7 @@ BACK, FORWARD, RELOAD = "262:62", "292:62", "322:62"
 FIELD = "760:62"
 IN_PAGE = "900:600"
 # The web tab beside Home in the title bar.
-TAB = "198:20"
+TAB = "206:20"
 START_BOX = "700:762"
 # How long each app runs. Every wait below is half a second, and a picture of a page that waits
 # for an answer takes some seconds.
