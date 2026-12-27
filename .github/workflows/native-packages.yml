@@ -22,8 +22,10 @@ permissions:
   contents: read
 
 concurrency:
-  # As App CI: a run that started goes on to its end. A release is signed from one.
-  group: native-packages-${{ github.ref }}
+  # Every commit has its own: a release is signed from its commit's run, which waits for no other's
+  # and is ended by no push. GitHub's machine for one of these froze once, and held up a release
+  # that stood in line behind it.
+  group: native-packages-${{ github.sha }}
   cancel-in-progress: false
 
 env:
@@ -216,7 +218,7 @@ jobs:
     name: Windows updates
     needs: windows
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
@@ -241,7 +243,7 @@ jobs:
           path: apps/native/target/release
 
       - name: Check updates end to end
-        timeout-minutes: 20
+        timeout-minutes: 15
         run: |
           TMPDIR="$RUNNER_TEMP" sh scripts/update-check.sh "$RUNNER_TEMP/nr-update-check" | tee "$RUNNER_TEMP/update-check.txt"
           {
