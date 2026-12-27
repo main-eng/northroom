@@ -730,13 +730,13 @@ fn pictures_sent_are_read_from_what_the_bridge_kept_of_them_and_named_to_a_devic
             // The bridge's own copy, which stays when the file it was sent from is gone.
             { "type": "image", "uri": "file:///tmp/a.png", "kept": "/kept/100% mine/1f.png" },
             // One the agent is given only as a file is a picture all the same; a page is not.
-            { "type": "resource_link", "uri": "file:///tmp/B.HEIC", "name": "B.HEIC" },
+            { "type": "resource_link", "uri": "file:///tmp/B.TIFF", "name": "B.TIFF" },
             { "type": "resource_link", "uri": "file:///tmp/plan.html", "name": "plan.html" },
         ]),
     ));
     let pictures = [
         ("/kept/100% mine/1f.png", "a.png"),
-        ("/tmp/B.HEIC", "B.HEIC"),
+        ("/tmp/B.TIFF", "B.TIFF"),
     ];
     log.sent(&prompt(
         4,
@@ -756,7 +756,7 @@ fn pictures_sent_are_read_from_what_the_bridge_kept_of_them_and_named_to_a_devic
         .cloned()
         .map(Part::in_words)
         .collect();
-    assert_eq!(as_words, [you("plan.html\n\na.png, B.HEIC"), you("a.png")]);
+    assert_eq!(as_words, [you("plan.html\n\na.png, B.TIFF"), you("a.png")]);
 }
 
 #[test]
