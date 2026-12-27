@@ -228,6 +228,9 @@ The Mac a review runs on never runs this code.
   working in, for a shell another had left).
 - What is kept for after a restart, deleted as it is read and written again only at an orderly end.
   Windows ends a program with no window without telling it (after 1.19.0: every open conversation).
+- What is found through another thing, looked for again after that thing has gone: a program Windows
+  has just started, through its parent, which is ended first. Hold on to all that were found
+  (1.21.0: ending a program could leave one it had just started).
 - A date or size kept of a file before the last thing that changes it: copying a resource fork moves
   the date (1.19.0: the phone's second save was thrown away).
 - A program started in a folder from someone else finds that folder's own first: by an empty part of
