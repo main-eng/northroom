@@ -1,7 +1,9 @@
 //! What the system does with selected words: look them up, translate them, share them, each in a
 //! panel of its own. A Mac does all three, and Windows shares. Linux has no such panels, and
 //! offers none. A check (`nr_launch`) opens no panel: it says on stderr what would have been
-//! sent, as `look-up<TAB>…`, for the check to read.
+//! sent, as `look-up<TAB>…`, for the check to read. To translate it does load the library that
+//! opens the panel, and says whether it did: only a build a team signed carries it, so only a check
+//! of that build can tell.
 
 use crate::nr::nr_launch;
 use gpui::{Pixels, Point, Window};
@@ -24,6 +26,10 @@ pub fn system_sends() -> Sends {
 pub fn send_words(send: Send, words: &str, at: Point<Pixels>, window: &Window) {
     if nr_launch().unattended {
         eprintln!("{}\t{}", send.id(), words.escape_debug());
+        #[cfg(target_os = "macos")]
+        if send == Send::Translate {
+            eprintln!("translate-library\t{}", super::mac::can_translate());
+        }
         return;
     }
     #[cfg(target_os = "macos")]

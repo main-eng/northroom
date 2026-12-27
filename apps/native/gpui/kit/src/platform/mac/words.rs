@@ -99,6 +99,11 @@ fn opener() -> Option<Translate> {
     })
 }
 
+/// Whether the translation library loads, which it then is.
+pub fn can_translate() -> bool {
+    opener().is_some()
+}
+
 fn translate(words: &str, view: Id, at: Point) {
     let Some(open) = opener() else { return };
     let words = crate::core::c(words);

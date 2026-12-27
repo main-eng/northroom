@@ -37,7 +37,7 @@ pub use scripted::{Button, Down, hosted_has_keys, post_key, post_press};
 pub use speech::{has_voice, speaks, start_speaking, stop_speaking};
 pub use thumbnail::system_thumbnail;
 pub use tray::{Tray, show_tray};
-pub use words::{hosted_words, send, sends};
+pub use words::{can_translate, hosted_words, send, sends};
 
 type CFTypeRef = *const c_void;
 type CFIndex = isize;
