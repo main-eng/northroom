@@ -428,7 +428,11 @@ mod tests {
         assert!(used.contains(&held), "{used:?}");
         assert!(!used.contains(&left), "{used:?}");
         drop(open);
-        assert!(!under(&folder).expect("the system says").contains(&held));
+        // A program another test starts at this moment holds it too, until it runs.
+        let closed = std::time::Instant::now();
+        while under(&folder).expect("the system says").contains(&held) {
+            assert!(closed.elapsed().as_secs() < 10, "{held:?} is held still");
+        }
         // This program was started from somewhere, and works somewhere.
         let program = fs::canonicalize(std::env::current_exe().expect("this program"));
         let program = program.expect("resolved");
