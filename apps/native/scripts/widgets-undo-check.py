@@ -24,7 +24,7 @@ RIGHT = {**LEFT, "x": 24}
 # the tree's row of the note (rows are 30 apart from y 61).
 HALVES = [(500, 300), (1020, 300)]
 MINUS = "click:768:54"
-HOUSE = "click:151:21"
+HOUSE = "click:177:21"
 NOTE = "click:100:61"
 UNDO, REDO = "key:z:cmd", "key:z:cmd+shift"
 EDIT = ["down:500:300", "wait", "wait", "up:500:300"]
