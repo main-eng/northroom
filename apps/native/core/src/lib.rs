@@ -29,6 +29,8 @@ pub mod geometry;
 pub mod glyph;
 pub mod highlight;
 pub mod launch;
+#[cfg(windows)]
+mod libraries;
 pub mod list;
 pub mod long;
 mod media;
@@ -194,6 +196,8 @@ pub(crate) fn started() -> Option<&'static App> {
 }
 
 pub(crate) fn start() {
+    #[cfg(windows)]
+    libraries::only_ours_and_the_systems();
     let _ = APP.set(App {
         preview: Mutex::new(None),
         sessions: Mutex::new(std::collections::HashMap::new()),

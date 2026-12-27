@@ -131,8 +131,9 @@ wgpu = { version = "30.0.1", default-features = false, features = ["dx12"] }
 # And the environment Windows gives the signed-in person afresh, a terminal's
 # (`src/terminal/launch.rs`): their token and `CreateEnvironmentBlock`. And the time zone's name
 # (`src/skin/daylight.rs`). And the program running in a terminal, with what it was started with
-# and the folder it works in (`src/terminal/agent/windows.rs`).
-windows = { version = "0.62", features = ["Wdk_System_Threading", "Win32_Foundation", "Win32_Graphics_Imaging", "Win32_Media_MediaFoundation", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_Kernel", "Win32_System_Threading", "Win32_System_Time", "Win32_System_Variant", "Win32_UI_Shell"] }
+# and the folder it works in (`src/terminal/agent/windows.rs`). And where libraries are looked for
+# (`src/libraries.rs`).
+windows = { version = "0.62", features = ["Wdk_System_Threading", "Win32_Foundation", "Win32_Graphics_Imaging", "Win32_Media_MediaFoundation", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_Time", "Win32_System_Variant", "Win32_UI_Shell"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wgpu = { version = "30.0.1", default-features = false, features = ["vulkan"] }
