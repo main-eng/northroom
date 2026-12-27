@@ -22,8 +22,9 @@ permissions:
   contents: read
 
 concurrency:
+  # As App CI: a run that started goes on to its end. A release is signed from one.
   group: native-packages-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -53,6 +54,7 @@ jobs:
         with:
           key: packages
           workspaces: apps/native -> target
+          cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Build the app's programs
@@ -103,23 +105,29 @@ jobs:
           chmod +x "$HOME/bin/python3"
           echo "$HOME/bin" >> "$GITHUB_PATH"
 
-      - name: Turn on Media Foundation
-        continue-on-error: true
+      - name: Start turning on Media Foundation
         shell: pwsh
-        run: |
-          $feature = Get-WindowsFeature -Name Server-Media-Foundation -ErrorAction SilentlyContinue
-          if ($feature -and -not $feature.Installed) {
-            Install-WindowsFeature -Name Server-Media-Foundation
-          }
+        run: scripts/media-foundation.ps1 start
 
       - name: Cache Rust build
         uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: packages
           workspaces: apps/native -> target
+          cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
-      - name: Build and package (unsigned)
+      - name: Build
+        # As release-windows.sh does it below, which then finds nothing left to build.
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: sh scripts/build.sh
+
+      - name: Wait for Media Foundation
+        shell: pwsh
+        run: scripts/media-foundation.ps1 wait
+
+      - name: Package (unsigned)
         run: |
           sh scripts/release-windows.sh --unsigned "$RUNNER_TEMP/windows-release" || { cat "$RUNNER_TEMP/windows-release/release.log"; exit 1; }
           cat "$RUNNER_TEMP/windows-release/native-windows.yml.NOT-FOR-RELEASE"
@@ -167,6 +175,7 @@ jobs:
               sleep 0.5
             done
             echo "::error::no host serves" >&2
+            cat "$(cygpath "$LOCALAPPDATA")/Northroom Native/host.log" >&2 || true
             return 1
           }
           "$installed/northroom-host.exe" stay &
@@ -294,6 +303,7 @@ jobs:
         with:
           key: packages
           workspaces: apps/native -> target
+          cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Build and package (unsigned)

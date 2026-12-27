@@ -17,9 +17,11 @@ permissions:
   contents: read
 
 concurrency:
-  # The newest commit is the one that counts. A second look at one runner ends no run on the others.
+  # A run that started goes on to its end, and of the commits pushed meanwhile only the newest is
+  # checked next: ended by each push, the slowest system would never tell anything on a busy day.
+  # A second look at one runner waits for no run on the others.
   group: app-ci-${{ github.ref }}-${{ inputs.runners }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -250,18 +252,10 @@ jobs:
         if: runner.os == 'Windows'
         run: choco install ffmpeg -y --no-progress
 
-      - name: Turn on Media Foundation
+      - name: Start turning on Media Foundation
         if: runner.os == 'Windows'
-        # `core/src/media/windows` reads video and sound through Media Foundation, which is an
-        # optional feature on Windows Server.
-        continue-on-error: true
         shell: pwsh
-        run: |
-          $feature = Get-WindowsFeature -Name Server-Media-Foundation -ErrorAction SilentlyContinue
-          if ($feature -and -not $feature.Installed) {
-            Install-WindowsFeature -Name Server-Media-Foundation
-          }
-          Get-WindowsFeature -Name Server-Media-Foundation -ErrorAction SilentlyContinue
+        run: scripts/media-foundation.ps1 start
 
       - name: Cache Rust build
         uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -274,6 +268,11 @@ jobs:
 
       - name: Build the tests
         run: cargo test --locked -j 4 --workspace --no-run
+
+      - name: Wait for Media Foundation
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/media-foundation.ps1 wait
 
       - name: Run the tests
         run: cargo test --locked -j 4 --workspace --no-fail-fast
