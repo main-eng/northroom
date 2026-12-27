@@ -1,8 +1,8 @@
 """Check Home in the real window, on macOS or Linux.
 
 Home is no tab: a file opened from it has a tab of its own, the house goes back with the tabs as
-they were, and closing the last tab shows it. A press in a widget opens a file of the drive in
-front (`window.__nr.open`), and a page that asks with no press opens nothing.
+they were, and closing the last tab, or one come to from Home, shows it. A press in a widget opens
+a file of the drive in front (`window.__nr.open`), and a page that asks with no press opens nothing.
 
 Usage: home-check.py [app]    (a copy from snapshot-app.sh; without one the build is copied)
 """
@@ -32,7 +32,11 @@ STEPS = [
     ("house again", f"{HOUSE},ev:wait"),
     ("close on Home", "ev:key:w:cmd,ev:wait"),
     ("a tab again", "ev:click:100:151,ev:wait"),
-    ("one closed", "ev:key:w:cmd,ev:wait"),
+    ("back to Home", "ev:key:w:cmd,ev:wait"),
+    ("from the tree again", "ev:click:100:151,ev:wait"),
+    ("Settings beside it", "ev:key:comma:cmd,ev:wait"),
+    ("to its neighbour", "ev:key:w:cmd,ev:wait"),
+    ("and the next", "ev:key:w:cmd,ev:wait"),
     ("all closed", "ev:key:w:cmd,ev:wait,ev:shot:closed"),
 ]
 EXPECTED = [
@@ -43,6 +47,10 @@ EXPECTED = [
     (["Notes", "Plan"], "Plan"),
     (["Notes", "Plan"], ""),
     (["Notes", "Plan"], ""),
+    (["Notes", "Plan"], "Plan"),
+    (["Notes"], ""),
+    (["Notes", "Plan"], "Plan"),
+    (["Notes", "Plan", "Settings"], ""),
     (["Notes", "Plan"], "Plan"),
     (["Notes"], "Notes"),
     ([], ""),
@@ -68,7 +76,7 @@ def main():
     if len(sys.argv) > 1:
         env["NR_APP"] = sys.argv[1]
     log = folder / "app.log"
-    subprocess.run(["sh", HERE / "native-run.sh", "25", log], env=env, check=True)
+    subprocess.run(["sh", HERE / "native-run.sh", "32", log], env=env, check=True)
     lines = [line.split("\t", 1)[1] for line in log.read_text().splitlines() if line.startswith("observe\t")]
     seen = [json.loads(line) for line in lines]
     print(f"Home check files in {folder}")

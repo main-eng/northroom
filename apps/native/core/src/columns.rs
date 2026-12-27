@@ -428,6 +428,9 @@ pub struct Columns {
     /// Home, which is no tab of the row: it shows no file or session, and is always there.
     home: Tab,
     at_home: bool,
+    /// The person came to the active tab from Home, where closing it takes them back
+    /// (`close_tab`).
+    from_home: bool,
     /// The share of the sidebar its sessions list takes, once dragged
     /// (`window::sessions_list_height`).
     sessions_share: Option<f64>,
@@ -490,6 +493,7 @@ impl Columns {
             active: 0,
             home: Tab::new(TabId(0)),
             at_home: true,
+            from_home: false,
             sessions_share: None,
             sidebar_width: crate::window::SIDEBAR_WIDTH,
             sidebar_hidden: false,
@@ -580,6 +584,7 @@ impl Columns {
         }
         self.active = kept.active.min(self.tabs.len().saturating_sub(1));
         self.at_home = kept.home || self.tabs.is_empty();
+        self.from_home = false;
         self.drop_empty_tabs();
     }
 
@@ -660,9 +665,14 @@ impl Columns {
     fn add_tab(&mut self, tab: Tab) {
         let at = self.beside();
         self.tabs.insert(at, tab);
-        self.active = at;
-        self.at_home = false;
+        self.go_to_tab(at);
         self.revision += 1;
+    }
+
+    /// Makes the tab at `index` the active one, come to from Home or from another tab.
+    fn go_to_tab(&mut self, index: usize) {
+        self.active = index;
+        self.from_home = std::mem::replace(&mut self.at_home, false);
     }
 
     /// The place in the row beside the tab used last, where a new one opens.
@@ -1015,7 +1025,8 @@ impl Columns {
             return Ok(());
         }
         // What opens from Home takes a tab of its own.
-        let before = (self.active, std::mem::replace(&mut self.at_home, true));
+        let before = (self.active, self.at_home, self.from_home);
+        self.at_home = true;
         let opened = self.go_to_path(path);
         // A file the window can't show is not handed on to its application: another program
         // sent it here, and when Northroom is that application it would come straight back and
@@ -1025,9 +1036,11 @@ impl Columns {
         let shown = opened.is_ok() && !handed_on && !self.at_home;
         let opened_at = self.active;
         if !shown || opening == Opening::Behind {
-            (self.active, self.at_home) = before;
+            (self.active, self.at_home, self.from_home) = before;
             self.revision += 1;
             self.choose_opened();
+        } else {
+            self.from_home = before.1;
         }
         if shown && opening == Opening::Behind {
             self.mark_unseen(opened_at);
@@ -1395,8 +1408,7 @@ impl Columns {
     /// Makes the tab at `index` the active one, which the person has then seen.
     pub fn select_tab(&mut self, index: usize) {
         if index < self.tabs.len() && self.active_tab() != Some(index) {
-            self.active = index;
-            self.at_home = false;
+            self.go_to_tab(index);
             self.tab_mut().unseen = false;
             self.revision += 1;
             self.choose_opened();
@@ -1490,14 +1502,14 @@ impl Columns {
     /// active. A terminal comes back live, since closing its tab never ends its session. One
     /// whose file is gone is passed over for the one closed before it.
     pub fn reopen_closed_tab(&mut self) {
-        let before = (self.active, self.at_home);
+        let before = (self.active, self.at_home, self.from_home);
         while let Some(closed) = self.closed.pop() {
             self.place_tab(closed);
             if self.tab().shows_something() {
                 return;
             }
             self.tabs.remove(self.active);
-            (self.active, self.at_home) = before;
+            (self.active, self.at_home, self.from_home) = before;
             self.choose_opened();
         }
     }
@@ -1509,8 +1521,7 @@ impl Columns {
         tab.settings = closed.settings;
         let at = closed.at.min(self.tabs.len());
         self.tabs.insert(at, tab);
-        self.active = at;
-        self.at_home = false;
+        self.go_to_tab(at);
         self.revision += 1;
         self.choose_opened();
         if let Some(address) = closed.web.filter(|_| !closed.settings) {
@@ -1529,12 +1540,14 @@ impl Columns {
         }
     }
 
-    /// Closes a tab; closing the active one activates its neighbour, and closing the last shows
-    /// Home. It is kept for Reopen Closed Tab.
+    /// Closes a tab. Closing the active one goes back to Home when the person came to it from
+    /// there, else to its neighbour, and closing the last shows Home. It is kept for Reopen
+    /// Closed Tab.
     pub fn close_tab(&mut self, index: usize) {
         if index >= self.tabs.len() {
             return;
         }
+        let was_active = self.active_tab() == Some(index);
         let tab = self.tabs.remove(index);
         if self.closed.len() == CLOSED_TABS_KEPT {
             self.closed.remove(0);
@@ -1549,7 +1562,7 @@ impl Columns {
         if index < self.active || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
-        self.at_home |= self.tabs.is_empty();
+        self.at_home |= self.tabs.is_empty() || (was_active && self.from_home);
         self.tab_mut().unseen = false;
         self.revision += 1;
         self.choose_opened();
@@ -3276,6 +3289,9 @@ mod tests {
     fn a_waiting_tab_that_comes_into_use_as_its_neighbour_closes_is_seen() {
         let (root, _metadata, mut columns) = columns();
         columns.start_terminal("en").expect("started");
+        // Back in it from another tab: come to from Home, it would close to Home.
+        columns.open_settings_tab();
+        columns.close_tab(1);
         columns
             .open_from_outside(&root.path().join("AGENTS.md"), Opening::Behind)
             .expect("a file");
@@ -3924,6 +3940,62 @@ mod tests {
         columns.open_home();
         columns.close_tab(0);
         assert!(columns.at_home());
+    }
+
+    #[test]
+    fn a_tab_come_to_from_home_closes_to_home_and_not_to_its_neighbour() {
+        let (root, _metadata, mut columns) = columns();
+        columns.open_settings_tab();
+        columns.open_home();
+        // A new session, closed by its tab: Home, not the Settings left open beside it.
+        let session = columns.start_terminal("en").expect("a session");
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
+        columns.close_tab(1);
+        assert_eq!((columns.tab_count(), columns.active_tab()), (1, None));
+        // Shown again from Home, in a new tab and then in the one it has, and ended.
+        columns.show_session(&session);
+        columns.open_home();
+        columns.show_session(&session);
+        assert_eq!(columns.active_tab(), Some(1));
+        columns.end_session(&session);
+        assert_eq!((columns.tab_count(), columns.active_tab()), (1, None));
+        // Reopened from Home, and closed again.
+        press(&mut columns, "AGENTS");
+        columns.close_tab(1);
+        columns.reopen_closed_tab();
+        assert_eq!(columns.active_tab(), Some(1));
+        columns.close_tab(1);
+        assert!(columns.at_home());
+        // Another tab closed meanwhile changes nothing.
+        press(&mut columns, "AGENTS");
+        columns.close_tab(0);
+        assert_eq!((columns.tab_count(), columns.active_tab()), (1, Some(0)));
+        columns.open_settings_tab();
+        // Come to from another tab, it closes to its neighbour, and so does the next.
+        columns.select_tab(0);
+        columns.close_tab(0);
+        assert!(columns.active_settings() && !columns.at_home());
+        // So does one another program opens in front of a tab, and from Home it closes to Home.
+        let path = root.path().join("AGENTS.md");
+        for (from_home, shows) in [(false, Some(0)), (true, None)] {
+            if from_home {
+                columns.open_home();
+            }
+            columns
+                .open_from_outside(&path, Opening::Front)
+                .expect("opened");
+            assert_eq!(columns.active_tab(), Some(1));
+            columns.close_tab(1);
+            assert_eq!(columns.active_tab(), shows);
+        }
+        // One that waits behind leaves how the tab in use was come to, and waits on.
+        press(&mut columns, "Claude Code");
+        columns
+            .open_from_outside(&path, Opening::Behind)
+            .expect("opened");
+        columns.close_tab(1);
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, None));
+        assert!(columns.tab_unseen(1));
     }
 
     #[test]
