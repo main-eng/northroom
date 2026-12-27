@@ -304,8 +304,15 @@ fn answer(id: &Value, result: Value) {
     say(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
 }
 
+/// The session of the conversation open now, which all it says there names.
+static OPEN: Mutex<String> = Mutex::new(String::new());
+
+fn open_now() -> String {
+    lock(&OPEN).clone()
+}
+
 fn update(update: Value) {
-    update_in("stand-in-1", update);
+    update_in(&open_now(), update);
 }
 
 /// Tells of `update` in the session `session`: the conversation's, or an agent's it started.
@@ -340,8 +347,8 @@ fn agent_stands(n: usize, state: &str, reason: Option<&str>) {
 /// back, as both transcripts tell it.
 fn agent_message(n: usize, to_agent: bool, text: &str) {
     let (from, to) = match to_agent {
-        true => ("stand-in-1".to_owned(), agent(n)),
-        false => (agent(n), "stand-in-1".to_owned()),
+        true => (open_now(), agent(n)),
+        false => (agent(n), open_now()),
     };
     let message = json!({ "sessionUpdate": "session_message",
         "messageId": format!("m{n}-{to_agent}"), "senderSessionId": from,
@@ -484,9 +491,9 @@ fn take_step(long: &Mutex<Long>, step: usize) -> Option<bool> {
     Some(true)
 }
 
-/// The shared turn, whatever a thread that held it did.
-fn lock(long: &Mutex<Long>) -> std::sync::MutexGuard<'_, Long> {
-    long.lock().unwrap_or_else(PoisonError::into_inner)
+/// What `shared` holds, whatever a thread that held it did.
+fn lock<T>(shared: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The list `params` holds at `name`, or none.
@@ -526,6 +533,7 @@ impl Agent {
                 self.remembers.clear();
                 self.opened += 1;
                 let session = format!("stand-in-{}", self.opened);
+                lock(&OPEN).clone_from(&session);
                 // Signed in by its program or not, as the conversation opens, and for as
                 // long as it is open.
                 let signed_in =
@@ -544,6 +552,8 @@ impl Agent {
             Some("session/close") => answer(&id, json!({})),
             Some("session/load") => {
                 self.folders = folders(params);
+                let session = params["sessionId"].as_str().unwrap_or_default();
+                session.clone_into(&mut lock(&OPEN));
                 update(json!({ "sessionUpdate": "user_message_chunk",
                     "content": { "type": "text", "text": "What was said before?" } }));
                 words("Said before.");
@@ -675,7 +685,7 @@ impl Agent {
                 "title": "Delete old receipts", "kind": "delete", "status": "pending" }));
             say(
                 &json!({ "jsonrpc": "2.0", "id": 900, "method": "session/request_permission",
-                "params": { "sessionId": "stand-in-1",
+                "params": { "sessionId": open_now(),
                     "toolCall": { "toolCallId": "t1", "title": "Delete old receipts",
                         "rawInput": { "command": "rm receipts/2019/*.pdf" },
                         "content": [{ "type": "diff", "path": "receipts/index.md",
@@ -1259,7 +1269,7 @@ const RENDERED: &str = "Here is how the request travels.
 fn questions() -> Value {
     let own = |about: &str| json!({ "type": "string", "title": "Other", "description": about });
     json!({ "jsonrpc": "2.0", "id": 901, "method": "elicitation/create", "params": {
-        "sessionId": "stand-in-1", "toolCallId": "t2", "mode": "form",
+        "sessionId": open_now(), "toolCallId": "t2", "mode": "form",
         "message": "Please answer the following questions.",
         "requestedSchema": { "type": "object", "properties": {
             "question_0": { "type": "string", "title": "Colour",

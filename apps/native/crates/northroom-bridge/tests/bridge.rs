@@ -564,6 +564,9 @@ fn an_earlier_conversation_is_listed_and_taken_up_in_the_open_one() {
         "{noted} {again} {prompted}"
     );
     assert!(said(&lines).contains("You said: And then?"));
+    // The one left is closed.
+    let closed = at(&|line| line.pointer("/sent/method") == Some(&json!("session/close")));
+    assert_eq!(lines[closed]["sent"]["params"]["sessionId"], "stand-in-1");
     // Taken up again after this, it is the earlier one the agent is asked for.
     assert_eq!(
         log::begun(&log::file(kept.path(), &conversation))

@@ -26,9 +26,14 @@ fn refuse(to: &Value, code: i64, message: &str) -> Value {
 }
 
 fn update(update: Value) -> Value {
+    update_of("theirs", update)
+}
+
+/// An update of the session `session`'s: a conversation's, or that of an agent it started.
+fn update_of(session: &str, update: Value) -> Value {
     wire::notice(
         "session/update",
-        json!({ "sessionId": "theirs", "update": update }),
+        json!({ "sessionId": session, "update": update }),
     )
 }
 
@@ -811,8 +816,12 @@ fn an_earlier_conversation_is_taken_up_in_place_of_the_one_open() {
         json!({ "sessionId": "earlier", "cwd": "/work", "mcpServers": [] })
     );
     // What the agent says again is kept, and what the person says meanwhile waits.
-    let again = update(json!({ "sessionUpdate": "agent_message_chunk",
-        "content": { "type": "text", "text": "Said before." } }));
+    let says = |text: &str| {
+        let update = json!({ "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": text } });
+        update_of("earlier", update)
+    };
+    let again = says("Said before.");
     assert!(client.keeps(&again));
     assert_eq!(client.heard(&again), []);
     let outs = client.say(words("And then?"));
@@ -824,9 +833,7 @@ fn an_earlier_conversation_is_taken_up_in_place_of_the_one_open() {
     };
     assert_eq!(prompt["params"]["sessionId"], "earlier");
     // Its turn ends with what it said in it, not with what it said again.
-    let outs = client.heard(&update(json!({ "sessionUpdate": "agent_message_chunk",
-        "content": { "type": "text", "text": "Then this." } })));
-    assert_eq!(outs, []);
+    assert_eq!(client.heard(&says("Then this.")), []);
     let outs = client.heard(&answer(prompt, json!({ "stopReason": "end_turn" })));
     assert_eq!(reports(&outs), ["said=Then this.", "activity=finished"]);
 }
@@ -1430,14 +1437,6 @@ fn a_conversation_refused_for_another_reason_is_not_a_sign_in() {
         if sign_in["method"] == "authenticate"));
 }
 
-/// An update of the session `session`'s: the conversation's, or that of an agent it started.
-fn update_of(session: &str, update: Value) -> Value {
-    wire::notice(
-        "session/update",
-        json!({ "sessionId": session, "update": update }),
-    )
-}
-
 /// The agent says the agent it started in session `agent` stands as `state`.
 fn agent_stands(agent: &str, state: Value) -> Value {
     update(json!({ "sessionUpdate": "subagent_update", "sessionId": agent, "state": state }))
@@ -1659,6 +1658,49 @@ fn leaving_a_conversation_stops_what_its_agent_does_there_by_itself() {
         assert!(client.keeps(&late));
         assert_eq!(reports(&client.heard(&late)), ["activity=working"]);
     }
+}
+
+/// The agent's answer to the one thing in `outs` that it was asked.
+fn agreed(outs: &[Out], result: Value) -> Value {
+    let id = outs.iter().find_map(|out| match out {
+        Out::Send(sent) => sent.get("id").cloned(),
+        _ => None,
+    });
+    wire::result(&id.expect("something was asked"), result)
+}
+
+#[test]
+fn a_conversation_left_is_closed_and_all_there_after_a_mistaken_clear() {
+    let mut client = answered_once();
+    client.takes_up = Some("session/load");
+    client.closes = true;
+    let closed = |outs: &[Out]| {
+        let sent = outs.iter().find_map(|out| match out {
+            Out::Send(sent) if sent["method"] == "session/close" => Some(sent),
+            _ => None,
+        });
+        sent.map(|sent| sent["params"]["sessionId"].clone())
+    };
+    // What it left running there would set the agent to work again: that ends with it.
+    let outs = client.told(&Order::Fresh);
+    let outs = client.heard(&agreed(&outs, json!({ "sessionId": "new" })));
+    assert_eq!(closed(&outs), Some(json!("theirs")));
+    assert!(!client.keeps(&does("t1")));
+    assert_eq!(client.heard(&does("t1")), []);
+    // What it still asks there is answered with no choice, and holds nothing up.
+    let asks = json!({ "jsonrpc": "2.0", "id": 90, "method": "session/request_permission",
+        "params": { "sessionId": "theirs", "toolCall": { "title": "Deploy" } } });
+    let none = json!({ "outcome": { "outcome": "cancelled" } });
+    assert_eq!(
+        client.heard(&asks),
+        [Out::Deliver(wire::result(&json!(90), none))]
+    );
+    // Taken up again, it is said again before the agent answers, and is what shows.
+    let outs = client.told(&Order::Earlier("theirs".to_owned()));
+    assert!(client.keeps(&says("It builds in the background.")));
+    let outs = client.heard(&agreed(&outs, json!({})));
+    assert_eq!(closed(&outs), Some(json!("new")));
+    assert_eq!(reports(&client.heard(&does("t2"))), ["activity=working"]);
 }
 
 #[test]

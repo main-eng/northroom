@@ -1118,7 +1118,10 @@ impl Workspace {
             trash: None,
             moved: None,
             copies: None,
-            home: crate::paths::home().unwrap_or_default(),
+            // Whole, as the root is.
+            home: crate::paths::home()
+                .and_then(|home| fs::canonicalize(home).ok())
+                .unwrap_or_default(),
             index: None,
             kind_describer: None,
         })
@@ -2415,6 +2418,16 @@ mod tests {
             say(Protection::Unavailable, "en"),
             "Northroom couldn’t verify this item’s protection. Refresh the folder before changing it."
         );
+    }
+
+    #[test]
+    fn the_persons_home_folder_is_protected_in_a_drive_that_holds_it() {
+        let home = crate::paths::home().expect("a home folder");
+        let home = fs::canonicalize(home).expect("it is there");
+        let metadata = tempfile::tempdir().expect("metadata");
+        let around = home.parent().expect("a folder around it");
+        let workspace = Workspace::open(around, metadata.path()).expect("open");
+        assert_eq!(workspace.protection_of(&home), Some(Protection::Location));
     }
 
     #[test]

@@ -1035,6 +1035,9 @@ fn media_here(source: &str, files: &Files, waits: &mut bool) -> Option<(String, 
         Some(rest) => files.home()?.join(rest),
         None => PathBuf::from(&source),
     };
+    if is_on_a_share(&path) {
+        return None;
+    }
     picture_at(&path, files, waits)
 }
 
@@ -1043,7 +1046,7 @@ fn media_here(source: &str, files: &Files, waits: &mut bool) -> Option<(String, 
 /// film. `waits` is set for one that is on its way here from another computer.
 fn picture_at(path: &Path, files: &Files, waits: &mut bool) -> Option<(String, (u32, u32), bool)> {
     // One from another computer begins with `/`, which is no whole path to Windows.
-    if !path.has_root() || is_on_a_share(path) {
+    if !path.has_root() {
         return None;
     }
     let ending = path.extension()?.to_string_lossy().to_lowercase();
@@ -1059,8 +1062,18 @@ fn picture_at(path: &Path, files: &Files, waits: &mut bool) -> Option<(String, (
 /// Whether `path` is one on another computer to Windows, which signs in there as the person to look
 /// at it. What an agent wrote, or read somewhere, must not have it do so.
 fn is_on_a_share(path: &Path) -> bool {
-    let text = path.as_os_str().as_encoded_bytes();
-    cfg!(windows) && matches!(text, [b'/' | b'\\', b'/' | b'\\', ..])
+    use std::path::{Component, Prefix};
+    let on_a_drive = match path.components().next() {
+        Some(Component::Prefix(prefix)) => {
+            matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        }
+        // Windows' own name for a share begins with `\??\`, which is no prefix to Rust.
+        _ => !matches!(
+            path.as_os_str().as_encoded_bytes(),
+            [b'/' | b'\\', b'/' | b'\\' | b'?', ..]
+        ),
+    };
+    cfg!(windows) && !on_a_drive
 }
 
 /// What `pictures` draw in a column `width` wide, the first row `top` down, `side` kept clear
@@ -3141,6 +3154,30 @@ mod tests {
         let after = laid();
         assert!(!after.waits);
         assert_eq!(std::path::Path::new(&pictures_in(&after)[0].0), here);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_an_agent_wrote_to_another_computer_is_not_looked_at() {
+        let on_a_share = |path: &str| is_on_a_share(Path::new(path));
+        for share in [
+            r"\\server\share\a.png",
+            "//server/share/a.png",
+            r"\\?\UNC\server\share\a.png",
+            r"\\.\UNC\server\share\a.png",
+            r"\??\UNC\server\share\a.png",
+        ] {
+            assert!(on_a_share(share), "{share}");
+        }
+        // The drive's own paths are whole ones, and another computer's begin with `/`.
+        for here in [
+            r"C:\a.png",
+            r"\\?\C:\a.png",
+            "C:/a.png",
+            "/home/someone/a.png",
+        ] {
+            assert!(!on_a_share(here), "{here}");
+        }
     }
 
     #[test]

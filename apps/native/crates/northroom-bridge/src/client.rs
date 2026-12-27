@@ -269,8 +269,8 @@ pub struct Client {
     /// The agent says when a piece of its work is over, as it did of one in this conversation.
     /// What one that does not say so does by itself would keep the session at work for ever.
     says_over: bool,
-    /// The conversations the person left while the agent did something in them by itself. It is
-    /// told to stop, and the last it says of them is of none that is open.
+    /// The conversations the person left. What the agent still says or asks there is of none that
+    /// is open.
     left: Vec<String>,
     /// What the person said that the agent could not take yet, each with its number.
     queued: VecDeque<(u64, Value)>,
@@ -898,14 +898,7 @@ impl Client {
         if let Some(session) = answer.ok().and_then(session_id) {
             let left = self.session.replace(session.to_owned());
             outs.extend(self.start_new(answer.unwrap_or(&Value::Null)));
-            if let Some(left) = left.filter(|_| self.closes) {
-                let params = json!({ "sessionId": left });
-                outs.push(Out::Send(self.request(
-                    Asked::Close,
-                    "session/close",
-                    params,
-                )));
-            }
+            outs.extend(self.close(left));
         }
         outs.extend(self.next_turn());
         outs
@@ -1170,8 +1163,7 @@ impl Client {
         }
     }
 
-    /// Whether what the agent says with `params` is of a conversation the person left while it did
-    /// something there.
+    /// Whether what the agent says or asks with `params` is of a conversation the person left.
     fn is_of_one_left(&self, params: &Value) -> bool {
         let of = params.get("sessionId").and_then(Value::as_str);
         of.is_some_and(|of| self.left.iter().any(|left| left == of))
@@ -1297,6 +1289,9 @@ impl Client {
             QUESTIONS => (Wants::Answers, params.get("message")),
             _ => return vec![Out::Send(wire::refusal(id))],
         };
+        if self.is_of_one_left(params) {
+            return vec![Out::Deliver(wire::result(id, unanswered(wants)))];
+        }
         let of = params.get("sessionId").and_then(Value::as_str);
         let of = of
             .filter(|of| self.agents.contains_key(*of))
@@ -1339,6 +1334,8 @@ impl Client {
         };
         let mut outs = self.leave_work();
         self.before = self.session.take();
+        // It may be one left before. The agent says it again from here on.
+        self.left.retain(|left| left != session);
         self.resumes = Some(session.to_owned());
         let mut params = self.opening();
         params["sessionId"] = json!(session);
@@ -1353,9 +1350,7 @@ impl Client {
     fn leave_work(&mut self) -> Vec<Out> {
         let was = self.own || self.agents_busy();
         let mut outs: Vec<Out> = self.stop_own().into_iter().collect();
-        if !outs.is_empty() {
-            self.left.extend(self.session.clone());
-        }
+        self.left.extend(self.session.clone());
         outs.extend(self.stop_agents());
         for agent in self.agents.values_mut() {
             *agent = Started {
@@ -1381,6 +1376,7 @@ impl Client {
                 // What was said in it before, which a sign-in must not open a new one over.
                 self.holds = true;
                 outs.extend(self.start_with());
+                outs.extend(self.close(before));
             }
             Err(error) => {
                 self.session = before;
@@ -1392,6 +1388,18 @@ impl Client {
         self.said.clear();
         outs.extend(self.next_turn());
         outs
+    }
+
+    /// Closes the conversation `left`, when the agent closes one, and with it what still runs
+    /// there: the end of that would set the agent to work again, where nobody sees it.
+    fn close(&mut self, left: Option<String>) -> Option<Out> {
+        let left = left.filter(|left| self.closes && self.session.as_ref() != Some(left))?;
+        let params = json!({ "sessionId": left });
+        Some(Out::Send(self.request(
+            Asked::Close,
+            "session/close",
+            params,
+        )))
     }
 
     /// The conversation open now is one the person may have left before.
@@ -1427,14 +1435,7 @@ impl Client {
             Ok(Some(session)) => {
                 self.session = Some(session.to_owned());
                 outs.extend(self.start_new(answer.unwrap_or(&Value::Null)));
-                if let Some(left) = before.filter(|_| self.closes) {
-                    let params = json!({ "sessionId": left });
-                    outs.push(Out::Send(self.request(
-                        Asked::Close,
-                        "session/close",
-                        params,
-                    )));
-                }
+                outs.extend(self.close(before));
                 outs.extend(self.list());
             }
             Ok(None) => {
