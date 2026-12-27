@@ -1,9 +1,8 @@
 # Making a skin
 
 A skin is the look of the whole of Northroom: its colours, a living picture behind the whole
-window, the glyphs and the marks of a session's states, the faces its words are set in, and
-two sounds. Where everything is, and how large, is
-never a skin's: every skin works with every version. The rules are ADR-0027 in `DECISIONS.md`;
+window, the glyphs and the marks of a session's states, and the faces its words are set in.
+Where everything is, and how large, is never a skin's: every skin works with every version. The rules are ADR-0027 in `DECISIONS.md`;
 the code is `apps/native/core/src/skin/`. Anyone, or any agent, can make one: a skin is a folder
 of plain files, and nothing in it runs, so a skin from a stranger is safe to open.
 
@@ -60,9 +59,8 @@ Try High Contrast for stronger separation between panels, Graphite for a neutral
 or Newsprint for warmer paper.
 
 **Customize**, beside the theme in use, opens the settings of that theme: how much of its
-picture shows, how blurred it is behind the glass, the space round the panes, its sounds, and
-the colours of the mode shown. Switch between
-**Light** and **Dark** there to adjust the two modes independently. While a theme of colours is
+picture shows, how blurred it is behind the glass, the space round the panes, and
+the colours of the mode shown. Switch between **Light** and **Dark** there to adjust the two modes independently. While a theme of colours is
 on, each mode can have one of its own: Newsprint during the day and Graphite at night.
 **Themes** goes back to the grid.
 
@@ -85,10 +83,9 @@ under `appearance`.
 Choose **From a picture…**, beside the search field, to make a skin. Northroom copies the
 picture into a new folder, writes a `skin.json` naming it and takes the colours from the
 picture. Your own skins appear together under **Yours**. In **Customize**, under **Style**,
-choose a collection and a theme to borrow its heading face and sounds. Choose **None** to remove
+choose a collection and a theme to borrow its heading face. Choose **None** to remove
 the borrowed style. The style is your change, so the theme's own files stay as they are.
-**Picture** adjusts how much of the image shows. **Motion** stills it. **Sounds**, off at
-first, plays the theme's own when a session needs you or finishes.
+**Picture** adjusts how much of the image shows. **Motion** stills it.
 
 ## The app's icon
 
@@ -120,7 +117,6 @@ My Castle.nrskin/
   marks/needs-you.svg, marks/working-1.svg … marks/working-4.svg, marks/finished.svg, marks/idle.svg
   icons/folder.svg, icons/file.svg, …
   fonts/Heading.ttf, fonts/OFL.txt
-  sounds/horn.m4a, sounds/bell.m4a
 ```
 
 ## skin.json
@@ -166,8 +162,7 @@ each: their colours, and a picture, materials or frames of their own.
     "interface": "fonts/Body.ttf",
     "code": "fonts/Mono.ttf",
     "heading": "fonts/Heading.ttf"
-  },
-  "sounds": { "needsYou": "sounds/horn.m4a", "finished": "sounds/bell.m4a" }
+  }
 }
 ```
 
@@ -352,14 +347,6 @@ skin is. Settings says when a face can't be drawn. A font the person chose for t
 Settings ▸ Appearance ▸ Customize comes before the skin's. For a face you didn't make, include a
 licence that lets you pass it on. Put it beside the face as `fonts/OFL.txt`.
 
-## Sounds
-
-`sounds.needsYou` plays when a notice says a session came to need the person, and
-`sounds.finished` when one finished: never for the session on screen while the person is at the
-window, and once for any number told together. Any file the system plays (M4A, WAV, AIFF, MP3);
-keep each under a second and a half, and quiet at its start. They are off until the
-person turns them on in Settings ▸ Appearance ▸ Customize ▸ Sounds. Only a Mac plays them yet.
-
 ## Sharing
 
 Choose **Share** beside the theme in use, or Control-click any tile. Northroom makes one file,
@@ -368,7 +355,7 @@ Teams or a shared folder. On Linux it shows the file in its folder. Only the peo
 you send it to have it. Nothing goes to Northroom, and there is no account and no public page.
 
 - The file holds the theme as you see it, with your changes in it: pictures, faces and their
-  licence, sounds and colours. Your settings and other files stay out. The place a photo was
+  licence, and colours. Your settings and other files stay out. The place a photo was
   taken is blanked in the copy that goes.
 - Colour themes can be shared too, and a different one for each mode goes as one theme.
 - A theme of someone else's, or one of Northroom's, that you changed goes out as a theme of your

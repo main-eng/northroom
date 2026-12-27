@@ -277,10 +277,8 @@ pub struct Described {
         skip_serializing_if = "title::Title::is_default"
     )]
     pub title: title::Title,
-    #[serde(skip_serializing_if = "Sounds::is_empty")]
-    pub sounds: Sounds,
-    /// A skin the app ships (`shipped::ids`) whose materials, frames, glyphs, marks, faces and
-    /// sounds this one takes where it names none of its own, keeping its own colours and picture:
+    /// A skin the app ships (`shipped::ids`) whose materials, frames, glyphs, marks and
+    /// faces this one takes where it names none of its own, keeping its own colours and picture:
     /// a picture of the person's in Kingdom's style.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub style: String,
@@ -290,36 +288,12 @@ pub struct Described {
     pub keywords: String,
 }
 
-/// The sounds a skin plays as a session comes to need the person or finishes, each a short file
-/// in its folder, while the person lets sounds play (`sound`).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Sounds {
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub needs_you: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub finished: String,
-}
-
-impl Sounds {
-    fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
 /// What a skin's face is for (`Fonts`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FaceRole {
     Interface,
     Code,
     Heading,
-}
-
-/// A moment a skin's sound marks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Moment {
-    NeedsYou,
-    Finished,
 }
 
 /// The faces a skin names, each a file in its folder (`fonts`).
@@ -468,23 +442,6 @@ impl Skin {
     /// The frame drawn at `frame` in `mode`.
     pub fn frame(&self, mode: Mode, frame: Frame) -> Option<PathBuf> {
         self.drawn(mode, |drawn| frame.of(&drawn.frames))
-    }
-
-    /// Whether the skin names a sound for either moment.
-    pub fn has_sounds(&self) -> bool {
-        [Moment::NeedsYou, Moment::Finished]
-            .into_iter()
-            .any(|moment| self.sound(moment).is_some())
-    }
-
-    /// The sound played at `moment`: the skin's own, else its style's.
-    pub fn sound(&self, moment: Moment) -> Option<PathBuf> {
-        let sounds = &self.described.sounds;
-        self.inside(match moment {
-            Moment::NeedsYou => &sounds.needs_you,
-            Moment::Finished => &sounds.finished,
-        })
-        .or_else(|| self.style.as_ref()?.sound(moment))
     }
 
     /// The face for `role`: the skin's own, else its style's.
@@ -1033,8 +990,6 @@ mod tests {
         assert_eq!(skin.frame(Mode::Dark, Frame::Divider), None, "outside");
         assert_eq!(skin.frame(Mode::Dark, Frame::Sidebar), None);
         assert_eq!(skin.described.fonts.heading, "fonts/Cinzel.ttf");
-        assert_eq!(skin.sound(Moment::NeedsYou), Some(path.join("horn.wav")));
-        assert_eq!(skin.sound(Moment::Finished), None, "outside");
         assert_eq!(skin.colors(Mode::Light).background, "#F7EED6");
         assert!(skin.has_picture());
     }
@@ -1110,7 +1065,6 @@ mod tests {
             skin.frame(Mode::Dark, Frame::Divider),
             Some(path.join("shell.svg"))
         );
-        assert_eq!(skin.sound(Moment::NeedsYou), style.sound(Moment::NeedsYou));
         assert!(skin
             .face(FaceRole::Heading)
             .is_some_and(|face| face.exists()));

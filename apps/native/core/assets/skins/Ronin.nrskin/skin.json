@@ -18,10 +18,6 @@
     "weight": 700,
     "dark": "#E8705B"
   },
-  "sounds": {
-    "needsYou": "sounds/notice.m4a",
-    "finished": "sounds/done.m4a"
-  },
   "light": {
     "background": "#F6F0E2",
     "foreground": "#26221D",

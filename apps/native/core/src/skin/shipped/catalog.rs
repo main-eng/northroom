@@ -1,5 +1,5 @@
 //! The gallery order and the files that travel together when a skin is shared: two paintings of
-//! one scene, its depth, its sounds, and a licensed face several of them share at build time.
+//! one scene, its depth, and a licensed face several of them share at build time.
 //! The folder written out has no dependency on any other skin.
 
 use super::{Bundle, File};
@@ -91,8 +91,6 @@ macro_rules! skin {
                 local!($name, "night.webp"),
                 local!($name, "day.webp"),
                 local!($name, "depth.webp"),
-                local!($name, "sounds/notice.m4a"),
-                local!($name, "sounds/done.m4a"),
                 $face.font,
                 $face.licence,
             ],

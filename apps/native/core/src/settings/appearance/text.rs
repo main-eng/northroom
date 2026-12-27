@@ -161,8 +161,8 @@ mod tests {
 
     #[test]
     fn a_size_written_by_hand_loses_only_itself_when_it_is_none() {
-        let settings = read(r#"{ "textSize": "big", "sounds": true }"#);
-        assert_eq!((settings.text_size, settings.sounds), (ACTUAL, true));
+        let settings = read(r#"{ "textSize": "big", "playGif": false }"#);
+        assert_eq!((settings.text_size, settings.motion), (ACTUAL, false));
         assert_eq!(read(r#"{ "textSize": 130 }"#).text_size, 130);
         assert_eq!(read(r#"{ "textSize": 4000 }"#).text_size, 200);
         assert_eq!(read("{}").text_size, ACTUAL);

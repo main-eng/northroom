@@ -125,7 +125,7 @@ impl Settings {
             .map(|rotate| Choice {
                 id: rotate.id().to_owned(),
                 name: match rotate {
-                    Rotate::Off => say(key::APPEARANCE_SOUNDS_OFF),
+                    Rotate::Off => say(key::APPEARANCE_OFF),
                     Rotate::Collection => self.collection_in_use(skins, language),
                     Rotate::All => say(key::APPEARANCE_ROTATE_ALL),
                 }

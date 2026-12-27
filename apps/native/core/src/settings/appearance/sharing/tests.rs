@@ -233,7 +233,7 @@ fn a_theme_the_file_names_since_is_not_taken_off_by_one_that_comes_late() {
     assert!(theirs.skin.is_empty() && theirs.pair.is_some());
     // Anything else in it leaves the theme on its way.
     let (_friend, theirs, _) = as_a_newer_one_comes(|settings| {
-        written(settings, |file| file.sounds = !file.sounds);
+        written(settings, |file| file.motion = !file.motion);
     });
     assert_eq!(theirs.folder_skin().expect("on").version(), 2);
 }

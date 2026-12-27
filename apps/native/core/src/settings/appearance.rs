@@ -345,10 +345,6 @@ pub struct Settings {
     /// its own; none while nothing rotates, or before the first day is seen.
     #[serde(skip)]
     pub rotated: Option<i64>,
-    /// Whether a skin's sounds play as a session comes to need the person or finishes
-    /// (`skin::Sounds`): off until the person turns them on.
-    #[serde(skip_serializing_if = "is_off")]
-    pub sounds: bool,
     /// Whether a skin's picture moves: its scene, or its GIF. Named for the GIFs that came first.
     #[serde(rename = "playGif", skip_serializing_if = "is_on")]
     pub motion: bool,
@@ -419,7 +415,6 @@ impl Default for Settings {
             changes: ByTheme::new(),
             rotate: Rotate::Off,
             rotated: None,
-            sounds: false,
             motion: true,
             text_size: crate::window::text_size::ACTUAL,
             font: String::new(),
@@ -839,8 +834,6 @@ pub const PICTURE_ACTION: &str = "appearance.picture";
 /// The style of a skin that is not the app's (`Changes::style`): a shipped skin's id, or empty for
 /// none.
 pub const STYLE_ACTION: &str = "appearance.style";
-/// Whether a skin's sounds play: `SWITCH_ON` or `SWITCH_OFF`.
-pub const SOUNDS_ACTION: &str = "appearance.sounds";
 /// One of the values of the glass, 0 to its most: this and `glass::Part::name`.
 const GLASS_ACTION: &str = "appearance.glass.";
 const MOTION_ACTION: &str = "appearance.playGif";
@@ -911,7 +904,7 @@ impl Settings {
     }
 
     /// What the theme in use (`selected`, when it is a folder) lets the person set besides
-    /// its colours: how much of its picture shows, its style, its effects and its sounds, and
+    /// its colours: how much of its picture shows, its style and its effects, and
     /// how its fonts stand.
     fn theme_rows(&self, selected: Option<&Skin>, language: &str) -> Section {
         let say = |key: Key| strings::text(language, key);
@@ -950,15 +943,6 @@ impl Settings {
                 .push(row.with(Self::style_control(chosen, language)));
         }
         self.add_effects(&mut theme, selected, language);
-        if selected.is_some_and(Skin::has_sounds) {
-            theme
-                .rows
-                .push(Row::new(say(key::APPEARANCE_SOUNDS)).with(Self::switch(
-                    language,
-                    SOUNDS_ACTION,
-                    self.sounds,
-                )));
-        }
         if skin::fonts::any_refused(selected) {
             let words = Control::words(say(key::APPEARANCE_FONTS_REFUSED));
             theme
@@ -1095,7 +1079,6 @@ impl Settings {
             themes::VIEW_ACTION => self.show_view(value),
             rotation::ACTION => self.choose_rotation(value),
             PICTURE_ACTION => self.show_picture(value),
-            SOUNDS_ACTION => Self::toggle(&mut self.sounds, value),
             MOTION_ACTION => Self::toggle(&mut self.motion, value),
             text::SIZE_ACTION => self.choose_text_size(value),
             text::FONT_ACTION => text::choose(&mut self.font, value),
@@ -1252,8 +1235,8 @@ impl Settings {
             action,
             true,
             vec![
-                choice(SWITCH_ON, key::APPEARANCE_SOUNDS_ON),
-                choice(SWITCH_OFF, key::APPEARANCE_SOUNDS_OFF),
+                choice(SWITCH_ON, key::APPEARANCE_ON),
+                choice(SWITCH_OFF, key::APPEARANCE_OFF),
             ],
             if on { SWITCH_ON } else { SWITCH_OFF },
             PRESET_SELECT_WIDTH,
@@ -1267,14 +1250,6 @@ impl Settings {
             _ => return false,
         };
         std::mem::replace(setting, plays) != plays
-    }
-
-    /// The sound the skin in use plays at `moment`, when the person lets sounds play.
-    pub fn sound(&self, moment: skin::Moment) -> Option<PathBuf> {
-        if !self.sounds {
-            return None;
-        }
-        self.folder_skin()?.sound(moment)
     }
 
     /// Chooses the theme at the index `value` names, as `CHOICES` lists them.
@@ -1406,7 +1381,6 @@ impl Settings {
             || self.skin != read.skin
             || self.pair != read.pair
             || self.changes != read.changes
-            || self.sounds != read.sounds
             || self.rotate != read.rotate
             || self.motion != read.motion
             || self.text_size != read.text_size
@@ -1428,7 +1402,6 @@ impl Settings {
             self.skin = read.skin;
             self.pair = read.pair;
             self.changes = read.changes;
-            self.sounds = read.sounds;
             self.motion = read.motion;
             self.text_size = read.text_size;
             self.font = read.font;
@@ -1962,36 +1935,6 @@ mod tests {
         // A skin the app ships takes no style.
         assert!(settings.choose_skin("kingdom"));
         assert!(!settings.act(STYLE_ACTION, "matchday"));
-    }
-
-    #[test]
-    fn a_skin_s_sounds_play_only_once_the_person_turns_them_on() {
-        let folder = tempfile::tempdir().expect("folder");
-        let settings_file = folder.path().join("settings.json");
-        let skin = folder.path().join(skin::FOLDER).join("Horn.nrskin");
-        std::fs::create_dir_all(&skin).expect("skin");
-        std::fs::write(
-            skin.join(skin::FILE),
-            r#"{ "name": "Horn", "sounds": { "needsYou": "horn.wav" } }"#,
-        )
-        .expect("skin.json");
-        let mut settings = Settings::open(&settings_file);
-        assert!(settings.choose_skin("Horn.nrskin"));
-        assert_eq!(settings.sound(skin::Moment::NeedsYou), None);
-        assert!(!settings.act(SOUNDS_ACTION, SWITCH_OFF), "already off");
-        assert!(!settings.act(SOUNDS_ACTION, "loud"));
-        assert!(settings.act(SOUNDS_ACTION, SWITCH_ON));
-        assert_eq!(
-            settings.sound(skin::Moment::NeedsYou),
-            Some(skin.join("horn.wav"))
-        );
-        assert_eq!(settings.sound(skin::Moment::Finished), None);
-        // Kept in the file only once turned on, and read back so.
-        settings.save().expect("saved");
-        let written = std::fs::read_to_string(&settings_file).expect("written");
-        assert!(written.contains("\"sounds\": true"), "{written}");
-        assert!(Settings::open(&settings_file).sounds);
-        assert!(!Settings::default().sounds);
     }
 
     /// The page behind Customize while the theme of `mode` shows, and that mode's colours on
@@ -2614,7 +2557,7 @@ mod tests {
         assert_eq!(tiles[active.expect("active")].id, "koi-pond");
         let (page, _) = customized(&settings, Mode::Light);
         assert!(page.controls().any(|c| c.action() == PICTURE_ACTION));
-        assert!(page.controls().any(|c| c.action() == SOUNDS_ACTION));
+        assert!(page.controls().any(|c| c.action() == MOTION_ACTION));
         assert!(!file.exists(), "a refresh never needs to unpack scenes");
         assert!(settings.folder_skin_of("koi-pond").is_some());
         assert!(file.exists(), "a share gets a complete folder");
@@ -3176,7 +3119,7 @@ mod tests {
         let folder = tempfile::tempdir().expect("folder");
         let file = folder.path().join("settings.json");
         let written = serde_json::json!({ "appearance": {
-            "theme": "dark", "skin": "nord", "sounds": "loud", "later": 1,
+            "theme": "dark", "skin": "nord", "playGif": "loud", "later": 1,
             "changes": {
                 "nord": {
                     "dark": { "background": "#101010", "contrast": "60", "terminal": "theme" },
@@ -3192,7 +3135,7 @@ mod tests {
             (Choice::Dark, "nord")
         );
         assert_eq!(settings.dark.background, "#101010");
-        assert!(!settings.sounds, "what the app gives where nothing reads");
+        assert!(settings.motion, "what the app gives where nothing reads");
         settings.choose(Choice::Light);
         settings.save().expect("saved");
         let kept = crate::settings::file::read(&file).expect("settings");

@@ -261,9 +261,9 @@ mod tests {
             .expect("a folder");
         std::fs::create_dir_all(home.join("icons")).expect("an old folder");
         std::fs::write(home.join("icons/folder.svg"), "old").expect("an old icon");
-        std::fs::write(home.join("sounds/old.m4a"), "old").expect("an old sound");
+        std::fs::write(home.join("fonts/old.ttf"), "old").expect("an old face");
         skin(folder.path(), "kingdom").expect("shipped");
-        assert!(!home.join("icons").exists() && !home.join("sounds/old.m4a").exists());
+        assert!(!home.join("icons").exists() && !home.join("fonts/old.ttf").exists());
         let bundle = find("kingdom").expect("shipped");
         assert!(bundle
             .files
@@ -326,14 +326,6 @@ mod tests {
                 );
             }
             assert!(bundle.file("fonts/OFL.txt").is_some(), "{id} licence");
-            assert!(
-                bundle.file(&description.sounds.finished).is_some(),
-                "{id} completion"
-            );
-            assert!(
-                bundle.file(&description.sounds.needs_you).is_some(),
-                "{id} notice"
-            );
         }
         assert_eq!(listed(folder.path()).count(), SHIPPED.len());
         assert!(!folder.path().join(FOLDER).exists());
@@ -394,7 +386,6 @@ mod tests {
                     "{id} {mode:?}"
                 );
             }
-            assert!(each.has_sounds(), "{id}");
             assert!(
                 each.inside(&each.described.fonts.heading)
                     .is_some_and(|path| path.exists()),
@@ -433,9 +424,9 @@ mod tests {
         std::fs::remove_file(&cache).expect("unlink");
         let folder = cache.join("Koi Pond.nrskin");
         std::fs::create_dir_all(&folder).expect("cache");
-        std::os::unix::fs::symlink(personal.path(), folder.join("sounds")).expect("linked sounds");
+        std::os::unix::fs::symlink(personal.path(), folder.join("fonts")).expect("linked fonts");
         assert!(skin(skins.path(), "koi-pond").is_none());
-        assert!(!personal.path().join("done.m4a").exists());
+        assert!(!personal.path().join("OFL.txt").exists());
         assert!(kept.is_dir());
     }
 

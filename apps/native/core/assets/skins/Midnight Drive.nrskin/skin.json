@@ -17,10 +17,6 @@
     "depth": 0.66,
     "weight": 400
   },
-  "sounds": {
-    "needsYou": "sounds/notice.m4a",
-    "finished": "sounds/done.m4a"
-  },
   "light": {
     "background": "#FAF3EE",
     "foreground": "#2C2338",

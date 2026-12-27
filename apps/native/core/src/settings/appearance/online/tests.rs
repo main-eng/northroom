@@ -115,9 +115,9 @@ fn a_theme_the_file_names_since_is_not_taken_off_by_one_on_its_way() {
     let (home, mut settings) = person();
     let file = listed(&home, 1, "#4DB6AC");
     settings.act(SKIN_ACTION, TIDAL);
-    let mut sounds_on = settings.clone();
-    sounds_on.sounds = true;
-    assert!(settings.adopt(sounds_on));
+    let mut still = settings.clone();
+    still.motion = false;
+    assert!(settings.adopt(still));
     assert!(settings.wants(TIDAL).is_some(), "it is waited for still");
     let mut nord = settings.clone();
     assert!(nord.choose_skin("nord"));
