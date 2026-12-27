@@ -1491,10 +1491,6 @@ mod tests {
         let started = Instant::now();
         let mut typed = false;
         loop {
-            assert!(
-                started.elapsed() < Duration::from_secs(60),
-                "the shell never answered"
-            );
             std::thread::sleep(Duration::from_millis(200));
             let text = terminal
                 .shared
@@ -1509,7 +1505,33 @@ mod tests {
             if text.lines().any(|line| line.trim() == answer) {
                 return (terminal, text);
             }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the shell never answered; typed: {typed}; shown: {text:?}; {}",
+                shells_running()
+            );
         }
+    }
+
+    /// The shells and consoles that run, with the time each has worked: one that hangs as it
+    /// starts has worked for none.
+    fn shells_running() -> String {
+        let listed = std::process::Command::new(if cfg!(windows) { "tasklist" } else { "ps" })
+            .args(if cfg!(windows) {
+                ["/v", "/nh"]
+            } else {
+                ["-Ao", "pid,ppid,time,args"]
+            })
+            .output();
+        let listed = listed.map(|listed| String::from_utf8_lossy(&listed.stdout).into_owned());
+        let is_one = |line: &&str| {
+            let line = line.to_lowercase();
+            ["powershell", "pwsh", "conhost", "zsh", "bash"]
+                .iter()
+                .any(|name| line.contains(name))
+        };
+        let listed = listed.unwrap_or_default();
+        listed.lines().filter(is_one).collect::<Vec<_>>().join("\n")
     }
 
     /// What is typed ahead for the person shows as the shell's prompt does: the shell is looked

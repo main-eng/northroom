@@ -13,13 +13,17 @@ on:
       runners:
         description: The runners to test on, for a second look at one of them
         default: '["windows-latest", "ubuntu-latest", "macos-latest"]'
+      terminals_only:
+        description: Only the terminals, again and again
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
   # A second look at one runner ends no run on the others.
-  group: gpui-shell-${{ github.ref }}-${{ inputs.runners }}
+  group: gpui-shell-${{ github.ref }}-${{ inputs.runners }}-${{ inputs.terminals_only }}
   cancel-in-progress: true
 
 env:
@@ -44,8 +48,58 @@ env:
     libgtk-3-dev libwebkit2gtk-4.1-dev libsqlite3-dev fonts-noto-cjk fonts-noto-color-emoji netcat-openbsd
 
 jobs:
+  terminals:
+    name: Terminals, again and again (${{ matrix.os }})
+    # What a program says as it starts, and when it is seen to run, goes by the moment: a fault
+    # there shows only now and then.
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.runners) }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/native/core
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' ../rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+
+      - name: Install Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # shellcheck disable=SC2086 # split the package list on purpose
+          sudo apt-get install -y --no-install-recommends $LINUX_PACKAGES
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: terminals
+          cache-on-failure: true
+          workspaces: |
+            apps/native/core -> target
+            apps/native/crates/northroom-keeper -> target
+            apps/native/crates/northroom-bridge -> target
+
+      - name: Test the terminals again and again
+        run: |
+          failed=0
+          for _ in $(seq 25); do
+            cargo test --locked -j 4 --lib terminal::tests || failed=$((failed + 1))
+          done
+          echo "$failed of 25 failed" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$failed" = 0 ]
+
   lint:
     name: Lint (${{ matrix.os }})
+    if: ${{ !inputs.terminals_only }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -100,6 +154,7 @@ jobs:
 
   tests:
     name: Tests (${{ matrix.os }})
+    if: ${{ !inputs.terminals_only }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -167,16 +222,6 @@ jobs:
       - name: Test the core
         working-directory: apps/native/core
         run: cargo test --release --locked -j 4 --lib
-
-      - name: Test the terminals again and again
-        # What a program says as it starts, and when it is seen to run, goes by the moment: a fault
-        # there shows only now and then.
-        if: ${{ !cancelled() }}
-        working-directory: apps/native/core
-        run: |
-          for _ in $(seq 15); do
-            cargo test --release --locked -j 4 --lib terminal::tests
-          done
 
       - name: Test the sessions' keeper
         # Starts real keepers holding real shells on macOS and Linux (ADR-0017). Windows has
