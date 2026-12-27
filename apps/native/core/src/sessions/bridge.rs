@@ -423,12 +423,12 @@ fn bridged(command: &str, (program, keeps_in): (&Path, &Path), place: Place) -> 
     Some(run)
 }
 
-/// Deletes the log the bridge keeps of `conversation` in the folder it `keeps_in`, as the
-/// conversation's session ends: nothing reads it after. A bridge still writing it writes
+/// Deletes the log the bridge keeps of `conversation` in the folder it `keeps_in`, and the
+/// pictures beside it, as the conversation's session ends: nothing reads them after. A bridge still writing it writes
 /// into a file that is gone when it stops. An id that is not one names no file.
 pub fn forget(keeps_in: &Path, conversation: &str) {
     if crate::terminal::resume::is_conversation_id(conversation) {
-        let _ = std::fs::remove_file(northroom_bridge::log::file(keeps_in, conversation));
+        let _ = northroom_bridge::log::remove(&northroom_bridge::log::file(keeps_in, conversation));
     }
 }
 
@@ -917,10 +917,15 @@ mod tests {
         }
         let beside = keeps_in.path().join("registry.json");
         std::fs::write(&beside, "{}").expect("a file");
+        let pictures = |id: &str| northroom_bridge::log::pictures(&log(id));
+        for id in ["3f2a-c91", "another"] {
+            std::fs::create_dir(pictures(id)).expect("a folder");
+            std::fs::write(pictures(id).join("shot.png"), "").expect("a picture");
+        }
 
         forget(keeps_in.path(), "3f2a-c91");
-        assert!(!log("3f2a-c91").exists());
-        assert!(log("another").exists());
+        assert!(!log("3f2a-c91").exists() && !pictures("3f2a-c91").exists());
+        assert!(log("another").exists() && pictures("another").join("shot.png").exists());
         // No id, and no id that reaches out of the folder, deletes anything.
         forget(keeps_in.path(), "../registry");
         forget(keeps_in.path(), "");

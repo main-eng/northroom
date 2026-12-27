@@ -55,6 +55,7 @@ use kit::lists::rename::Said;
 use kit::menu::{Again, Run};
 use kit::menu_model::Menu;
 use kit::nr::{NrMenu, NrOpenedViewKind, NrWindowLayout};
+use northroom_core::sessions::conversation::ffi::Looked;
 
 /// `frame` as a pane of glass stands in it over a skin's scene (`kit::scene::inset`), for a
 /// screen placed before it is drawn; `frame` itself without a scene.
@@ -111,6 +112,8 @@ pub enum Ask {
     Tooltip(Option<(Bounds<Pixels>, String)>),
     /// A core reply to carry out (`effects::carry_out`).
     Said(Said),
+    /// A picture a conversation shows, pressed: shown large over the window (`kit::look`).
+    Look(Looked),
 }
 
 /// What a folder menu's Open does: open the file the menu was opened on.

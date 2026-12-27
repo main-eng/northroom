@@ -23,6 +23,10 @@
 //! to an app that does not): `plan` has it write a plan out (`plan_update` as Markdown), `notice`
 //! has it tell of an MCP server that failed to start, and `compact` has it say its context is
 //! 92% full and compact it, keeping a summary. Its fast mode is an option turned on and off.
+//! `look` has it look at each picture sent with it, a step that gives the picture back as
+//! Claude's adapter gives one, and at one that is gone, a step that fails. `alone` has it end
+//! its turn and go on by itself two seconds later, a step a second for `ALONE_STEPS` seconds,
+//! as Claude does when something it left running ends; a stop ends that.
 //! `limit` has its turn end on its plan's rate limit, as Claude's adapter ends one, after it
 //! tells that a five-hour limit is used up until two hours on; `quota` has it tell that a
 //! week's limit is 81% used (`quota/status_update`, as Claude's and Codex's adapters tell it).
@@ -52,6 +56,7 @@
 
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// What the stand-in is in the middle of.
@@ -79,6 +84,8 @@ struct Agent {
     remembers: Vec<String>,
     /// The turn `steer` began, which runs on its own thread.
     long: Arc<Mutex<Long>>,
+    /// What it does by itself after `alone` is to stop.
+    stopped: Arc<AtomicBool>,
 }
 
 /// The turn `steer` began, as its thread and what it is told share it.
@@ -123,6 +130,9 @@ impl Shows {
 
 /// How many steps `steer`'s turn takes when nothing is said into it.
 const LONG_STEPS: usize = 8;
+
+/// How many steps it takes by itself after `alone`.
+const ALONE_STEPS: usize = 8;
 
 /// The variable that has the stand-in want a sign-in first, and what it is set to for the
 /// stand-in to have two ways of signing in, and to have them signed in already.
@@ -271,6 +281,7 @@ fn main() {
         folders: Vec::new(),
         remembers: Vec::new(),
         long: Arc::default(),
+        stopped: Arc::default(),
     };
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else {
@@ -551,6 +562,7 @@ impl Agent {
                 }
                 _ => {
                     self.stop_steps();
+                    self.stopped.store(true, Ordering::Relaxed);
                     self.end("cancelled");
                 }
             },
@@ -652,6 +664,7 @@ impl Agent {
             .count();
         self.place(&text);
         said_first(&text, self.shows);
+        looks_at(&text, &blocks);
         if text.contains("question") {
             update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t2",
                 "title": "Ask about the wall", "kind": "other", "status": "pending" }));
@@ -687,6 +700,11 @@ impl Agent {
         } else if text.contains("agents") {
             start_agents();
             answer(&id, json!({ "stopReason": "end_turn" }));
+        } else if text.contains("alone") {
+            words("The build is running. I'll go on when it ends.");
+            costs();
+            answer(&id, json!({ "stopReason": "end_turn" }));
+            self.goes_on();
         } else if text.contains("slow") {
             words("Thinking it over");
             self.waits = Some((id, Waits::Stop));
@@ -700,6 +718,29 @@ impl Agent {
             self.say_back(&text, pictures, links);
             answer(&id, json!({ "stopReason": "end_turn" }));
         }
+    }
+
+    /// Goes on by itself, outside any turn, until it is done or stopped, and says that piece
+    /// of work is over as Claude's adapter does: what it cost.
+    fn goes_on(&self) {
+        let stopped = self.stopped.clone();
+        stopped.store(false, Ordering::Relaxed);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            for step in 1..=ALONE_STEPS {
+                if stopped.load(Ordering::Relaxed) {
+                    break;
+                }
+                update(json!({ "sessionUpdate": "tool_call",
+                    "toolCallId": format!("o{step}"), "title": format!("Check part {step}"),
+                    "kind": "read", "status": "completed" }));
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            if !stopped.load(Ordering::Relaxed) {
+                words("The build passed.");
+            }
+            costs();
+        });
     }
 
     /// Says what the person said before this turn, of what it remembers.
@@ -1138,6 +1179,36 @@ flowchart TD
   B -->|yes| C[[Go
 ```
 ";
+
+/// Says what a piece of its work cost, as Claude's adapter does when one is over, in a turn or
+/// outside one.
+fn costs() {
+    update(
+        json!({ "sessionUpdate": "usage_update", "used": 10, "size": 100,
+        "cost": { "amount": 0.01, "currency": "USD" } }),
+    );
+}
+
+/// Looks at each picture among the `blocks` said to it, then at one that is gone, when what was
+/// `said` with them has it look.
+fn looks_at(said: &str, blocks: &[Value]) {
+    if !said.contains("look") {
+        return;
+    }
+    let pictures = blocks.iter().filter(|block| block["type"] == "image");
+    for (at, picture) in pictures.enumerate() {
+        update(
+            json!({ "sessionUpdate": "tool_call", "toolCallId": format!("l{at}"),
+            "title": "Read the picture", "kind": "read", "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "image",
+                "mimeType": picture["mimeType"], "data": picture["data"] } }] }),
+        );
+    }
+    update(json!({ "sessionUpdate": "tool_call", "toolCallId": "gone",
+        "title": "Read gone.png", "kind": "read", "status": "failed",
+        "content": [{ "type": "content", "content": { "type": "text",
+            "text": "File does not exist." } }] }));
+}
 
 /// Whether what was `said` asks for a receipt: it holds the word `receipt` itself, so "Sort the
 /// receipts" is answered as anything else is.

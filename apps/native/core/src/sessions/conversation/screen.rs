@@ -34,7 +34,7 @@ use crate::app;
 use crate::board::ffi::{lent_card, rect, LentCard, NrCardMark};
 use crate::board::Frame;
 use crate::ffi::{interface_language, with_shown, NrRect};
-use crate::sessions::history::{opens_with, SWITCHED_ON};
+use crate::sessions::history::{opens_with, with_names, SWITCHED_ON};
 use crate::sessions::history::{
     Choice, Kind, Live, Log, Part, Reading, Setting, Sub, SubState, Wants,
 };
@@ -465,24 +465,44 @@ impl OnScreen {
     }
 
     /// A press at (`x`, `y`) of the view last shown, `x` from the column's left edge, on the
-    /// button that edits what the person said: those words, for the message box to hold. They
-    /// are being said anew from then on: the line over the box says so, and nothing of the
-    /// conversation changes until they are sent (`edit_order`) or it is ended (`end_edit`).
+    /// button that edits what the person said: those words, for the message box to hold, with
+    /// the pictures sent with them attached again. They are being said anew from then on: the
+    /// line over the box says so, and nothing of the conversation changes until they are sent
+    /// (`edit_order`) or it is given up (`give_up_edit`).
     pub fn edit(&mut self, (x, y): (f64, f64), working: bool) -> Option<String> {
         let button = self.edit_button(y, working)?;
         if !inside(&button.square, x, y) {
             return None;
         }
-        let (order, words) = {
+        let (order, text, pictures) = {
             let reading = unless_read(self.reading.as_ref()?)?;
             let log = reading.log();
-            let Some(Part::You { text }) = log.parts().get(button.part) else {
+            let Some(Part::You { text, pictures }) = log.parts().get(button.part) else {
                 return None;
             };
-            (goes_back(log, button.part)?, text.clone())
+            (goes_back(log, button.part)?, text.clone(), pictures.clone())
         };
         self.editing = Some(order);
-        Some(words)
+        // One that is gone, or not here yet from another computer, is its name in the words.
+        let mut gone = Vec::new();
+        for picture in pictures {
+            let read = self.files.read(std::path::Path::new(&picture.path)).ok();
+            match read.filter(|path| path.is_file()) {
+                Some(path) => self.attached.push(path.to_string_lossy().into_owned()),
+                None => gone.push(picture.name),
+            }
+        }
+        Some(with_names(&text, gone.iter().map(String::as_str)))
+    }
+
+    /// The person gave up the editing: nothing is said anew, and what was attached goes from
+    /// the box as the words do. True when something was being said anew.
+    pub fn give_up_edit(&mut self) -> bool {
+        let edited = self.end_edit();
+        if edited {
+            self.attached.clear();
+        }
+        edited
     }
 
     /// Whether something the person said is being said anew.
@@ -490,7 +510,7 @@ impl OnScreen {
         self.editing.is_some()
     }
 
-    /// The person ended the editing: nothing is said anew. True when something was.
+    /// The editing is over: nothing is said anew. True when something was.
     pub fn end_edit(&mut self) -> bool {
         self.editing.take().is_some()
     }
@@ -1399,7 +1419,7 @@ fn inside(frame: &Frame, x: f64, y: f64) -> bool {
 /// What the person said in `parts` `back` times before the last thing they said.
 fn recalled_in(parts: &[Part], back: usize) -> Option<String> {
     let said = parts.iter().rev().filter_map(|part| match part {
-        Part::You { text } => Some(text),
+        Part::You { text, .. } if !text.is_empty() => Some(text),
         _ => None,
     });
     said.into_iter().nth(back).cloned()
@@ -1952,6 +1972,7 @@ mod tests {
         let mut parts = vec![
             Part::You {
                 text: "Fade the tabs".to_owned(),
+                pictures: Vec::new(),
             },
             said("Done."),
         ];
@@ -1986,6 +2007,7 @@ mod tests {
         assert_eq!(shown.waiting(&parts, false), None);
         parts.push(Part::You {
             text: "Approved. Commit it.".to_owned(),
+            pictures: Vec::new(),
         });
         parts.push(said("Committed."));
         assert_eq!(shown.waiting(&parts, false), Some(3));
@@ -1998,6 +2020,7 @@ mod tests {
     fn up_in_an_empty_box_goes_back_through_what_the_person_said_newest_first() {
         let you = |text: &str| Part::You {
             text: text.to_owned(),
+            pictures: Vec::new(),
         };
         let parts = [
             you("first"),
@@ -2012,6 +2035,16 @@ mod tests {
         assert_eq!(recalled_in(&parts, 0).as_deref(), Some("second"));
         assert_eq!(recalled_in(&parts, 1).as_deref(), Some("first"));
         assert_eq!(recalled_in(&parts, 2), None);
+        // Pictures sent with no words are nothing to say again.
+        let shot = Part::You {
+            text: String::new(),
+            pictures: vec![crate::sessions::history::Picture {
+                path: "/shot.png".to_owned(),
+                name: "shot.png".to_owned(),
+            }],
+        };
+        let after = [you("first"), shot];
+        assert_eq!(recalled_in(&after, 0).as_deref(), Some("first"));
         assert_eq!(recalled_in(&[], 0), None);
     }
 
@@ -2221,6 +2254,43 @@ mod tests {
             Some("Paint the hall")
         );
         assert_eq!(shown.edit_order(), Some(Order::Fresh));
+    }
+
+    #[test]
+    fn the_pictures_sent_with_words_said_anew_are_attached_again_until_it_is_given_up() {
+        const ID: &str = "3f2a6c1e-0b7d-4e55-9a41-c91d2f6e8b10";
+        let folder = tempfile::tempdir().expect("folder");
+        let shot = folder.path().join("shot.png");
+        fs::write(&shot, "a picture").expect("a file");
+        let shot = shot.to_string_lossy().into_owned();
+        let file = northroom_bridge::log::file(folder.path(), ID);
+        let mut log = northroom_bridge::log::Log::open(&file).expect("log");
+        log.note(&serde_json::json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
+        log.sent(
+            &serde_json::json!({ "id": 3, "method": "session/prompt", "params": {
+            "sessionId": "theirs", "prompt": [
+                { "type": "text", "text": "Paint it so" },
+                { "type": "image", "uri": "file:///tmp/shot.png", "kept": shot },
+                { "type": "image", "uri": "file:///no/such/gone.png" },
+            ] } }),
+        );
+        log.got(&serde_json::json!({ "id": 3, "result": { "stopReason": "end_turn" } }));
+        let mut reading = Reading::bridged(folder.path(), ID).expect("a log");
+        reading.catch_up();
+        let mut shown = on_screen_with(&Arc::new(Mutex::new(reading)));
+        let level = shown.show((1000.0, 600.0), 0.0, false).parts[0].0 + 12.0;
+        let button = shown.edit_button(level, false).expect("a button");
+        let at = (button.square.x + 4.0, button.square.y + 4.0);
+        // One that is gone is its name, so the words still say it was there.
+        let words = shown.edit(at, false);
+        assert_eq!(words.as_deref(), Some("Paint it so\n\ngone.png"));
+        assert_eq!(shown.attached, [shot]);
+        // Given up, they go as the words do; with nothing said anew, what is attached stays.
+        assert!(shown.give_up_edit());
+        assert!(shown.attached.is_empty() && !shown.edits());
+        shown.attach(["other.png".to_owned()]);
+        assert!(!shown.give_up_edit());
+        assert_eq!(shown.attached, ["other.png"]);
     }
 
     #[test]

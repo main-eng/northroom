@@ -1131,6 +1131,15 @@ pub fn conversation_put_away(number: u64) -> bool {
     screen::put_away(number)
 }
 
+/// A picture to show large (`Pressed::Looks`): its file, its size in pixels, and how many pixels
+/// a side the conversation draws it at, which is there to show until all of it is read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Looked {
+    pub path: String,
+    pub size: (u32, u32),
+    pub drawn: u32,
+}
+
 /// What a press on a conversation did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Pressed {
@@ -1139,6 +1148,8 @@ pub enum Pressed {
     Changed,
     /// A file it names opened in a tab: the window catches up.
     Opened,
+    /// A picture that is no file of the drive: the shell shows it large over the window.
+    Looks(Looked),
     /// A link: the shell opens the address in the browser.
     Address(String),
     /// A receipt's Send back: the shell puts these words at the start of the message box, which
@@ -1379,7 +1390,7 @@ pub fn conversation_edits(number: u64) -> bool {
 /// Ends the editing of what the person said in the conversation terminal `number` shows:
 /// nothing is said anew, and the conversation is as it was. True when something was edited.
 pub fn conversation_end_edit(number: u64) -> bool {
-    let ended = screen::shown(number, screen::OnScreen::end_edit) == Some(true);
+    let ended = screen::shown(number, screen::OnScreen::give_up_edit) == Some(true);
     if ended {
         screen::stir();
     }
@@ -1665,7 +1676,7 @@ pub fn conversation_released(number: u64, x: f64, y: f64) -> Pressed {
             return Pressed::Address(address)
         }
         Some((_, Target::Judged(judgement))) => return judged(number, judgement),
-        Some((_, Target::Opens(path))) => return opened_at(std::path::Path::new(&path)),
+        Some((_, Target::Opens(path))) => return drawn_opened(std::path::Path::new(&path)),
         // A link an agent writes to a file is the file's name.
         Some((_, Target::Address(word) | Target::Word(word))) => word,
         None => return Pressed::Nothing,
@@ -1694,6 +1705,25 @@ fn opened_at(path: &std::path::Path) -> Pressed {
     }
 }
 
+/// Opens the picture or film at `path`, for a press on it drawn: in a tab of its own, or large
+/// over the window for a picture that is none of the drive's, as one the person sent is
+/// (`Picture`).
+fn drawn_opened(path: &std::path::Path) -> Pressed {
+    match opened_at(path) {
+        Pressed::Nothing => looks_at(path).map_or(Pressed::Nothing, Pressed::Looks),
+        opened => opened,
+    }
+}
+
+/// The picture at `path` as it is shown large; none when it can't be read as one.
+fn looks_at(path: &std::path::Path) -> Option<Looked> {
+    Some(Looked {
+        path: path.to_str()?.to_owned(),
+        size: crate::media::picture_size_once(path)?,
+        drawn: layout::SENT_PIXELS,
+    })
+}
+
 /// Whether a press at (`x`, `y`) of the conversation terminal `number` shows would do
 /// something, so the pointer says so. Whether a word names a file is asked once while the
 /// pointer stays on it.
@@ -1713,7 +1743,7 @@ pub fn conversation_presses(number: u64, x: f64, y: f64) -> bool {
         return names;
     }
     let names = match drawn {
-        true => opens_in_tab(&word),
+        true => opens_in_tab(&word) || looks_at(std::path::Path::new(&word)).is_some(),
         false => named(number, &word).is_some(),
     };
     // Another computer that was asked for it may answer that there is one.

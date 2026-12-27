@@ -151,6 +151,10 @@ fn moved(log: &mut Log, now_at: &dyn Fn(usize) -> Option<usize>) {
     log.holds = within(std::mem::take(&mut log.holds), |at, held| {
         Some((step_at(at)?, held))
     });
+    log.failed = std::mem::take(&mut log.failed)
+        .into_iter()
+        .filter_map(step_at)
+        .collect();
     log.changed = within(std::mem::take(&mut log.changed), |part, change| {
         Some((now_at(part)?, change))
     });

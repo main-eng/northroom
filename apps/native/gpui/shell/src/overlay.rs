@@ -14,10 +14,12 @@ use kit::core::c;
 use kit::dialog::{Dialogs, Done};
 use kit::lists::palette::{self, Palette};
 use kit::lists::rename::Said;
+use kit::look::{Closed, Look};
 use kit::menu::{Again, Menus, Run};
 use kit::nr::*;
 use kit::toast::Toasts;
 use kit::tooltip::Tooltips;
+use northroom_core::sessions::conversation::ffi::Looked;
 use std::rc::Rc;
 
 pub struct Overlay {
@@ -29,6 +31,14 @@ pub struct Overlay {
     /// Focus to restore when the palette closes.
     before_palette: Option<FocusHandle>,
     _palette_events: Option<Subscription>,
+    looked: Option<Looking>,
+}
+
+/// A picture shown large, the focus to restore when it is put away, and its telling of that.
+struct Looking {
+    look: Entity<Look>,
+    before: Option<FocusHandle>,
+    _events: Subscription,
 }
 
 impl Overlay {
@@ -41,13 +51,16 @@ impl Overlay {
             palette: None,
             before_palette: None,
             _palette_events: None,
+            looked: None,
         }
     }
 
     /// The layer's views, back to front. With `whole` false, leaves out tooltips and menus,
     /// which a window-only snapshot excludes.
     pub fn views(&self, whole: bool) -> Vec<AnyView> {
-        let mut views: Vec<AnyView> = vec![self.dialogs.clone().into()];
+        let looked = self.looked.iter().map(|looked| looked.look.clone().into());
+        let mut views: Vec<AnyView> = looked.collect();
+        views.push(self.dialogs.clone().into());
         views.push(self.toasts.clone().into());
         views.extend(self.palette.clone().map(AnyView::from));
         if whole {
@@ -145,6 +158,28 @@ impl Overlay {
             .update(cx, |toasts, cx| toasts.show(title, detail, window, cx));
     }
 
+    /// Shows `picture` large over the window until the person puts it away.
+    pub fn look(&mut self, picture: Looked, window: &mut Window, cx: &mut Context<Workspace>) {
+        let before = window.focused(cx);
+        let look = cx.new(|cx| Look::open(picture, window, cx));
+        let closed = |workspace: &mut Workspace,
+                      _: &Entity<Look>,
+                      _: &Closed,
+                      window: &mut Window,
+                      cx: &mut Context<Workspace>| {
+            let looked = workspace.overlay.looked.take();
+            if let Some(keys) = looked.and_then(|looked| looked.before) {
+                window.focus(&keys, cx);
+            }
+            cx.notify();
+        };
+        self.looked = Some(Looking {
+            _events: cx.subscribe_in(&look, window, closed),
+            look,
+            before,
+        });
+    }
+
     /// Opens the command palette over the window, or closes it.
     pub fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Workspace>) {
         if self.palette.take().is_some() {
@@ -192,9 +227,10 @@ impl Overlay {
             probe.keys = keys.to_owned();
         }
         probe.menus = self.menus.read(cx).open_rows();
-        probe.dialog = match &self.palette {
-            Some(_) => "Command palette".to_owned(),
-            None => self
+        probe.dialog = match (&self.palette, &self.looked) {
+            (Some(_), _) => "Command palette".to_owned(),
+            (None, Some(looked)) => format!("Picture {}", looked.look.read(cx).path()),
+            (None, None) => self
                 .dialogs
                 .read(cx)
                 .title()

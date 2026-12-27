@@ -50,7 +50,7 @@ fn looks() -> Option<Looks> {
 /// What kind of part `part` is and how much it holds.
 fn sized(part: &Part) -> String {
     match part {
-        Part::You { text } => format!("you said {} letters", text.len()),
+        Part::You { text, .. } => format!("you said {} letters", text.len()),
         Part::Said { text } => format!("it said {} letters", text.len()),
         Part::Did { steps } => format!("it did {} steps", steps.len()),
         Part::Agents { agents } => format!("it started {} agents", agents.len()),

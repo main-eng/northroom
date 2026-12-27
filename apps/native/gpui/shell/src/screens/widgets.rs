@@ -348,7 +348,8 @@ fn shaken(at: usize, frame: Rect, now: f64) -> Stance {
     }
 }
 
-/// Passes on what a pinned page asks of the window. It asks for no menu: the widget has its own.
+/// Passes on what a pinned page asks of the window. It asks for no menu, since the widget has its
+/// own, and shows no conversation.
 fn pass_on(ask: &Ask, cx: &mut Context<Widgets>) {
     match ask {
         Ask::Changed => cx.emit(Ask::Changed),
@@ -357,7 +358,8 @@ fn pass_on(ask: &Ask, cx: &mut Context<Widgets>) {
         | Ask::FileMenu { .. }
         | Ask::Choices { .. }
         | Ask::ThemeChanged
-        | Ask::Said(_) => {}
+        | Ask::Said(_)
+        | Ask::Look(_) => {}
     }
 }
 

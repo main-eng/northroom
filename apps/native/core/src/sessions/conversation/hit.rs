@@ -25,7 +25,8 @@ pub enum Target {
     /// it holds under it, or puts that away.
     Step(usize),
     /// A picture or a film drawn where it was said, by its file: a press opens the file in a tab
-    /// of its own, as a press on its name does.
+    /// of its own, as a press on its name does, or in its own application when it is none of the
+    /// drive's.
     Opens(String),
     /// A button under a receipt that waits on the person.
     Judged(Judgement),
@@ -41,7 +42,9 @@ pub fn target(part: &Part, laid: &Laid, x: f64, y: f64) -> Option<Target> {
     // The line under what the person said at length is the only line such a part has.
     let folds = |placed: &Placed| matches!(placed.0, Mark::Line { .. }) && on(placed);
     match part {
-        Part::Did { steps } => step_at(laid, steps.len(), laid.marks.iter().position(on)?),
+        // A picture a step gave is pressed as itself, and not as what its line does.
+        Part::Did { steps } => drawn_at(laid, x, y)
+            .or_else(|| step_at(laid, steps.len(), laid.marks.iter().position(on)?)),
         // The agents' line is their part's first mark; the lines under it open nothing.
         Part::Agents { .. } => laid
             .marks
@@ -214,6 +217,7 @@ mod tests {
     fn a_press_on_the_line_under_what_was_said_at_length_opens_it() {
         let long = Part::You {
             text: "word ".repeat(2000),
+            pictures: Vec::new(),
         };
         let laid = lay_out(&long, &Opened::plainly(false), 600.0, "en", &mut measure);
         let (_, line) = laid.marks.last().expect("the line");
@@ -250,6 +254,7 @@ mod tests {
     fn a_press_on_what_was_asked_is_on_a_word_and_only_inside_the_words() {
         let asked = Part::You {
             text: "Open notes/plan.md please".to_owned(),
+            pictures: Vec::new(),
         };
         assert_eq!(
             across(&asked, false, 20.0),

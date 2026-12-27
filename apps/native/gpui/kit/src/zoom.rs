@@ -9,6 +9,8 @@
 mod platform;
 mod window;
 
+pub use window::moved_in;
+
 use gpui::{App, Application, Bounds, Pixels, Point, Size, Window};
 use northroom_core::window::ffi::nr_text_size_fit;
 use std::cell::Cell;

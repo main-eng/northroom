@@ -1560,6 +1560,150 @@ fn stopping_stops_the_agents_its_agent_started_and_one_is_stopped_alone() {
     assert_eq!(sent(&outs)["params"]["sessionId"], "two");
 }
 
+/// The agent says a piece of its work is over, as Claude's adapter does.
+fn work_is_over() -> Value {
+    update(
+        json!({ "sessionUpdate": "usage_update", "used": 10, "size": 100,
+        "cost": { "amount": 0.1, "currency": "USD" } }),
+    )
+}
+
+fn says(text: &str) -> Value {
+    update(json!({ "sessionUpdate": "agent_message_chunk",
+        "content": { "type": "text", "text": text } }))
+}
+
+fn does(id: &str) -> Value {
+    update(json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": "Build" }))
+}
+
+/// A conversation whose agent answered once and says when its work is over.
+fn answered_once() -> Client {
+    let mut client = open();
+    client.say(words("Build it"));
+    assert_eq!(client.heard(&says("It builds in the background.")), []);
+    // While the person's words are being answered, their answer is what ends the turn.
+    assert_eq!(client.heard(&work_is_over()), []);
+    let ended = client.heard(&json!({ "jsonrpc": "2.0", "id": 3,
+        "result": { "stopReason": "end_turn" } }));
+    assert_eq!(reports(&ended).last(), Some(&"activity=finished"));
+    client
+}
+
+#[test]
+fn the_session_works_while_its_agent_goes_on_by_itself() {
+    let mut client = answered_once();
+    // How full it is, and more of a step that was begun before, begin nothing.
+    let fuller = json!({ "sessionUpdate": "usage_update", "used": 20, "size": 100 });
+    assert_eq!(client.heard(&update(fuller)), []);
+    let more = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t0",
+        "status": "completed" });
+    assert_eq!(client.heard(&update(more)), []);
+    // The build ended, and it goes on: said once, until it says that is over.
+    assert_eq!(reports(&client.heard(&does("t1"))), ["activity=working"]);
+    assert_eq!(client.heard(&says("Built. ")), []);
+    assert_eq!(client.heard(&says("All tests pass.")), []);
+    assert_eq!(
+        reports(&client.heard(&work_is_over())),
+        ["said=Built. All tests pass.", "activity=finished"]
+    );
+    // It asks for leave as it does so: answered, the session works again.
+    client.heard(&does("t2"));
+    let asked = client.heard(&wire::request(
+        9,
+        "session/request_permission",
+        json!({ "sessionId": "theirs", "toolCall": { "title": "rm -rf build" } }),
+    ));
+    assert!(reports(&asked).contains(&"activity=needs-you"));
+    let allowed = client.told(&Order::Answer {
+        request: json!(9),
+        option: Some("once".to_owned()),
+    });
+    assert_eq!(reports(&allowed), ["activity=working"]);
+}
+
+#[test]
+fn what_an_agent_does_by_itself_is_stopped_as_a_turn_is() {
+    let mut client = answered_once();
+    assert_eq!(client.told(&Order::Stop), []);
+    client.heard(&does("t1"));
+    let stopped = client.told(&Order::Stop);
+    assert_eq!(asked_among(&stopped)["method"], "session/cancel");
+    assert_eq!(reports(&stopped), ["activity=finished"]);
+}
+
+#[test]
+fn an_agent_started_that_ends_leaves_the_session_at_work_while_its_agent_goes_on() {
+    let mut client = answered_once();
+    client.heard(&agent_stands("child", json!({ "state": "running" })));
+    // It is at work already for the one it started.
+    assert_eq!(client.heard(&does("t1")), []);
+    let idle = agent_stands(
+        "child",
+        json!({ "state": "idle", "stopReason": "end_turn" }),
+    );
+    assert_eq!(client.heard(&idle), []);
+    assert_eq!(
+        reports(&client.heard(&work_is_over())),
+        ["activity=finished"]
+    );
+}
+
+#[test]
+fn words_said_while_an_agent_goes_on_by_itself_end_with_their_own_answer() {
+    let mut client = answered_once();
+    client.heard(&does("t1"));
+    let outs = client.say(words("And ship it"));
+    let id = outs
+        .iter()
+        .find_map(|out| match out {
+            Out::Deliver(sent) => Some(sent["id"].clone()),
+            _ => None,
+        })
+        .expect("said at once");
+    // What it did by itself is over, and it answers them.
+    assert_eq!(client.heard(&work_is_over()), []);
+    let ended = client.heard(&json!({ "jsonrpc": "2.0", "id": id,
+        "result": { "stopReason": "end_turn" } }));
+    assert_eq!(reports(&ended).last(), Some(&"activity=finished"));
+}
+
+#[test]
+fn an_agent_that_never_says_its_work_is_over_is_not_left_at_work() {
+    let mut client = open();
+    client.say(words("Build it"));
+    client.heard(&json!({ "jsonrpc": "2.0", "id": 3, "result": { "stopReason": "end_turn" } }));
+    assert_eq!(client.heard(&does("t1")), []);
+    // Nor does what is left of a conversation the person is no longer in count.
+    let mut client = answered_once();
+    let late = update_of(
+        "another",
+        json!({ "sessionUpdate": "tool_call", "toolCallId": "t1" }),
+    );
+    assert_eq!(client.heard(&late), []);
+}
+
+#[test]
+fn a_turn_that_ends_before_what_was_asked_is_done_waits_on_the_person() {
+    for (reason, why) in [
+        ("refusal", "declined"),
+        ("max_tokens", "cut off"),
+        ("max_turn_requests", "most steps"),
+    ] {
+        let mut client = open();
+        client.say(words("Go"));
+        let ended = client.heard(&json!({ "jsonrpc": "2.0", "id": 3,
+            "result": { "stopReason": reason } }));
+        assert!(
+            matches!(&ended[0], Out::Note(note)
+                if note["error"]["text"].as_str().is_some_and(|text| text.contains(why))),
+            "{ended:?}"
+        );
+        assert!(reports(&ended).contains(&"activity=needs-you"), "{reason}");
+        assert!(!reports(&ended).contains(&"activity=finished"), "{reason}");
+    }
+}
+
 #[test]
 fn agents_at_work_in_a_conversation_cleared_are_stopped_and_hold_the_session_no_longer() {
     let mut client = open();

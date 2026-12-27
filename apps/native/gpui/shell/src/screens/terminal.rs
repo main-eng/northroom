@@ -929,6 +929,10 @@ impl Terminal {
                 text: title.to_owned(),
                 detail,
             })),
+            Pressed::Looks(picture) => {
+                cx.emit(Ask::Tooltip(None));
+                cx.emit(Ask::Look(picture));
+            }
             Pressed::Address(address) => {
                 if kit::platform::follow_address(&address, event.modifiers.alt, cx) {
                     cx.emit(Ask::Changed);

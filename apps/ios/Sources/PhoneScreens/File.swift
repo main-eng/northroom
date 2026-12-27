@@ -224,7 +224,7 @@ private struct FileView: View {
 }
 
 /// A picture, fitted to the screen; a pinch looks closer.
-private struct Picture: View {
+struct Picture: View {
     let url: URL
     @State private var zoom = 1.0
     @GestureState private var pinch = 1.0

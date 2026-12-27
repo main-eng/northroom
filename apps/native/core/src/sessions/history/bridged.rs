@@ -12,14 +12,17 @@ mod back;
 mod plans;
 mod steps;
 
-use super::{did, Command, Earlier, Held, Kind, Leaving, Log, Part, Setting, Value as Offered};
-use super::{Limit, Role, Stands, LIMIT_NEAR_PERCENT};
+use super::{did, with_names, Command, Earlier, Held, Kind, Leaving, Log, Part, Picture};
+use super::{Limit, Role, Setting, Stands, Value as Offered, LIMIT_NEAR_PERCENT};
 use super::{STEP_MOST_CHARS, TEXT_MOST_CHARS};
 use super::{SWITCHED_OFF, SWITCHED_ON};
 use crate::sessions::shortened;
 use crate::strings;
-use northroom_bridge::log::{AT, GOT, NOTE, SENT};
+use crate::workspace::{media_of_extension, Media};
+use northroom_bridge::attach::path_at;
+use northroom_bridge::log::{AT, GOT, KEPT, NOTE, SENT};
 use serde_json::Value;
+use std::path::Path;
 
 /// The notice an agent takes a request back by (`northroom_bridge::client::WITHDRAWN`, which
 /// only a system with a bridge has).
@@ -74,8 +77,8 @@ fn step_of(words: &str) -> String {
 fn sent_by_bridge(sent: &Value, held: &mut Held) {
     let method = text_at(sent, "/method");
     if method.is_some_and(|method| PROMPTS.contains(&method)) {
-        if let Some(text) = prompted(sent) {
-            said(text, held);
+        if let Some(prompted) = prompted(sent) {
+            said(prompted, held);
             back::said(sent.get("id"), &mut held.log);
         }
     } else if method == Some(back::GOES_BACK) {
@@ -87,7 +90,10 @@ fn sent_by_bridge(sent: &Value, held: &mut Held) {
     } else if method.is_none() {
         settle(held, sent.get("id"));
         if let Some(text) = asked::answered(sent) {
-            held.log.parts.push(Part::You { text });
+            held.log.parts.push(Part::You {
+                text,
+                pictures: Vec::new(),
+            });
         }
     }
 }
@@ -106,33 +112,56 @@ fn opening(method: &str, id: Option<&Value>, held: &mut Held) {
     }
 }
 
-/// The person said `text`. While the agent has yet to open the conversation they went to, the
+/// The person said `part`. While the agent has yet to open the conversation they went to, the
 /// one left keeps it too: the bridge gives it to that one when the other is not opened.
-fn said(text: String, held: &mut Held) {
+fn said(part: Part, held: &mut Held) {
     if let Some(leaving) = held.leaving.as_mut() {
-        leaving.said.push(text.clone());
+        leaving.said.push(part.clone());
     }
-    held.log.parts.push(Part::You { text });
+    held.log.parts.push(part);
 }
 
-/// What the person said in the prompt `sent`: their words, and under them the names of the
-/// files they attached.
-fn prompted(sent: &Value) -> Option<String> {
+/// What the person said in the prompt `sent`: their words, under them the names of the files
+/// they attached, and the pictures among those apart. `None` for nothing.
+fn prompted(sent: &Value) -> Option<Part> {
     let mut words = Vec::new();
     let mut files = Vec::new();
+    let mut pictures = Vec::new();
     for block in list_at(sent, "/params/prompt") {
         match text_at(block, "/type") {
             Some("text") => words.extend(text_at(block, "/text")),
-            Some("resource_link") => files.extend(text_at(block, "/name").map(str::to_owned)),
-            Some("image") => files.extend(text_at(block, "/uri").map(named)),
+            Some("resource_link") => match linked_picture(block) {
+                Some(picture) => pictures.push(picture),
+                None => files.extend(text_at(block, "/name")),
+            },
+            Some("image") => pictures.extend(picture(block)),
             _ => {}
         }
     }
-    let mut said = words.join("\n").trim().to_owned();
-    if !files.is_empty() {
-        said = format!("{said}\n\n{}", files.join(", "));
-    }
-    super::said(&said)
+    let text = with_names(words.join("\n").trim(), files.into_iter());
+    let text = super::said(&text).unwrap_or_default();
+    (!text.is_empty() || !pictures.is_empty()).then_some(Part::You { text, pictures })
+}
+
+/// The picture that `block` gave the agent: the file the bridge kept of it, else, in a log from
+/// before it kept them, the one it was sent from.
+fn picture(block: &Value) -> Option<Picture> {
+    let from = text_at(block, "/uri");
+    let kept = text_at(block, &format!("/{KEPT}")).map(str::to_owned);
+    let sent_from = || from.map(|from| path_at(from).unwrap_or_else(|| from.to_owned()));
+    Some(Picture {
+        path: kept.or_else(sent_from)?,
+        name: from.map(named).unwrap_or_default(),
+    })
+}
+
+/// The picture the link `block` leads to: one the agent takes only as a file, or that was sent
+/// before it said what it takes. `None` for a link to anything else.
+fn linked_picture(block: &Value) -> Option<Picture> {
+    let picture = picture(block)?;
+    let ending = Path::new(&picture.name).extension()?.to_str()?;
+    let is_one = media_of_extension(&ending.to_lowercase()) == Some(Media::Image);
+    is_one.then_some(picture)
 }
 
 /// The name of the file at the address `uri`, as the bridge writes one (`%` and two
@@ -357,7 +386,7 @@ fn said_before(more: Option<&str>, held: &mut Held) {
     let Some(more) = more.filter(|more| !more.is_empty()) else {
         return;
     };
-    if let Some(Part::You { text }) = held.log.parts.last_mut() {
+    if let Some(Part::You { text, .. }) = held.log.parts.last_mut() {
         if text.len() < TEXT_MOST_CHARS {
             text.push_str(more);
         }
@@ -365,7 +394,10 @@ fn said_before(more: Option<&str>, held: &mut Held) {
     }
     let text = more.trim_start().to_owned();
     if !text.is_empty() {
-        held.log.parts.push(Part::You { text });
+        held.log.parts.push(Part::You {
+            text,
+            pictures: Vec::new(),
+        });
     }
 }
 
@@ -721,8 +753,7 @@ fn stay(held: &mut Held) {
     let changes = held.log.changes;
     held.log = leaving.log;
     held.log.changes = held.log.changes.max(changes);
-    let said = leaving.said.into_iter().map(|text| Part::You { text });
-    held.log.parts.extend(said);
+    held.log.parts.extend(leaving.said);
     for child in held.agents.values_mut() {
         child.left = true;
     }

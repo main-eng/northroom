@@ -472,12 +472,13 @@ impl View {
     }
 
     /// The button that edits what the person said at `y` of the view last shown, from its
-    /// top: beside the words the pointer is level with, when those are the person's.
+    /// top: beside the words the pointer is level with, when those are the person's. Pictures
+    /// they sent with no words have none.
     pub fn edit_at(&self, parts: &[Part], y: f64) -> Option<EditAt> {
         let in_view = &self.shown.parts;
         let at = in_view[in_view.iter().rposition(|at| at.top <= y)?];
         let laid = self.laid.get(&at.part)?;
-        let said = matches!(parts.get(at.part), Some(Part::You { .. }));
+        let said = matches!(parts.get(at.part), Some(Part::You { text, .. }) if !text.is_empty());
         if !said || y >= at.top + laid.height {
             return None;
         }
@@ -1003,7 +1004,7 @@ mod tests {
 
     fn tall(_: usize, part: &Part, unfolded: Unfolded) -> Laid {
         let height = match part {
-            Part::You { text } | Part::Said { text } => text.parse().expect("a height"),
+            Part::You { text, .. } | Part::Said { text } => text.parse().expect("a height"),
             Part::Agents { agents } => agents.len() as f64 * 24.0,
             Part::Did { steps } if unfolded.listed => {
                 (steps.len() + unfolded.steps.len()) as f64 * 20.0
@@ -1374,6 +1375,7 @@ mod tests {
         let said = vec![
             Part::You {
                 text: "How do I run it?".to_owned(),
+                pictures: Vec::new(),
             },
             Part::Said {
                 text: "Run this:\n\n```sh\ncargo run --release\n```\n\nThen look.".to_owned(),
@@ -1485,6 +1487,7 @@ mod tests {
         let parts = vec![
             Part::You {
                 text: "Why does it fail?".to_owned(),
+                pictures: Vec::new(),
             },
             Part::Said {
                 text: "Let me look.".to_owned(),

@@ -1,9 +1,9 @@
 //! The log the bridge keeps of one conversation: a JSON object a line, in the order things
 //! happened. `{"sent": …}` is a message the bridge sent the agent and `{"got": …}` one the
 //! agent sent it, both as they went over the wire but for what a reader of the log has no
-//! use for: what a picture is made of, and of a step the agent did, its output a second time
-//! and any text of it past `HELD_MOST_BYTES`. The agent keeps the whole of what it did
-//! itself. `{"note": …}` is the bridge's own:
+//! use for: of a step the agent did, its output a second time and any text of it past
+//! `HELD_MOST_BYTES`. The agent keeps the whole of what it did itself. A picture is a file
+//! beside the log, which its block names (`pictures`). `{"note": …}` is the bridge's own:
 //!
 //! - `{"opened":{"agent":"claude-acp","folder":"/the/folder"}}`: the bridge started, for this
 //!   agent of the registry's, in this folder. Written again each time the conversation is
@@ -41,6 +41,10 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod pictures;
+
+pub use pictures::KEPT;
+
 pub const SENT: &str = "sent";
 pub const GOT: &str = "got";
 pub const NOTE: &str = "note";
@@ -66,9 +70,25 @@ pub fn folder(keeps_in: &Path) -> PathBuf {
     keeps_in.join(LOGS)
 }
 
+/// Deletes the log at `file` and the conversation's pictures, which go with it. A log that is
+/// not there is an error; pictures that are not are none.
+pub fn remove(file: &Path) -> io::Result<()> {
+    fs::remove_file(file)?;
+    match fs::remove_dir_all(pictures::folder_of(file)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// The folder the pictures of the conversation whose log is `file` are in, once it has one.
+pub fn pictures(file: &Path) -> PathBuf {
+    pictures::folder_of(file)
+}
+
 /// A conversation's log, open to be added to.
 pub struct Log {
     file: File,
+    path: PathBuf,
 }
 
 impl Log {
@@ -85,15 +105,18 @@ impl Log {
             use std::os::unix::fs::PermissionsExt;
             let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
         }
-        Ok(Self { file })
+        Ok(Self {
+            file,
+            path: path.to_owned(),
+        })
     }
 
     pub fn sent(&mut self, message: &Value) {
-        self.line(SENT, &slim(message));
+        self.line(SENT, &slim(message, &self.path));
     }
 
     pub fn got(&mut self, message: &Value) {
-        self.line(GOT, &lean(message));
+        self.line(GOT, &lean(message, &self.path));
     }
 
     pub fn note(&mut self, note: &Value) {
@@ -116,16 +139,16 @@ pub(crate) fn now() -> u64 {
     u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// `message` without what its pictures and sounds are made of, which the agent needs and a
-/// reader of the log does not.
-fn slim(message: &Value) -> Value {
+/// `message` with its pictures as files beside the log at `log`, and without what its sounds
+/// are made of, which the agent needs and a reader of the log does not.
+fn slim(message: &Value, log: &Path) -> Value {
     let mut kept = message.clone();
     let blocks = kept
         .pointer_mut("/params/prompt")
         .and_then(Value::as_array_mut);
     for block in blocks.into_iter().flatten() {
         if let Some(block) = block.as_object_mut() {
-            block.remove("data");
+            pictures::keep(block, log);
         }
     }
     kept
@@ -133,9 +156,9 @@ fn slim(message: &Value) -> Value {
 
 /// `message` from the agent as it is kept. A step it did (`tool_call`, `tool_call_update`)
 /// is kept without its output as the tool gave it (`rawOutput`) when the agent wrote that
-/// out to be read (`content`), and with each text it holds cut to `HELD_MOST_BYTES`.
-/// Anything else is kept as it came.
-fn lean(message: &Value) -> Cow<'_, Value> {
+/// out to be read (`content`), with its pictures as files beside the log at `log`, and with
+/// each text it holds cut to `HELD_MOST_BYTES`. Anything else is kept as it came.
+fn lean<'a>(message: &'a Value, log: &Path) -> Cow<'a, Value> {
     let step = message
         .pointer("/params/update")
         .and_then(Value::as_object)
@@ -147,7 +170,7 @@ fn lean(message: &Value) -> Cow<'_, Value> {
     else {
         return Cow::Borrowed(message);
     };
-    let params = with(params, "update", Value::Object(lean_step(step)));
+    let params = with(params, "update", Value::Object(lean_step(step, log)));
     let kept = message
         .as_object()
         .map(|message| with(message, "params", Value::Object(params)));
@@ -156,16 +179,36 @@ fn lean(message: &Value) -> Cow<'_, Value> {
     })
 }
 
-/// `step` without its output a second time, its texts cut.
-fn lean_step(step: &Map<String, Value>) -> Map<String, Value> {
+/// `step` without its output a second time, its pictures as files beside the log at `log`, its
+/// texts cut.
+fn lean_step(step: &Map<String, Value>, log: &Path) -> Map<String, Value> {
     let written_out = step
         .get("content")
         .and_then(Value::as_array)
         .is_some_and(|content| !content.is_empty());
     step.iter()
         .filter(|(name, _)| !(written_out && name.as_str() == "rawOutput"))
-        .map(|(name, value)| (name.clone(), cut(value)))
+        .map(|(name, value)| match value {
+            Value::Array(content) if name == "content" => {
+                let kept = content.iter().map(|item| cut(&pictured(item, log)));
+                (name.clone(), Value::Array(kept.collect()))
+            }
+            _ => (name.clone(), cut(value)),
+        })
         .collect()
+}
+
+/// `item` of what came of a step, with the picture it holds, if it holds one, as a file beside
+/// the log at `log`.
+fn pictured<'a>(item: &'a Value, log: &Path) -> Cow<'a, Value> {
+    if item.pointer("/content/data").is_none() {
+        return Cow::Borrowed(item);
+    }
+    let mut item = item.clone();
+    if let Some(block) = item.pointer_mut("/content").and_then(Value::as_object_mut) {
+        pictures::keep(block, log);
+    }
+    Cow::Owned(item)
 }
 
 /// `object` with `value` under `name`, in place of what it had there. What it had there is
@@ -282,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn a_log_keeps_a_line_for_each_thing_and_no_picture() {
+    fn a_log_keeps_a_line_for_each_thing_and_its_pictures_beside_it() {
         let folder = tempfile::tempdir().expect("folder");
         let path = file(folder.path(), "3f2a");
         let mut log = Log::open(&path).expect("log");
@@ -314,6 +357,10 @@ mod tests {
         let picture = &lines[2]["sent"]["params"]["prompt"][1];
         assert_eq!(picture["uri"], "file:///a.png");
         assert!(picture.get("data").is_none());
+        // The picture is a file of its own, whatever comes of the one it was sent from.
+        let kept = PathBuf::from(picture[KEPT].as_str().expect("kept"));
+        assert_eq!(fs::read(&kept).expect("the picture"), [0, 0, 0]);
+        assert_eq!(kept.parent(), Some(pictures(&path).as_path()));
 
         // Opened again, it is added to; and it says what it is of.
         Log::open(&path)
@@ -374,6 +421,56 @@ mod tests {
         }
         assert_eq!(lines[1]["got"]["params"]["update"]["rawOutput"], "short");
         assert_eq!(lines[2]["got"], said);
+    }
+
+    #[test]
+    fn a_picture_a_step_gave_is_a_file_beside_the_log_and_goes_with_it() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = file(folder.path(), "3f2a");
+        let mut log = Log::open(&path).expect("log");
+        // More than a text is cut to: cut, it would be no picture.
+        let data = "QUJD".repeat(HELD_MOST_BYTES);
+        let step = |id: &str, kind: &str| {
+            json!({ "method": "session/update", "params": { "sessionId": "theirs", "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": id, "content": [
+                    { "type": "content", "content": { "type": "text", "text": "Shot" } },
+                    { "type": "content",
+                      "content": { "type": "image", "mimeType": kind, "data": data } },
+                ] } } })
+        };
+        log.got(&step("t1", "image/png"));
+        log.got(&step("t2", "image/png"));
+        log.got(&step("t3", "image/x-unknown"));
+        let read = || fs::read_to_string(&path).expect("kept");
+        let lines: Vec<Value> = read()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("json"))
+            .collect();
+        let block = |line: usize| &lines[line]["got"]["params"]["update"]["content"][1]["content"];
+        let kept = PathBuf::from(block(0)[KEPT].as_str().expect("kept"));
+        assert_eq!(
+            fs::read(&kept).expect("whole"),
+            "ABC".repeat(HELD_MOST_BYTES).as_bytes()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| fs::metadata(path).expect("it").permissions().mode() & 0o777;
+            assert_eq!(mode(&kept), 0o600);
+            assert_eq!(mode(&pictures(&path)), 0o700);
+        }
+        // Given again it is the same file, and nothing half written is left beside it.
+        assert_eq!(block(1)[KEPT], block(0)[KEPT]);
+        assert_eq!(fs::read_dir(pictures(&path)).expect("folder").count(), 1);
+        // One of a kind that is not kept leaves its line without what it was made of.
+        assert!(block(2).get("data").is_none() && block(2).get(KEPT).is_none());
+
+        // The pictures go with the log, and a bridge still going makes none after.
+        remove(&path).expect("removed");
+        assert!(!path.exists() && !pictures(&path).exists());
+        log.got(&step("t4", "image/png"));
+        assert!(!pictures(&path).exists());
+        assert!(remove(&path).is_err());
     }
 
     #[test]

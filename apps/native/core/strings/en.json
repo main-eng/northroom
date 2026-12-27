@@ -440,6 +440,7 @@
   "sessions_agent_show_less": "Show less",
   "sessions_agent_skip": "Skip",
   "sessions_agent_step": "1 step",
+  "sessions_agent_step_failed": "Failed: {step}",
   "sessions_agent_steps": "{count} steps",
   "sessions_agent_stopped": "Stopped",
   "sessions_agent_thought": "Thought",

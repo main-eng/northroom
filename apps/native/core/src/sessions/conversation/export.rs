@@ -5,7 +5,7 @@
 //! itself is written: no ids, no tool's input or output, no thoughts.
 
 use super::new_file::{self, Name};
-use crate::sessions::history::Part;
+use crate::sessions::history::{with_names, Part};
 use crate::strings;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,10 @@ pub fn markdown(parts: &[Part], title: &str, (you, agent): (&str, &str)) -> Stri
     let mut heading = None;
     for part in parts {
         let (by, text) = match part {
-            Part::You { text } => (you, text.trim().to_owned()),
+            Part::You { text, pictures } => {
+                let names = pictures.iter().map(|picture| picture.name.as_str());
+                (you, with_names(text.trim(), names))
+            }
             Part::Said { text } => (agent, text.trim().to_owned()),
             Part::Did { steps } => (agent, lines(steps.iter().map(String::as_str))),
             Part::Agents { agents } => (
@@ -100,7 +103,11 @@ mod tests {
     fn parts() -> Vec<Part> {
         vec![
             Part::You {
-                text: "Paint the hall\n\nhall.png".to_owned(),
+                text: "Paint the hall".to_owned(),
+                pictures: vec![crate::sessions::history::Picture {
+                    path: "/tmp/hall.png".to_owned(),
+                    name: "hall.png".to_owned(),
+                }],
             },
             Part::Did {
                 steps: vec!["Read notes.md".to_owned(), "Edit src/*.rs".to_owned()],
@@ -110,6 +117,7 @@ mod tests {
             },
             Part::You {
                 text: "Thanks".to_owned(),
+                pictures: Vec::new(),
             },
         ]
     }

@@ -820,16 +820,38 @@ public struct Part: Decodable, Equatable, Sendable {
     /// What the agent said's code blocks in their colours, each by its source, when this device
     /// said what it draws code on.
     public var code: [SaidCode]?
+    /// What the person asked without the names of the `pictures`, which `text` has among its words.
+    public var words: String?
+    /// The pictures the person sent with it.
+    public var pictures: [SentPicture]?
 
     public init(
         part: String, text: String? = nil, steps: [String]? = nil, agents: [Sub]? = nil,
-        code: [SaidCode]? = nil
+        code: [SaidCode]? = nil, words: String? = nil, pictures: [SentPicture]? = nil
     ) {
         self.part = part
         self.text = text
         self.steps = steps
         self.agents = agents
         self.code = code
+        self.words = words
+        self.pictures = pictures
+    }
+}
+
+/// A picture the person sent: the path it is read by, whole, or small as its picture 0; what its
+/// file was called; and its size in pixels.
+public struct SentPicture: Decodable, Equatable, Sendable {
+    public var file: String
+    public var name: String
+    public var width: Int
+    public var height: Int
+
+    public init(file: String, name: String, width: Int, height: Int) {
+        self.file = file
+        self.name = name
+        self.width = width
+        self.height = height
     }
 }
 

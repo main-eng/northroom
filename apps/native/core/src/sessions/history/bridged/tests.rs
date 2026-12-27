@@ -1,4 +1,6 @@
-use super::super::{Account, Kind, Limit, Live, Part, Reading, Role, Stands, Takes, Wants, Way};
+use super::super::{
+    Account, Kind, Limit, Live, Part, Picture, Reading, Role, Stands, Takes, Wants, Way,
+};
 use northroom_bridge::log::{self, Log};
 use serde_json::{json, Value};
 
@@ -38,6 +40,19 @@ fn step(id: &str, title: &str) -> Value {
 fn you(text: &str) -> Part {
     Part::You {
         text: text.to_owned(),
+        pictures: Vec::new(),
+    }
+}
+
+/// What the person said with `pictures`, each by its path and its name.
+fn sent(text: &str, pictures: &[(&str, &str)]) -> Part {
+    let picture = |(path, name): &(&str, &str)| Picture {
+        path: (*path).to_owned(),
+        name: (*name).to_owned(),
+    };
+    Part::You {
+        text: text.to_owned(),
+        pictures: pictures.iter().map(picture).collect(),
     }
 }
 
@@ -83,7 +98,10 @@ fn a_log_reads_as_what_was_said_and_done() {
     assert_eq!(
         reading.parts(),
         [
-            you("What is in these?\n\na shot.png, notes.md"),
+            sent(
+                "What is in these?\n\nnotes.md",
+                &[("/tmp/a shot.png", "a shot.png")]
+            ),
             Part::Said {
                 text: "Let me look.".to_owned()
             },
@@ -700,6 +718,101 @@ fn an_earlier_conversation_is_offered_and_read_from_where_it_is_taken_up() {
                 text: "Found.".to_owned()
             },
         ]
+    );
+}
+
+#[test]
+fn pictures_sent_are_read_from_what_the_bridge_kept_of_them_and_named_to_a_device() {
+    let (folder, mut log) = kept();
+    log.sent(&prompt(
+        3,
+        json!([
+            // The bridge's own copy, which stays when the file it was sent from is gone.
+            { "type": "image", "uri": "file:///tmp/a.png", "kept": "/kept/100% mine/1f.png" },
+            // One the agent is given only as a file is a picture all the same; a page is not.
+            { "type": "resource_link", "uri": "file:///tmp/B.HEIC", "name": "B.HEIC" },
+            { "type": "resource_link", "uri": "file:///tmp/plan.html", "name": "plan.html" },
+        ]),
+    ));
+    let pictures = [
+        ("/kept/100% mine/1f.png", "a.png"),
+        ("/tmp/B.HEIC", "B.HEIC"),
+    ];
+    log.sent(&prompt(
+        4,
+        json!([{ "type": "image", "uri": "file:///tmp/a.png", "kept": "/kept/1f.png" }]),
+    ));
+    let reading = reading(&folder);
+    assert_eq!(
+        reading.parts(),
+        [
+            sent("plan.html", &pictures),
+            sent("", &[("/kept/1f.png", "a.png")])
+        ]
+    );
+    let as_words: Vec<Part> = reading
+        .parts()
+        .iter()
+        .cloned()
+        .map(Part::in_words)
+        .collect();
+    assert_eq!(as_words, [you("plan.html\n\na.png, B.HEIC"), you("a.png")]);
+}
+
+#[test]
+fn a_step_that_failed_says_so_whatever_it_is_called_after() {
+    let (folder, mut log) = kept();
+    log.got(&step("t1", "Terminal"));
+    log.got(&step("t2", "Read notes.md"));
+    let more = |id: &str, says: Value| {
+        let mut whole = json!({ "sessionUpdate": "tool_call_update", "toolCallId": id });
+        whole
+            .as_object_mut()
+            .expect("an object")
+            .extend(says.as_object().expect("an object").clone());
+        update(whole)
+    };
+    log.got(&more(
+        "t1",
+        json!({ "title": "ls gone", "status": "failed" }),
+    ));
+    log.got(&more("t1", json!({ "status": "failed" })));
+    log.got(&more("t2", json!({ "status": "completed" })));
+    // One that began failed says so too.
+    log.got(&update(json!({ "sessionUpdate": "tool_call",
+        "toolCallId": "t3", "title": "Fetch", "status": "failed" })));
+    let mut reading = reading(&folder);
+    assert_eq!(
+        reading.parts(),
+        [did(&["Failed: ls gone", "Read notes.md", "Failed: Fetch"])]
+    );
+    log.got(&more("t1", json!({ "title": "ls gone/away" })));
+    reading.catch_up();
+    assert_eq!(
+        reading.parts(),
+        [did(&[
+            "Failed: ls gone/away",
+            "Read notes.md",
+            "Failed: Fetch"
+        ])]
+    );
+}
+
+#[test]
+fn a_step_holds_the_picture_it_gave_by_the_file_kept_of_it() {
+    let (folder, mut log) = kept();
+    log.got(&step("t1", "Read shot.png"));
+    log.got(&update(
+        json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "content": [
+            { "type": "content", "content": { "type": "text", "text": "A shot" } },
+            { "type": "content", "content": { "type": "image", "mimeType": "image/png",
+                "kept": "/Application Support/(a) 100%/1f.png" } },
+        ] }),
+    ));
+    // Written so that nothing in the path is a mark of Markdown's, and read back whole.
+    assert_eq!(
+        reading(&folder).held_by(0, 0).as_deref(),
+        Some("A shot\n\n![](/Application%20Support/%28a%29%20100%25/1f.png)")
     );
 }
 

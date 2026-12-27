@@ -29,6 +29,7 @@ pub mod logs;
 pub mod notice;
 pub mod pages;
 pub mod pairing;
+pub mod pictures;
 pub mod protocol;
 pub mod reach;
 pub mod review;

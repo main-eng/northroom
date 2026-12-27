@@ -1,11 +1,11 @@
 //! What a conversation's parts draw (ADR-0001): each part as marks from its own top left
 //! corner, in a column as wide as it is given. What the person asked is in a bubble at the
-//! right, what the agent said is its Markdown laid out as a page lays out blocks
-//! (`page::layout::lay_out_shown`), a paragraph of pictures and films it names by a path on this
-//! computer drawn as those pictures and films (`pieces`), with the buttons that judge it under
-//! the receipt the agent hands in last (`Verdict`), and what it did between is a line, or a line
-//! a step once opened. Under them, where the next thing is said: the message box
-//! (`message_box`).
+//! right, under the pictures they sent with it (`sent`), what the agent said is its Markdown
+//! laid out as a page lays out blocks (`page::layout::lay_out_shown`), a paragraph of pictures
+//! and films it names by a path on this computer drawn as those pictures and films (`pieces`),
+//! with the buttons that judge it under the receipt the agent hands in last (`Verdict`), and
+//! what it did between is a line, or a line a step once opened. Under them, where the next thing
+//! is said: the message box (`message_box`).
 
 mod agents;
 
@@ -22,7 +22,7 @@ use crate::page::layout::{
 };
 use crate::page::media::{decode_uri_component, picture_drawn_size, ImageShows};
 use crate::page::{BlockKind, Page};
-use crate::sessions::history::Part;
+use crate::sessions::history::{with_names, Part, Picture};
 use crate::strings;
 use crate::terminal::files::Files;
 use crate::theme::Token;
@@ -30,7 +30,7 @@ use crate::workspace::{media_of_extension, Media};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The body type, as a page's: its size and its line.
 const BODY: (f64, f64) = (15.0, 24.0);
@@ -48,6 +48,16 @@ const ASKED_WHOLE_MOST: usize = 1600;
 const ASKED_FOLDED: usize = 800;
 /// The room between what was said and the line under it that shows it all, or less again.
 const ASKED_MORE_OVER: f64 = 4.0;
+/// The pictures the person sent, over the bubble of what they asked with them (`sent`): how
+/// wide and how tall one alone is at most, and each of several, large enough to tell which was
+/// sent and small enough that the words stay in view, since a press shows it large; the least a
+/// side of a long one is; how many pixels a side each is read at; and the room between two and
+/// over the bubble.
+const SENT_ALONE: (f64, f64) = (320.0, 200.0);
+const SENT_EACH: (f64, f64) = (240.0, 120.0);
+const SENT_LEAST: f64 = 48.0;
+pub(super) const SENT_PIXELS: u32 = 1024;
+const SENT_APART: f64 = 8.0;
 /// The room under what was asked or said, and under steps.
 const UNDER: f64 = 16.0;
 const UNDER_STEPS: f64 = 10.0;
@@ -184,8 +194,8 @@ pub struct Laid {
     /// Where what the agent said last in a turn has the button that copies the whole answer
     /// (`select::answer`): its square, under the words. None for any other part.
     pub answer: Option<Frame>,
-    /// The pictures and films drawn in it (`pieces`), each by where it is drawn and its file:
-    /// a press on one opens the file in a tab of its own (`hit::Target::Opens`).
+    /// The pictures and films drawn in it (`pieces`, `sent`), each by where it is drawn and its
+    /// file: a press on one opens the file (`hit::Target::Opens`).
     pub files: Vec<(Frame, String)>,
     /// Under a receipt the agent handed in last, while it waits on the person, the buttons
     /// that judge it. None for any other part.
@@ -471,7 +481,7 @@ pub fn lay_out(
     measure: &mut Measure,
 ) -> Laid {
     match part {
-        Part::You { text } => asked(text, opened.listed, (width, language), measure),
+        Part::You { text, pictures } => asked((text, pictures), opened, (width, language), measure),
         Part::Said { text } => said(text, opened, (width, language), measure),
         Part::Did { steps } => did(steps, opened, width, language, measure),
         // Listed, the agents each have a line under the one that stands for them.
@@ -501,10 +511,36 @@ fn beginning(text: &str) -> String {
     format!("{}…", begins[..whole.unwrap_or(end)].trim_end())
 }
 
-/// What the person asked, as they typed it: in a bubble as wide as its longest line, at the
-/// column's right. Said at length, it is how it begins unless it shows `whole`, over a line
-/// a press on changes that.
-fn asked(text: &str, whole: bool, (width, language): (f64, &str), measure: &mut Measure) -> Laid {
+/// What the person asked, as they typed it, under the `pictures` they sent with it: in a bubble
+/// as wide as its longest line, at the column's right. A picture that can't be read is its name
+/// under their words, and with no words at all there is no bubble. Said at length, it is how it
+/// begins unless all of it is `listed`, over a line a press on changes that.
+fn asked(
+    (text, pictures): (&str, &[Picture]),
+    opened: &Opened,
+    (width, language): (f64, &str),
+    measure: &mut Measure,
+) -> Laid {
+    let (over, unread) = sent(pictures, &opened.files, width);
+    let text = &with_names(text, unread.into_iter());
+    if text.is_empty() {
+        return Laid {
+            marks: over.marks,
+            links: Vec::new(),
+            steps: Vec::new(),
+            codes: Vec::new(),
+            answer: None,
+            files: over.files,
+            verdict: None,
+            waits: over.waits,
+            height: over.end + UNDER,
+        };
+    }
+    let begin = match over.marks.is_empty() {
+        true => 0.0,
+        false => over.end + SENT_APART,
+    };
+    let whole = opened.listed;
     let folds = text.len() > ASKED_WHOLE_MOST;
     let begins = (folds && !whole).then(|| beginning(text));
     let text = begins.as_deref().unwrap_or(text);
@@ -514,7 +550,7 @@ fn asked(text: &str, whole: bool, (width, language): (f64, &str), measure: &mut 
     let most = (width * ASKED_SHARE - side * 2.0).max(0.0);
     let mut words = Words {
         x: 0.0,
-        top: above,
+        top: begin + above,
         width: most,
         wraps: true,
         line_height: line,
@@ -530,7 +566,7 @@ fn asked(text: &str, whole: bool, (width, language): (f64, &str), measure: &mut 
     let height = measured.lines as f64 * line;
     let bubble = frame(
         words.x - side,
-        0.0,
+        begin,
         words.width + side * 2.0,
         height + above * 2.0,
     );
@@ -541,7 +577,7 @@ fn asked(text: &str, whole: bool, (width, language): (f64, &str), measure: &mut 
     };
     let bounds = frame(words.x, words.top, words.width, height);
     let mut marks = vec![(ground, bubble), (Mark::PageWords(words), bounds)];
-    let mut height = bubble.height;
+    let mut height = begin + bubble.height;
     if folds {
         let key = if whole {
             strings::key::SESSIONS_AGENT_SHOW_LESS
@@ -554,17 +590,101 @@ fn asked(text: &str, whole: bool, (width, language): (f64, &str), measure: &mut 
         marks.push(step_line(more, (bounds.x, top), bounds.width));
         height = top + STEP.1;
     }
+    // The bubble stays the first mark: the button that edits the words is beside it.
+    marks.extend(over.marks);
     Laid {
         marks,
         links: Vec::new(),
         steps: Vec::new(),
         codes: Vec::new(),
         answer: None,
-        files: Vec::new(),
+        files: over.files,
         verdict: None,
-        waits: false,
+        waits: over.waits,
         height: height + UNDER,
     }
+}
+
+/// The `pictures` the person sent, from the top of a column `width` wide: each at its own shape,
+/// no larger than it is, in rows that end at the column's right, are no wider than a bubble and
+/// have one height, so pictures of any shapes stand on one line. And the names of those that
+/// can't be read, one that is on its way from another computer among them until it is here.
+fn sent<'a>(pictures: &'a [Picture], files: &Files, width: f64) -> (Drawn, Vec<&'a str>) {
+    let mut drawn = Drawn::at(0.0);
+    let mut unread = Vec::new();
+    let mut read = Vec::new();
+    for picture in pictures {
+        match picture_at(Path::new(&picture.path), files, &mut drawn.waits) {
+            Some((path, size, _)) => read.push((path, size)),
+            None => unread.push(picture.name.as_str()),
+        }
+    }
+    let most = width * ASKED_SHARE;
+    let (widest, tallest) = match read.len() {
+        1 => SENT_ALONE,
+        _ => SENT_EACH,
+    };
+    let sized = read.into_iter().map(|(path, size)| {
+        let size = fitted(size, (widest.min(most), tallest));
+        (path, size)
+    });
+    for row in rows(sized, most) {
+        let top = match drawn.marks.is_empty() {
+            true => 0.0,
+            false => drawn.end + SENT_APART,
+        };
+        let foot = row
+            .iter()
+            .fold(top, |foot, (_, (_, tall))| foot.max(top + tall));
+        let mut right = width;
+        for (path, (wide, tall)) in row.into_iter().rev() {
+            let shown = frame(right - wide, foot - tall, wide, tall);
+            let mark = Mark::PictureAt {
+                frame: shown,
+                path: path.clone(),
+                pixels: SENT_PIXELS,
+                radius: PICTURE_RADIUS,
+            };
+            drawn.marks.extend(framed(mark, shown));
+            drawn.files.push((shown, path));
+            right -= wide + SENT_APART;
+        }
+        drawn.end = foot;
+    }
+    (drawn, unread)
+}
+
+/// A picture's path and how large it is drawn.
+type Sized = (String, (f64, f64));
+
+/// The `pictures` in rows no wider than `most`, each row holding as many as it can.
+fn rows(pictures: impl Iterator<Item = Sized>, most: f64) -> Vec<Vec<Sized>> {
+    let mut rows: Vec<Vec<Sized>> = Vec::new();
+    let mut taken = 0.0;
+    for picture in pictures {
+        let (wide, _) = picture.1;
+        match rows.last_mut() {
+            Some(row) if taken + SENT_APART + wide <= most => {
+                taken += SENT_APART + wide;
+                row.push(picture);
+            }
+            _ => {
+                taken = wide;
+                rows.push(vec![picture]);
+            }
+        }
+    }
+    rows
+}
+
+/// How large a picture of `size` pixels is drawn to be at most so wide and so tall: at its own
+/// shape and no larger than it is. One so long that it would be a sliver (a whole page's
+/// screenshot) is wider than its shape, and shows its middle.
+fn fitted((wide, tall): (u32, u32), (widest, tallest): (f64, f64)) -> (f64, f64) {
+    let (wide, tall) = (f64::from(wide), f64::from(tall));
+    let scale = 1.0_f64.min(widest / wide).min(tallest / tall);
+    let drawn = |side: f64, most: f64| (side * scale).max(SENT_LEAST.min(side)).min(most);
+    (drawn(wide, widest), drawn(tall, tallest))
 }
 
 /// What the agent said: its Markdown as blocks, across the column, with each paragraph that
@@ -578,27 +698,9 @@ fn said(
     (width, language): (f64, &str),
     measure: &mut Measure,
 ) -> Laid {
-    let mut drawn = Drawn {
-        marks: Vec::new(),
-        links: Vec::new(),
-        codes: Vec::new(),
-        end: 0.0,
-    };
-    let mut files = Vec::new();
-    let mut waits = false;
-    for piece in pieces(text, &opened.files, &mut waits) {
-        let top = match drawn.marks.is_empty() {
-            true => 0.0,
-            false => drawn.end + PICTURES_OVER,
-        };
-        let next = match piece {
-            Piece::Words(words) => markdown(words, (0.0, top), width, opened, language, measure),
-            Piece::Pictures(pictures) => pictures_drawn(&pictures, top, width, &mut files),
-        };
-        drawn.follow(next);
-    }
+    let mut drawn = written(text, (0.0, 0.0), opened, (width, language), measure);
     let words = drawn.end;
-    let verdict = (opened.awaits && !files.is_empty())
+    let verdict = (opened.awaits && !drawn.files.is_empty())
         .then(|| verdict_row(words + VERDICT_OVER, language, measure, &mut drawn.marks));
     let (answer, height) = answer_row(opened.answer, words, verdict);
     Laid {
@@ -607,11 +709,35 @@ fn said(
         steps: Vec::new(),
         codes: drawn.codes,
         answer,
-        files,
+        files: drawn.files,
         verdict,
-        waits,
+        waits: drawn.waits,
         height,
     }
+}
+
+/// The Markdown `text` in a column `width` wide from `top` down, `side` kept clear at either
+/// side of it: its blocks, and each paragraph of pictures on this computer as those (`pieces`).
+fn written(
+    text: &str,
+    (side, top): (f64, f64),
+    opened: &Opened,
+    (width, language): (f64, &str),
+    measure: &mut Measure,
+) -> Drawn {
+    let mut drawn = Drawn::at(top);
+    for piece in pieces(text, &opened.files, &mut drawn.waits) {
+        let top = match drawn.marks.is_empty() {
+            true => top,
+            false => drawn.end + PICTURES_OVER,
+        };
+        let next = match piece {
+            Piece::Words(words) => markdown(words, (side, top), width, opened, language, measure),
+            Piece::Pictures(pictures) => pictures_drawn(&pictures, (side, top), width),
+        };
+        drawn.follow(next);
+    }
+    drawn
 }
 
 /// Where the button that copies the answer goes under words that end at `words`, when what was
@@ -901,9 +1027,7 @@ impl Gathering {
 }
 
 /// The picture or film `source` names, if it is a path on this computer (`/…`, `~/…`, or a
-/// `file://` address, escaped or not) that the platform reads as a picture, or plays as a film
-/// by its name and its stream; with its size in pixels, and whether it is a film. `waits` is set
-/// for one that is on its way here from another computer.
+/// `file://` address, escaped or not) to one (`picture_at`).
 fn media_here(source: &str, files: &Files, waits: &mut bool) -> Option<(String, (u32, u32), bool)> {
     let source = source.strip_prefix("file://").unwrap_or(source);
     let source = decode_uri_component(source).unwrap_or_else(|| source.to_owned());
@@ -911,13 +1035,20 @@ fn media_here(source: &str, files: &Files, waits: &mut bool) -> Option<(String, 
         Some(rest) => files.home()?.join(rest),
         None => PathBuf::from(&source),
     };
+    picture_at(&path, files, waits)
+}
+
+/// The file at `path`, one of `files`, if the platform reads it as a picture, or plays it as a
+/// film by its name and its stream: where it is here, its size in pixels, and whether it is a
+/// film. `waits` is set for one that is on its way here from another computer.
+fn picture_at(path: &Path, files: &Files, waits: &mut bool) -> Option<(String, (u32, u32), bool)> {
     // One from another computer begins with `/`, which is no whole path to Windows.
     if !path.has_root() {
         return None;
     }
     let ending = path.extension()?.to_string_lossy().to_lowercase();
     let film = media_of_extension(&ending) == Some(Media::Video);
-    let path = files.read(&path).inspect_err(|_| *waits = true).ok()?;
+    let path = files.read(path).inspect_err(|_| *waits = true).ok()?;
     let size = match film {
         true => crate::media::probe_once(&path).dimensions?,
         false => crate::media::picture_size_once(&path)?,
@@ -925,42 +1056,41 @@ fn media_here(source: &str, files: &Files, waits: &mut bool) -> Option<(String, 
     Some((path.to_string_lossy().into_owned(), size, film))
 }
 
-/// What `pictures` draw in a column `width` wide, the first row `top` down
-/// (`pictures_marks`), with each one's frame and file pushed onto `files`.
-fn pictures_drawn(
-    pictures: &[Pictured],
-    top: f64,
-    width: f64,
-    files: &mut Vec<(Frame, String)>,
-) -> Drawn {
-    let (marks, end) = pictures_marks(pictures, top, width);
-    files.extend(marks.iter().filter_map(|(mark, _)| match mark {
+/// What `pictures` draw in a column `width` wide, the first row `top` down, `side` kept clear
+/// at either side of them (`pictures_marks`), with each one's frame and file.
+fn pictures_drawn(pictures: &[Pictured], (side, top): (f64, f64), width: f64) -> Drawn {
+    let (marks, end) = pictures_marks(pictures, (side, top), width);
+    let files = marks.iter().filter_map(|(mark, _)| match mark {
         Mark::PictureAt { frame, path, .. } | Mark::FilmAt { frame, path, .. } => {
             Some((*frame, path.clone()))
         }
         _ => None,
-    }));
+    });
     Drawn {
+        files: files.collect(),
         marks,
-        links: Vec::new(),
-        codes: Vec::new(),
-        end,
+        ..Drawn::at(end)
     }
 }
 
-/// What `pictures` draw in a column `width` wide, the first row `top` down: two to a row, so
-/// a picture or film before a change stands beside the one after it, or one alone across the
-/// column; each on a ground, with its words under it. And where the last row ends.
-fn pictures_marks(pictures: &[Pictured], top: f64, width: f64) -> (Vec<(Mark, Frame)>, f64) {
+/// What `pictures` draw in a column `width` wide, the first row `top` down, `side` kept clear at
+/// either side of them: two to a row, so a picture or film before a change stands beside the one
+/// after it, or one alone across the column; each on a ground, with its words under it. And
+/// where the last row ends.
+fn pictures_marks(
+    pictures: &[Pictured],
+    (side, top): (f64, f64),
+    width: f64,
+) -> (Vec<(Mark, Frame)>, f64) {
     let across = PICTURES_ACROSS.min(pictures.len()).max(1);
-    let gaps = PICTURES_APART * (across - 1) as f64;
+    let gaps = side * 2.0 + PICTURES_APART * (across - 1) as f64;
     let cell = ((width - gaps) / across as f64).max(0.0);
-    let mut marks = Vec::with_capacity(pictures.len() * 3);
+    let mut marks = Vec::with_capacity(pictures.len() * 4);
     let mut end = top;
     for row in pictures.chunks(across) {
         let row_top = if end > top { end + PICTURES_APART } else { top };
         for (column, picture) in row.iter().enumerate() {
-            let x = column as f64 * (cell + PICTURES_APART);
+            let x = side + column as f64 * (cell + PICTURES_APART);
             end = end.max(picture_marks(picture, (x, row_top), cell, &mut marks));
         }
     }
@@ -978,11 +1108,6 @@ fn picture_marks(
 ) -> f64 {
     let (width, height) = picture_drawn_size(picture.size, cell);
     let shown = frame(x, top, width, height);
-    let ground = Mark::Fill {
-        frame: shown,
-        radius: PICTURE_RADIUS,
-        ink: Ink::of(Token::Muted),
-    };
     let path = picture.path.clone();
     let drawn = match picture.film {
         true => Mark::FilmAt {
@@ -998,8 +1123,7 @@ fn picture_marks(
             radius: PICTURE_RADIUS,
         },
     };
-    marks.push((ground, shown));
-    marks.push((drawn, shown));
+    marks.extend(framed(drawn, shown));
     if picture.caption.is_empty() {
         return top + height;
     }
@@ -1008,16 +1132,56 @@ fn picture_marks(
     words + STEP.1
 }
 
+/// The `picture` or film `shown` there, on the ground that shows through a clear one, and with a
+/// faint line just inside its edge: a screenshot is often as white, or as dark, as the page.
+fn framed(picture: Mark, shown: Frame) -> [(Mark, Frame); 3] {
+    let ground = Mark::Fill {
+        frame: shown,
+        radius: PICTURE_RADIUS,
+        ink: Ink::of(Token::Muted),
+    };
+    let edge = Mark::Stroke {
+        frame: frame(
+            shown.x + 0.5,
+            shown.y + 0.5,
+            shown.width - 1.0,
+            shown.height - 1.0,
+        ),
+        radius: PICTURE_RADIUS - 0.5,
+        ink: Ink {
+            paint: Token::Foreground.into(),
+            opacity: 0.12,
+        },
+        width: 1.0,
+    };
+    [ground, picture, edge].map(|mark| (mark, shown))
+}
+
 /// Markdown laid out as it is drawn at rest: its marks, its links among them, its code blocks,
-/// and where its last block ends.
+/// its pictures and films by where each is drawn and its file, whether one is on its way from
+/// another computer, and where its last block ends.
 struct Drawn {
     marks: Vec<(Mark, Frame)>,
     links: Vec<Linked>,
     codes: Vec<Code>,
+    files: Vec<(Frame, String)>,
+    waits: bool,
     end: f64,
 }
 
 impl Drawn {
+    /// Nothing drawn yet, `end` down.
+    fn at(end: f64) -> Self {
+        Self {
+            marks: Vec::new(),
+            links: Vec::new(),
+            codes: Vec::new(),
+            files: Vec::new(),
+            waits: false,
+            end,
+        }
+    }
+
     /// Puts `next`, laid out under what is drawn, after it: its marks, and its links and code
     /// blocks by the new places of their marks.
     fn follow(&mut self, next: Drawn) {
@@ -1032,6 +1196,8 @@ impl Drawn {
             ..code
         }));
         self.marks.extend(next.marks);
+        self.files.extend(next.files);
+        self.waits |= next.waits;
         self.end = next.end;
     }
 }
@@ -1168,7 +1334,7 @@ fn markdown(
         marks,
         links,
         codes,
-        end,
+        ..Drawn::at(end)
     }
 }
 
@@ -1239,7 +1405,7 @@ fn step_line(text: String, (x, top): (f64, f64), width: f64) -> (Mark, Frame) {
 
 /// What the agent did: one line that counts the steps and names the last; or, listed or
 /// when there is only one, a line a step, with what a step holds under its line while that
-/// shows.
+/// shows, a picture it gave drawn there.
 fn did(
     steps: &[String],
     opened: &Opened,
@@ -1261,42 +1427,34 @@ fn did(
             height: line + UNDER_STEPS,
         };
     }
-    let mut marks = Vec::with_capacity(steps.len());
+    let mut drawn = Drawn::at(0.0);
     let mut stepped = Vec::with_capacity(steps.len());
-    let mut codes = Vec::new();
-    let mut top = 0.0;
     for (at, text) in steps.iter().enumerate() {
         let holds = opened.holds.get(&at);
         stepped.push(Stepped {
-            mark: marks.len(),
+            mark: drawn.marks.len(),
             holds: holds.is_some(),
         });
-        marks.push(step_line(text.clone(), (0.0, top), width));
-        top += line;
+        let line_of = step_line(text.clone(), (0.0, drawn.end), width);
+        drawn.marks.push(line_of);
+        drawn.end += line;
         if let Some(Some(held)) = holds {
-            let under = (HELD_SIDE, top + HELD_OVER);
-            let drawn = markdown(held, under, width, opened, language, measure);
-            top = drawn.end + HELD_UNDER;
-            // Its marks follow those before them: a code block's places move on with them.
-            let before = marks.len();
-            codes.extend(drawn.codes.into_iter().map(|code| Code {
-                words: code.words.start + before..code.words.end + before,
-                knob: code.knob.map(|knob| knob + before),
-                ..code
-            }));
-            marks.extend(drawn.marks);
+            let under = (HELD_SIDE, drawn.end + HELD_OVER);
+            drawn.follow(written(held, under, opened, (width, language), measure));
+            drawn.end += HELD_UNDER;
         }
     }
     Laid {
-        marks,
+        marks: drawn.marks,
+        // A press on what a step holds opens a picture in it and nothing else.
         links: Vec::new(),
         steps: stepped,
-        codes,
+        codes: drawn.codes,
         answer: None,
-        files: Vec::new(),
+        files: drawn.files,
         verdict: None,
-        waits: false,
-        height: top + UNDER_STEPS,
+        waits: drawn.waits,
+        height: drawn.end + UNDER_STEPS,
     }
 }
 
@@ -1941,9 +2099,11 @@ mod tests {
         };
         let short = Part::You {
             text: "word ".repeat(ASKED_WHOLE_MOST / 5),
+            pictures: Vec::new(),
         };
         let long = Part::You {
             text: "wörd ".repeat(ASKED_WHOLE_MOST),
+            pictures: Vec::new(),
         };
         let shown = |part: &Part, whole: bool| {
             lay_out(part, &Opened::plainly(whole), 700.0, "en", &mut measure)
@@ -2022,6 +2182,7 @@ mod tests {
     fn what_was_asked_is_edited_from_a_button_at_its_left_and_a_line_over_the_box_says_so() {
         let asked = Part::You {
             text: "Sort the receipts".to_owned(),
+            pictures: Vec::new(),
         };
         let laid = lay_out(&asked, &Opened::plainly(false), 600.0, "en", &mut measure);
         let bubble = laid.marks[0].1;
@@ -2313,6 +2474,7 @@ mod tests {
         let short = laid(
             &Part::You {
                 text: "Sort the receipts".to_owned(),
+                pictures: Vec::new(),
             },
             false,
         );
@@ -2331,6 +2493,7 @@ mod tests {
         let long = laid(
             &Part::You {
                 text: format!("{}\nand one more line", "Sort every receipt. ".repeat(12)),
+                pictures: Vec::new(),
             },
             false,
         );
@@ -2361,6 +2524,7 @@ mod tests {
         // What ends a turn: words of the agent's with nothing after them, or the person's.
         let you = Part::You {
             text: "Go".to_owned(),
+            pictures: Vec::new(),
         };
         let did = Part::Did {
             steps: vec!["Read notes.md".to_owned()],
@@ -2402,6 +2566,7 @@ mod tests {
         // What the person asked shows as typed: it holds no code blocks.
         let asked = Part::You {
             text: "```\nnot code\n```".to_owned(),
+            pictures: Vec::new(),
         };
         assert!(laid(&asked, false).codes.is_empty());
     }
@@ -2737,6 +2902,147 @@ mod tests {
         // Their words are under each, and the answer's row under the last words.
         assert_eq!(lines_in(&said), ["Before", "After"]);
         assert!(said.answer.expect("the answer's row").y > tests);
+    }
+
+    /// What the person asked, with the files at these `paths` sent as pictures.
+    fn sent_with(text: &str, paths: &[&std::path::Path]) -> Part {
+        let picture = |path: &&std::path::Path| Picture {
+            path: path.display().to_string(),
+            name: path
+                .file_name()
+                .expect("a name")
+                .to_string_lossy()
+                .into_owned(),
+        };
+        Part::You {
+            text: text.to_owned(),
+            pictures: paths.iter().map(picture).collect(),
+        }
+    }
+
+    #[test]
+    fn pictures_the_person_sent_stand_over_their_words_at_the_right_and_open() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (wide, tall) = (folder.path().join("a.png"), folder.path().join("b.png"));
+        std::fs::write(&wide, WIDE_PNG).expect("wide");
+        std::fs::write(&tall, TALL_PNG).expect("tall");
+        let asked = sent_with("Why is this cut off?", &[&wide, &tall]);
+        let shown = laid(&asked, false);
+        let drawn = pictures_in(&shown);
+        let (first, second) = (drawn[0].1, drawn[1].1);
+        // The last of the row ends where the bubble does, each at its own shape and size.
+        let mut across = [first, second];
+        across.sort_by(|one, other| one.x.total_cmp(&other.x));
+        assert_eq!((across[0].width, across[0].height), (40.0, 20.0));
+        assert_eq!((across[1].width, across[1].height), (20.0, 40.0));
+        assert_eq!(across[0].y, 20.0, "they stand on one line, over the bubble");
+        assert_eq!(across[0].x + 40.0 + SENT_APART, across[1].x);
+        assert_eq!(across[1].x + 20.0, 600.0);
+        // The bubble is under them, first among the marks, and the words are in it.
+        let (_, bubble) = shown.marks[0];
+        assert_eq!(bubble.y, 40.0 + SENT_APART);
+        assert_eq!(bubble.x + bubble.width, 600.0);
+        assert_eq!(texts_in(&shown), ["Why is this cut off?"]);
+        assert_eq!(shown.height, bubble.y + bubble.height + UNDER);
+        let edit = edit_button(&shown).expect("room for the button");
+        assert_eq!(
+            edit.y + COPY / 2.0,
+            bubble.y + ASKED_IN.1 + BODY.1 / 2.0,
+            "the button is level with the words"
+        );
+        // A press on one opens its file; its name is nowhere, since it shows.
+        for (path, frame) in &drawn {
+            let on = (frame.x + 2.0, frame.y + 2.0);
+            let pressed = crate::sessions::conversation::hit::target(&asked, &shown, on.0, on.1);
+            assert_eq!(
+                pressed,
+                Some(crate::sessions::conversation::hit::Target::Opens(
+                    path.clone()
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn pictures_sent_alone_have_no_bubble_and_one_that_is_gone_is_its_name() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (here, gone) = (folder.path().join("a.png"), folder.path().join("gone.png"));
+        std::fs::write(&here, WIDE_PNG).expect("here");
+        let alone = laid(&sent_with("", &[&here]), false);
+        assert_eq!(pictures_in(&alone).len(), 1);
+        assert!(words_of(&alone).is_empty());
+        assert_eq!(alone.height, 20.0 + UNDER);
+        let both = laid(&sent_with("Look", &[&here, &gone]), false);
+        assert_eq!(pictures_in(&both).len(), 1);
+        assert_eq!(texts_in(&both), ["Look\n\ngone.png"]);
+        let lost = laid(&sent_with("", &[&gone]), false);
+        assert_eq!(texts_in(&lost), ["gone.png"]);
+        assert_eq!(lost.marks[0].1.y, 0.0);
+    }
+
+    #[test]
+    fn a_picture_sent_is_fitted_and_many_go_on_in_rows() {
+        // A screenshot across a wide screen, and one of a phone: whole, and never enlarged.
+        assert_eq!(fitted((2560, 1600), SENT_ALONE), (320.0, 200.0));
+        assert_eq!(fitted((1200, 2400), SENT_ALONE), (100.0, 200.0));
+        assert_eq!(fitted((40, 20), SENT_ALONE), (40.0, 20.0));
+        // Several are as tall as each other, whatever their shapes.
+        assert_eq!(fitted((2560, 1600), SENT_EACH), (192.0, 120.0));
+        assert_eq!(fitted((1200, 2400), SENT_EACH), (60.0, 120.0));
+        // A whole page's screenshot is no sliver, and one no wider than that is its own width.
+        assert_eq!(fitted((1000, 20_000), SENT_ALONE), (SENT_LEAST, 200.0));
+        assert_eq!(fitted((30, 6000), SENT_ALONE), (30.0, 200.0));
+        // A phone's screenshot is whole, beside others too.
+        let (wide, tall) = fitted((1179, 2556), SENT_EACH);
+        assert!(tall == 120.0 && (wide - 55.4).abs() < 0.1, "{wide}");
+        let folder = tempfile::tempdir().expect("folder");
+        let shot = folder.path().join("a.png");
+        std::fs::write(&shot, WIDE_PNG).expect("a picture");
+        // 480 across a column of 600 hold ten of 40 and the room between them, not eleven.
+        let shown = laid(&sent_with("", &[shot.as_path(); 11]), false);
+        let mut rows: Vec<f64> = pictures_in(&shown).iter().map(|(_, at)| at.y).collect();
+        rows.sort_by(f64::total_cmp);
+        assert_eq!(rows[..10], [0.0; 10]);
+        assert_eq!(rows[10], 20.0 + SENT_APART);
+        // In a column with no room at all nothing is wider than it, and nothing fails.
+        let part = sent_with("", &[&shot, &shot]);
+        let narrow = lay_out(&part, &Opened::plainly(false), 10.0, "en", &mut measure);
+        assert!(pictures_in(&narrow).iter().all(|(_, at)| at.width <= 8.0));
+    }
+
+    #[test]
+    fn a_picture_a_step_gave_shows_under_its_line_and_opens() {
+        use crate::sessions::conversation::hit::{target, Target};
+        let folder = tempfile::tempdir().expect("folder");
+        let shot = folder.path().join("a.png");
+        std::fs::write(&shot, WIDE_PNG).expect("a picture");
+        let steps = Part::Did {
+            steps: vec!["Read a.png".to_owned(), "Run the sums".to_owned()],
+        };
+        let held = format!("```\nread\n```\n\n![]({})", written(&shot));
+        let opened = Opened {
+            holds: [(0, Some(held)), (1, Some("```\n41\n```".to_owned()))].into(),
+            ..Opened::plainly(true)
+        };
+        let shown = lay_out(&steps, &opened, 600.0, "en", &mut measure);
+        let (path, at) = pictures_in(&shown).remove(0);
+        assert_eq!(at.x, HELD_SIDE);
+        assert_eq!(
+            target(&steps, &shown, at.x + 2.0, at.y + 2.0),
+            Some(Target::Opens(path))
+        );
+        // The step after it is under it, and its code block is still its own.
+        let (_, next) = shown.marks[shown.steps[1].mark];
+        assert!(next.y >= at.y + at.height);
+        assert_eq!(
+            target(&steps, &shown, 4.0, next.y + 4.0),
+            Some(Target::Step(1))
+        );
+        assert_eq!(shown.codes.len(), 2);
+        assert_eq!(shown.codes[1].source, "41");
+        assert!(shown.codes[1].ground.y > next.y);
+        let of_code = &shown.marks[shown.codes[1].words.start].0;
+        assert!(matches!(of_code, Mark::PageWords(_)));
     }
 
     #[test]

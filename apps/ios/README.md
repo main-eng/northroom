@@ -135,7 +135,9 @@ Use a fresh pairing link and an isolated workspace for each test. `MobileBridgeT
 `AskedTests` needs the same: it picks the lasting choice of a request and answers two questions.
 Never enable that flag with a real agent. `PhotoTests` requires the same stand-in and
 `TEST_RUNNER_NR_SAMPLE_LIBRARY=1` on a disposable simulator. Seed its library with a sample
-PNG using `xcrun simctl addmedia`. This test sends the first image to the scratch drive.
+PNG using `xcrun simctl addmedia`. This test sends the first image to the scratch drive, then
+finds it over its words and opens it. `SentPicturesTests` needs a Northroom in whose one session
+pictures were sent, and how many as `TEST_RUNNER_NR_SENT_PICTURES`.
 `ChangeTests` changes files, so give it a Northroom whose drive is a copy of the sample files
 (`NR_WORKSPACE`), never the drive you work in. `TEST_RUNNER_NR_TOUCH=0.3,0.228` is where it
 touches the document's page, as shares of the screen. `NativeViewsTests` needs the same: it

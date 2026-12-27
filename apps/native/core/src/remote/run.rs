@@ -397,21 +397,32 @@ impl AppDesk {
         Some(bytes)
     }
 
-    /// The bytes of the picture numbered `picture` on `file`'s pages.
+    /// The bytes of the picture numbered `picture` on `file`'s pages, or of `file` small when it
+    /// has no pages and is a picture itself, its only one.
     fn picture_of(&self, file: &str, picture: usize) -> Option<Arc<Vec<u8>>> {
-        let (path, version, deck) = self.deck_of(file)?;
+        let (path, version, deck) = match self.deck_of(file) {
+            Some((path, version, deck)) => (path, version, Some(deck)),
+            None => {
+                let path = path_of(file).filter(|_| picture == 0)?;
+                let version = version_of(&path)?;
+                (path, version, None)
+            }
+        };
         let mut read = self.picture.relock();
         if let Some(known) = read.as_ref() {
             if known.path == path && known.version == version && known.picture == picture {
                 return Some(Arc::clone(&known.bytes));
             }
         }
-        let bytes = match deck.pictures.get(picture)?.read(&path) {
-            Ok(bytes) => Arc::new(bytes),
-            Err(failure) => {
-                eprintln!("a phone's picture was not read: {failure}");
-                return None;
-            }
+        let bytes = match deck {
+            Some(deck) => match deck.pictures.get(picture)?.read(&path) {
+                Ok(bytes) => Arc::new(bytes),
+                Err(failure) => {
+                    eprintln!("a phone's picture was not read: {failure}");
+                    return None;
+                }
+            },
+            None => Arc::new(super::pictures::small(&path)?),
         };
         *read = Some(PictureRead {
             path,

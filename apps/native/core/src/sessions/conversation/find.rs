@@ -192,6 +192,7 @@ mod tests {
             said("The port is 80."),
             Part::You {
                 text: "And the other port?".to_owned(),
+                pictures: Vec::new(),
             },
             said("Nothing here."),
             said("Port 443, and port 8443."),

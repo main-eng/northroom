@@ -697,6 +697,49 @@ final class AskedTests: XCTestCase {
     }
 }
 
+/// The pictures a person sent from the computer, on the phone. Needs what `PairAndAnswerTests` needs,
+/// and as `TEST_RUNNER_NR_SENT_PICTURES` how many were sent in the scratch Northroom's one session.
+final class SentPicturesTests: XCTestCase {
+    @MainActor
+    func testPicturesSentOnTheComputerShowAndOpen() throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let link = given["NR_PAIR_LINK"], let url = URL(string: link),
+            let count = given["NR_SENT_PICTURES"].flatMap(Int.init)
+        else { throw XCTSkip("no pairing link or count of sent pictures given") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES"]
+        app.launch()
+        pair(with: url, in: app)
+        openInbox(in: app)
+        let session = app.cells.firstMatch
+        XCTAssertTrue(session.waitForExistence(timeout: 10))
+        session.tap()
+        let sent = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Picture '"))
+        XCTAssertTrue(sent.firstMatch.waitForExistence(timeout: 10), "what was sent shows")
+        XCTAssertEqual(sent.count, count)
+        let screen = app.windows.firstMatch.frame
+        for picture in sent.allElementsBoundByIndex { XCTAssertTrue(screen.contains(picture.frame)) }
+        sleep(2)
+        keep("1 sent")
+        sent.firstMatch.tap()
+        let close = app.buttons["Close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5), "a tap shows one large")
+        sleep(1)
+        keep("2 large")
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        keep("3 back")
+    }
+
+    @MainActor
+    private func keep(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+}
+
 #if targetEnvironment(simulator)
 /// Run only in a disposable simulator with sample images and a stand-in desktop.
 final class PhotoTests: XCTestCase {
@@ -728,13 +771,33 @@ final class PhotoTests: XCTestCase {
         XCTAssertTrue(attached.waitForExistence(timeout: 10))
         app.descendants(matching: .any)["Message"].tap()
         app.typeText("Describe the picture")
-        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        shot.name = "1 photo"
-        shot.lifetime = .keepAlways
-        add(shot)
+        keep("1 photo")
         app.buttons["Send"].tap()
         let reply = app.staticTexts.containing(NSPredicate(format: "label CONTAINS '1 pictures'")).firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 32))
+        // It stands over the words, whose bubble does not name it, and a tap shows it large.
+        let sent = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Picture '")).firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 10))
+        let words = app.staticTexts["Describe the picture"]
+        XCTAssertTrue(words.exists)
+        XCTAssertLessThan(sent.frame.maxY, words.frame.minY)
+        XCTAssertLessThan(sent.frame.height, 201)
+        sleep(2)
+        keep("2 sent")
+        sent.tap()
+        XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 5))
+        sleep(2)
+        keep("3 large")
+        app.buttons["Close"].tap()
+        XCTAssertTrue(sent.waitForExistence(timeout: 5))
+        keep("4 back")
+    }
+
+    @MainActor private func keep(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
     }
 }
 #endif

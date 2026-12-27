@@ -44,7 +44,7 @@ pub fn with_pictures(blocks: &mut Value) {
 }
 
 /// The path the `file://` `address` was made of (`address`).
-fn path_at(address: &str) -> Option<String> {
+pub fn path_at(address: &str) -> Option<String> {
     let mut left = address.strip_prefix("file://")?.bytes();
     let mut path = Vec::new();
     while let Some(byte) = left.next() {

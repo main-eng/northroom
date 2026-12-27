@@ -207,7 +207,7 @@ struct PartView: View {
 
     var body: some View {
         switch part.part {
-        case "you": Bubble(text: part.text ?? "")
+        case "you": AskedView(part: part)
         case "said":
             Said(text: part.text ?? "", code: part.code ?? [])
             ReplyFiles(text: part.text ?? "", session: session)

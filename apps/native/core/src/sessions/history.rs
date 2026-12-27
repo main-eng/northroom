@@ -47,8 +47,14 @@ const PIECE_BYTES: u64 = 4 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "part", rename_all = "kebab-case")]
 pub enum Part {
-    /// What the person asked.
-    You { text: String },
+    /// What the person asked: their words, and the names of the files they sent with them that
+    /// are not pictures; and the pictures they sent. A device is sent the pictures apart, and
+    /// their names among the words for one that draws none (`remote::protocol::SentPart`).
+    You {
+        text: String,
+        #[serde(skip)]
+        pictures: Vec<Picture>,
+    },
     /// What the agent answered, as it wrote it (Markdown).
     Said { text: String },
     /// What the agent did between its words, a step a line.
@@ -59,11 +65,38 @@ pub enum Part {
     Agents { agents: Vec<Sub> },
 }
 
+/// A picture the person sent: its path on the session's computer, and what its file was called.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub path: String,
+    pub name: String,
+}
+
 impl Part {
+    /// The part with the pictures the person sent as their names among the words, for whoever
+    /// shows words alone.
+    pub fn in_words(self) -> Self {
+        match self {
+            Self::You { text, pictures } => Self::You {
+                text: with_names(&text, pictures.iter().map(|picture| picture.name.as_str())),
+                pictures: Vec::new(),
+            },
+            other => other,
+        }
+    }
+
     /// About how many bytes the part is as a message. A part that has grown weighs more.
     pub(crate) fn weight(&self) -> usize {
         match self {
-            Self::You { text } | Self::Said { text } => text.len(),
+            // With pictures a device is sent the words twice, and each picture's name and path
+            // (`remote::protocol::SentPart`).
+            Self::You { text, pictures } => {
+                let each = pictures
+                    .iter()
+                    .map(|picture| picture.name.len() * 2 + picture.path.len() + 64);
+                text.len() * (1 + usize::from(!pictures.is_empty())) + each.sum::<usize>()
+            }
+            Self::Said { text } => text.len(),
             Self::Did { steps } => steps.iter().map(|step| step.len() + 4).sum(),
             Self::Agents { agents } => agents.iter().map(Sub::weight).sum(),
         }
@@ -417,6 +450,8 @@ pub struct Log {
     steps: BTreeMap<String, (usize, usize)>,
     /// What the steps that hold more than their line hold, by part and step.
     holds: BTreeMap<(usize, usize), HeldStep>,
+    /// The steps that failed, by part and step: each says so before what it is called.
+    failed: std::collections::BTreeSet<(usize, usize)>,
     /// The parts changed after they were first read (a step named anew or given more to
     /// hold, a list of what is to do ticked off, a row of an agent it started), each with the
     /// number of the change that last did, of the `changes` there have been.
@@ -603,7 +638,7 @@ struct Leaving {
     begun: bool,
     /// What the person said meanwhile: the bridge holds it until the other is opened, and
     /// gives it to this one when the other is not.
-    said: Vec<String>,
+    said: Vec<Part>,
 }
 
 impl Held {
@@ -853,6 +888,16 @@ fn said(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| crate::sessions::shortened(text, TEXT_MOST_CHARS))
 }
 
+/// `text` with `names` under it, as the names of files sent with words are written.
+pub(crate) fn with_names<'a>(text: &str, names: impl Iterator<Item = &'a str>) -> String {
+    let names = names.collect::<Vec<_>>().join(", ");
+    match (text.is_empty(), names.is_empty()) {
+        (_, true) => text.to_owned(),
+        (true, false) => names,
+        (false, false) => format!("{text}\n\n{names}"),
+    }
+}
+
 /// Adds a step to what the agent is doing, after its last words.
 fn did(parts: &mut Vec<Part>, step: String) {
     match parts.last_mut() {
@@ -937,7 +982,10 @@ fn claude_line(line: &serde_json::Value, held: &mut Held) {
     match kind_of(line) {
         Some("user") => {
             if let Some(text) = typed(line, content) {
-                held.log.parts.push(Part::You { text });
+                held.log.parts.push(Part::You {
+                    text,
+                    pictures: Vec::new(),
+                });
             } else if let Some(written) = content.as_str() {
                 claude_called(written, held);
             }
@@ -964,7 +1012,10 @@ fn claude_called(written: &str, held: &mut Held) {
         let given = tagged(written, "command-args").unwrap_or("");
         let text = said(&format!("{} {}", name.trim(), given.trim()));
         if let Some(text) = text.filter(|_| !held.log.parts.is_empty()) {
-            held.log.parts.push(Part::You { text });
+            held.log.parts.push(Part::You {
+                text,
+                pictures: Vec::new(),
+            });
         }
         return;
     }
@@ -1097,6 +1148,7 @@ mod tests {
     fn you(text: &str) -> Part {
         Part::You {
             text: text.to_owned(),
+            pictures: Vec::new(),
         }
     }
 

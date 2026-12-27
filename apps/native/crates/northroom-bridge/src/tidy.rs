@@ -1,7 +1,7 @@
 //! Taking out of the bridge's folder what nothing uses any more (ADR-0021): the log of a
-//! conversation no session reads again, and a version of an agent's program that no running
-//! program came from and that the one the registry lists has taken the place of. Each version is a few hundred MB, and
-//! a log of a long session tens of MB.
+//! conversation no session reads again, with its pictures, and a version of an agent's program
+//! that no running program came from and that the one the registry lists has taken the place of.
+//! Each version is a few hundred MB, and a log of a long session tens of MB.
 //!
 //! A session outlives the app under its keeper (ADR-0017), and one started before an update
 //! goes on with the bridge and the agent's program it started with, which know nothing of
@@ -302,9 +302,12 @@ fn taken_out(unused: &[Unused]) -> Tidied {
             Unused::Log { id, file } => (file, id),
             Unused::Program { named, folder } => (folder, named),
         };
-        let bytes = size_of(path);
+        let bytes = match each {
+            Unused::Log { .. } => size_of(path) + size_of(&log::pictures(path)),
+            Unused::Program { .. } => size_of(path),
+        };
         let removed = match each {
-            Unused::Log { .. } => fs::remove_file(path),
+            Unused::Log { .. } => log::remove(path),
             Unused::Program { .. } => fs::remove_dir_all(path),
         };
         match (removed, each) {
@@ -449,6 +452,10 @@ mod tests {
         for id in ["3f2a-c91", "kept-one"] {
             fs::write(logs.join(format!("{id}.jsonl")), "{}\n").expect("a log");
         }
+        for id in ["3f2a-c91", "kept-one"] {
+            fs::create_dir(logs.join(id)).expect("pictures");
+            fs::write(logs.join(id).join("a.png"), "12345").expect("a picture");
+        }
         // What is not the bridge's is left alone.
         fs::write(logs.join("notes.txt"), "mine").expect("a file");
         fs::write(versions.join("README"), "mine").expect("a file");
@@ -463,7 +470,9 @@ mod tests {
         let tidied = tidy(keeps_in, &HashSet::new()).expect("tidied");
         assert_eq!(tidied.logs, ["3f2a-c91"]);
         assert_eq!(tidied.programs, ["an-agent/1.0.0"]);
-        assert_eq!(tidied.bytes, 3 + 4);
+        assert_eq!(tidied.bytes, 3 + 5 + 4);
+        // A log's pictures go with it, and stay with one that stays.
+        assert!(!logs.join("3f2a-c91").exists() && logs.join("kept-one/a.png").exists());
         assert!(tidied.left.is_empty());
         assert!(versions.join("2.0.0/agent").exists() && logs.join("kept-one.jsonl").exists());
         assert!(logs.join("notes.txt").exists() && versions.join("README").exists());

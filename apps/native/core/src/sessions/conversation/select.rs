@@ -474,7 +474,7 @@ pub fn frame_of(part: usize, laid: &Laid, selected: &Selected) -> Option<Frame> 
 /// `part` as it was written.
 pub(super) fn written(part: &Part) -> String {
     match part {
-        Part::You { text } | Part::Said { text } => text.clone(),
+        Part::You { text, .. } | Part::Said { text } => text.clone(),
         Part::Did { steps } => steps.join("\n"),
         Part::Agents { agents } => agents
             .iter()
@@ -768,6 +768,7 @@ mod tests {
         let parts = [
             Part::You {
                 text: "Fix it".to_owned(),
+                pictures: Vec::new(),
             },
             said("Looking.\n\n"),
             Part::Did {
@@ -776,6 +777,7 @@ mod tests {
             said("Fixed **it**."),
             Part::You {
                 text: "Thanks".to_owned(),
+                pictures: Vec::new(),
             },
             said("Any time."),
         ];
@@ -788,6 +790,7 @@ mod tests {
         let parts = [
             Part::You {
                 text: "Why three times?".to_owned(),
+                pictures: Vec::new(),
             },
             Part::Did {
                 steps: vec!["Read main.rs".to_owned(), "Run the program".to_owned()],

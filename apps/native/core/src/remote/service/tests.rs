@@ -86,6 +86,7 @@ fn said_parts() -> Vec<Part> {
     vec![
         Part::You {
             text: "Sort them".to_owned(),
+            pictures: Vec::new(),
         },
         Part::Did {
             steps: vec!["Read money.db".to_owned()],
@@ -1406,7 +1407,7 @@ fn a_session_s_history_is_told_a_window_at_a_time_and_a_session_with_none_says_s
                 conversation: "c1".to_owned(),
                 from,
                 total: 3,
-                parts: parts.iter().cloned().map(SentPart::from).collect(),
+                parts: told(parts.to_vec(), None),
             },
         )]
     };
@@ -1468,7 +1469,7 @@ fn a_conversation_on_screen_is_told_as_it_is_said_and_only_what_is_new() {
                 conversation: conversation.to_owned(),
                 from,
                 total: all.len(),
-                parts: all[from..].iter().cloned().map(SentPart::from).collect(),
+                parts: told(all[from..].to_vec(), None),
             },
         )
     };
@@ -1489,6 +1490,7 @@ fn a_conversation_on_screen_is_told_as_it_is_said_and_only_what_is_new() {
     assert_eq!(grown, [told("c1", 2, &all)]);
     all.push(Part::You {
         text: "Thanks".to_owned(),
+        pictures: Vec::new(),
     });
     says(&fixture, "c1", &all);
     // Behind much that is still on its way nothing is put, and none of it is lost.
@@ -1505,6 +1507,7 @@ fn a_conversation_on_screen_is_told_as_it_is_said_and_only_what_is_new() {
     let short = all.clone();
     all.push(Part::You {
         text: "One more".to_owned(),
+        pictures: Vec::new(),
     });
     says(&fixture, "c1", &all);
     let next = fixture.service.changes(&fixture.desk);
@@ -2143,4 +2146,47 @@ fn a_long_listing_is_told_in_messages_a_link_carries() {
     assert_eq!(follows, [true, true, false]);
     assert_eq!(whole, data);
     assert_eq!(listing_parts("", "/Work", "").count(), 1);
+}
+
+#[test]
+fn the_pictures_the_person_sent_come_with_their_size_and_their_names_for_an_older_device() {
+    let folder = tempfile::tempdir().expect("folder");
+    let shot = folder.path().join("ab12.png");
+    let png = crate::deck::picture::encode_png(3, 2, &[255; 24]);
+    std::fs::write(&shot, png).expect("a picture");
+    let picture = |path: &std::path::Path, name: &str| crate::sessions::history::Picture {
+        path: path.to_string_lossy().into_owned(),
+        name: name.to_owned(),
+    };
+    let gone = folder.path().join("gone.png");
+    let asked = Part::You {
+        text: "Look".to_owned(),
+        pictures: vec![picture(&shot, "Screenshot.png"), picture(&gone, "Gone.png")],
+    };
+    let grounds = Grounds {
+        light: "#ffffff".to_owned(),
+        dark: "#1c1c1e".to_owned(),
+    };
+    // The same whether or not the device draws code in colours.
+    for grounds in [None, Some(&grounds)] {
+        let sent = told(vec![asked.clone()], grounds);
+        let file = shot
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        assert_eq!(
+            serde_json::to_value(&sent[0]).unwrap(),
+            serde_json::json!({
+                "part": "you",
+                "text": "Look\n\nScreenshot.png, Gone.png",
+                "words": "Look\n\nGone.png",
+                "pictures": [{ "file": file, "name": "Screenshot.png", "width": 3, "height": 2 }],
+            })
+        );
+    }
+    // With none, there is nothing new to read.
+    let plain = told(said_parts(), Some(&grounds));
+    assert_eq!(
+        serde_json::to_value(&plain[0]).unwrap(),
+        serde_json::json!({ "part": "you", "text": "Sort them" })
+    );
 }

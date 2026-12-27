@@ -86,7 +86,7 @@ northroom://pair?key=<64 hex>&code=<code>&name=<computer's name>&relay=<relay UR
 | `{"type":"keys","session":"<id>","text":"…"}`                           | Type text as keys pressed one after another, not as a paste.                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `{"type":"list","folder":"<id>"}`                                       | List a folder, or the top of the drive when `folder` is absent. Answered with `folder` or `no-folder`.                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `{"type":"read","file":"<id>","from":0,"length":1048576}`               | Read up to `length` bytes of a file from byte `from` (0 when absent). Answered with `bytes` or `no-file`.                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `{"type":"read","file":"<id>","picture":2,"from":0,"length":1048576}`   | The same, of the picture numbered `picture` on the file's pages.                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `{"type":"read","file":"<id>","picture":2,"from":0,"length":1048576}`   | The same, of the picture numbered `picture` on the file's pages. Picture 0 of a file that is itself a picture is that picture small: a PNG at a share of its size, or the file as it is when that is light.                                                                                                                                                                                                                                                                                                                             |
 | `{"type":"table","file":"<id>"}`                                        | Ask whether a file is shown as a table. Answered with `table` or `no-table`.                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `{"type":"rows","file":"<id>","sheet":0,"from":0,"count":100}`          | Ask for up to `count` rows (at most 200) of a sheet from row `from`. The first sheet and row are 0. Answered with one `rows` or more.                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `{"type":"pages","file":"<id>"}`                                        | Ask whether a file is shown as pages. Answered with `pages` or `no-pages`.                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -669,12 +669,16 @@ place: what the person asked, what the agent answered, and what it did between.
 
 ```json
 { "part": "you", "text": "Sort the new transactions" }
+{ "part": "you", "text": "Why is this cut off?\n\nShot.png", "words": "Why is this cut off?", "pictures": [{ "file": "/Users/ada/…/ab12.png", "name": "Shot.png", "width": 1179, "height": 2556 }] }
 { "part": "did", "steps": ["Read money.db", "Sync the bank"] }
 { "part": "said", "text": "Sorted 41 new transactions.\n\n| Date | Payee |\n|---|---|\n…" }
 { "part": "agents", "agents": [{ "id": "a8e3…", "title": "Read the bank's export", "about": "general-purpose", "state": "working", "steps": 4, "last": "Read the new rows", "files": 0, "stops": true, "began": 1766073600000 }] }
 ```
 
-- `you` is what the person typed. `said` is what the agent answered, as it wrote it: Markdown.
+- `you` is what the person typed. When they sent pictures with it, `pictures` lists the ones the
+  computer can read, each by the path to `read` it by, what its file was called and its size in
+  pixels as shown, and `words` is what they typed without those names, which `text` has at its end
+  for a device that shows words alone. `said` is what the agent answered, as it wrote it: Markdown.
   `did` is what the agent did between its words, a step a line, each at most 160 characters:
   what the agent said the step was for when it said, else the tool and the file, command or
   search it was used on. `agents` is the agents the agent started together, where it started
@@ -998,8 +1002,9 @@ tell of the computer itself going quiet.
   or arrow keys.
 - A folder asked for by its id (`list`) is listed once; the computer does not say when it changes.
   One in view by its path (`folders`) is listed again each time it does.
-- A session's history has only words: a picture the person pasted and what a tool answered
-  are left out. An agent started by another agent is not in it.
+- What a tool answered is not in a session's history, a picture it gave among it. A picture the
+  person sent is there only in a session Northroom's bridge runs. An agent started by another
+  agent is not in it.
 - Claude Code's history is looked for under `~/.claude`; one kept elsewhere
   (`CLAUDE_CONFIG_DIR`) is not found, and its session shows as a terminal.
 - A file is read whole, a piece at a time; there is no reading of part of a film as it plays.

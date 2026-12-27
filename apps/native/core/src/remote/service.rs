@@ -878,7 +878,8 @@ fn said_told(session: String, said: Option<Said>, grounds: Option<&Grounds>) -> 
 /// on screen.
 fn told(parts: Vec<Part>, grounds: Option<&Grounds>) -> Vec<SentPart> {
     let Some(grounds) = grounds else {
-        return parts.into_iter().map(SentPart::from).collect();
+        let plain = |part| SentPart::of(part, Vec::new());
+        return parts.into_iter().map(plain).collect();
     };
     let mut budget = Budget::default();
     let mut told: Vec<SentPart> = parts
@@ -889,7 +890,7 @@ fn told(parts: Vec<Part>, grounds: Option<&Grounds>) -> Vec<SentPart> {
                 Part::Said { text } => colours::of_said(text, grounds, &mut budget),
                 _ => Vec::new(),
             };
-            SentPart { part, code }
+            SentPart::of(part, code)
         })
         .collect();
     told.reverse();

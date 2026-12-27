@@ -7,9 +7,9 @@ use super::{fit, inside, inside_size, now, outside, outside_point};
 use futures::channel::oneshot;
 use gpui::{
     A11yCallbacks, Bounds, Capslock, Corners, Decorations, DispatchEventResult,
-    ExternalDragPayload, FileDropEvent, GpuSpecs, Modifiers, Pixels, PlatformAtlas,
-    PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
-    PromptLevel, RequestFrameOptions, ResizeEdge, Result, Scene, ScrollDelta, Size,
+    ExternalDragPayload, FileDropEvent, GpuSpecs, Modifiers, MouseButton, MouseMoveEvent, Pixels,
+    PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
+    PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, Result, Scene, ScrollDelta, Size,
     SystemWindowTab, TextInputConfiguration, TextInputStateChange, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls, WindowDecorations,
     WindowInsets, WindowVisibility,
@@ -125,8 +125,13 @@ impl PlatformWindow for Zoomed {
     }
 
     fn on_input(&self, mut callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
-        self.0
-            .on_input(Box::new(move |input| callback(taken_in(input))));
+        self.0.on_input(Box::new(move |input| {
+            let input = taken_in(input);
+            if let Some(moved) = moved_in(&input) {
+                callback(moved);
+            }
+            callback(input)
+        }));
     }
 
     /// The text size is fitted to the window again before GPUI reads how large it is.
@@ -272,11 +277,25 @@ impl PlatformWindow for Zoomed {
     }
 }
 
+/// The pointer's move that goes before `input`, when it is files dragged in from another
+/// application. After a key is typed GPUI finds nothing under the pointer until it moves, and
+/// does not count such a drag as a move: files dropped on a message just typed went nowhere.
+pub fn moved_in(input: &PlatformInput) -> Option<PlatformInput> {
+    let PlatformInput::FileDrop(FileDropEvent::Entered { position, .. }) = input else {
+        return None;
+    };
+    Some(PlatformInput::MouseMove(MouseMoveEvent {
+        position: *position,
+        pressed_button: Some(MouseButton::Left),
+        modifiers: Modifiers::default(),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::drawn_at;
     use super::*;
-    use gpui::{MouseMoveEvent, ScrollEvent, point, px};
+    use gpui::{ExternalPaths, ScrollEvent, point, px};
 
     #[test]
     fn the_pointer_and_a_trackpad_s_travel_shrink_with_the_app_s_points_and_clicks_do_not() {
@@ -307,5 +326,25 @@ mod tests {
             let (_, clicks) = scrolled(ScrollDelta::Lines(point(0.0, -3.0)));
             assert!(matches!(clicks, ScrollDelta::Lines(by) if by == point(0.0, -3.0)));
         });
+    }
+
+    #[test]
+    fn files_dragged_in_move_the_pointer_there_first_and_only_as_they_enter() {
+        let position = point(px(40.0), px(30.0));
+        let paths = ExternalPaths(vec![std::path::PathBuf::from("/tmp/shot.png")].into());
+        let entered = PlatformInput::FileDrop(FileDropEvent::Entered { position, paths });
+        let Some(PlatformInput::MouseMove(moved)) = moved_in(&entered) else {
+            panic!("the pointer moves");
+        };
+        assert_eq!(moved.position, position);
+        assert_eq!(moved.pressed_button, Some(MouseButton::Left));
+        for later in [
+            FileDropEvent::Pending { position },
+            FileDropEvent::Submit { position },
+            FileDropEvent::Exited,
+        ] {
+            assert!(moved_in(&PlatformInput::FileDrop(later)).is_none());
+        }
+        assert!(moved_in(&PlatformInput::MouseMove(moved)).is_none());
     }
 }

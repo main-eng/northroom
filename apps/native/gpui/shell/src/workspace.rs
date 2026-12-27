@@ -223,6 +223,10 @@ impl Workspace {
                 });
             }
             Ask::Said(said) => effects::carry_out(self, said.clone(), window, cx),
+            Ask::Look(picture) => {
+                self.overlay.look(picture.clone(), window, cx);
+                cx.notify();
+            }
             Ask::ThemeChanged => self.theme_changed(window, cx),
             Ask::Tooltip(rest) => {
                 // An open menu says what its control does, and is where a hint would be.

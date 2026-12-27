@@ -11,7 +11,7 @@ use crate::remote::colours::{Colours, Grounds};
 use crate::remote::pages::Drawn;
 use crate::remote::screen::Screen;
 use crate::remote::tables::{Head, Row};
-use crate::sessions::history::Part;
+use crate::sessions::history::{with_names, Part};
 use crate::sessions::starts::Starts;
 use crate::sessions::Running;
 use crate::terminal::activity::{Activity, Asked};
@@ -19,6 +19,7 @@ use crate::terminal::input::Key;
 use crate::workspace::{Entry, EntryKind};
 use northroom_link::Lane;
 use serde::{Deserialize, Serialize};
+use std::path::{Path, MAIN_SEPARATOR};
 
 /// What a device asks.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -85,7 +86,8 @@ pub enum Ask {
     /// Stop watching.
     Leave,
     /// Read up to `length` bytes of `file` starting at byte `from`, or of the picture numbered
-    /// `picture` on its pages. Answered with `bytes`, or `no-file` when it can't be read.
+    /// `picture` on its pages; picture 0 of a file that is itself a picture is that picture
+    /// small (`remote::pictures`). Answered with `bytes`, or `no-file` when it can't be read.
     Read {
         file: String,
         #[serde(default)]
@@ -1368,13 +1370,55 @@ pub struct SentPart {
     pub part: Part,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub code: Vec<crate::remote::colours::Said>,
+    /// What the person asked without the names of the pictures below, for a device that draws
+    /// them; one that does not has their names in the part's own text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+    /// The pictures the person sent that can be read here.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<SentPicture>,
 }
 
-impl From<Part> for SentPart {
-    fn from(part: Part) -> Self {
+/// A picture the person sent, as a device is told of it: the path to `read` it by (whole, or
+/// small as its picture 0), what its file was called, and its size in pixels as it is shown, so
+/// its place is kept until it is there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SentPicture {
+    pub file: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl SentPart {
+    /// `part` with its code blocks in their colours (`code`), and the pictures the person sent.
+    pub fn of(part: Part, code: Vec<crate::remote::colours::Said>) -> Self {
+        let mut pictures = Vec::new();
+        let mut words = None;
+        if let Part::You {
+            text,
+            pictures: sent,
+        } = &part
+        {
+            let mut unread = Vec::new();
+            for picture in sent {
+                match crate::media::picture_size_once(Path::new(&picture.path)) {
+                    Some((width, height)) => pictures.push(SentPicture {
+                        file: picture.path.replace(MAIN_SEPARATOR, "/"),
+                        name: picture.name.clone(),
+                        width,
+                        height,
+                    }),
+                    None => unread.push(picture.name.as_str()),
+                }
+            }
+            words = (!pictures.is_empty()).then(|| with_names(text, unread.into_iter()));
+        }
         Self {
-            part,
-            code: Vec::new(),
+            part: part.in_words(),
+            code,
+            words,
+            pictures,
         }
     }
 }

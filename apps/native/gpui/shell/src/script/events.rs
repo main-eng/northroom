@@ -272,8 +272,12 @@ fn dropped(step: &Step, pointer: &mut Pointer, window: &mut Window, cx: &mut App
             position: step.at(),
         },
     ];
-    for event in drop {
-        dispatch(PlatformInput::FileDrop(event), window, cx);
+    for event in drop.map(PlatformInput::FileDrop) {
+        // As the system's window passes a drag on.
+        if let Some(moved) = kit::zoom::moved_in(&event) {
+            dispatch(moved, window, cx);
+        }
+        dispatch(event, window, cx);
     }
     Answer::Done
 }

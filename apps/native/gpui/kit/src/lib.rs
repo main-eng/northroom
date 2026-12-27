@@ -36,6 +36,7 @@ pub mod lists;
 pub mod dialog;
 pub mod keys;
 pub mod layer;
+pub mod look;
 pub mod menu;
 pub mod menu_model;
 pub mod motion;

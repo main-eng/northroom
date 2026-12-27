@@ -9,6 +9,7 @@ use crate::sessions::history::{did, HeldStep, Log, Part};
 use crate::sessions::history::{CAME_MOST_CHARS, GIVEN_MOST_CHARS};
 use crate::sessions::shortened;
 use crate::strings;
+use northroom_bridge::log::KEPT;
 use serde_json::Value;
 
 /// A step's place: its part, and where it is among the part's steps.
@@ -27,6 +28,7 @@ pub(super) fn does(update: &Value, log: &mut Log) {
     let at = step(log, title);
     log.steps.insert(id.to_owned(), at);
     holds_more(update, log, at);
+    fails(update, log, at);
 }
 
 /// The agent says more of something it began: what it calls it now is its step, and what it
@@ -40,6 +42,21 @@ pub(super) fn does_more(update: &Value, log: &mut Log) {
         call(log, at, step_of(title));
     }
     holds_more(update, log, at);
+    fails(update, log, at);
+}
+
+/// The step at `at` failed, when `update` says it did: its line says so before what it is
+/// called, where a long name can't push it out of sight. One that failed stays so.
+fn fails(update: &Value, log: &mut Log, at: Place) {
+    if text_at(update, "/status") != Some("failed") || log.failed.contains(&at) {
+        return;
+    }
+    let called = match log.parts.get(at.0) {
+        Some(Part::Did { steps }) => steps.get(at.1).cloned(),
+        _ => None,
+    };
+    log.failed.insert(at);
+    call(log, at, called.unwrap_or_default());
 }
 
 /// The agent thinks `more`: a step that holds what it thinks, as it comes.
@@ -175,8 +192,16 @@ fn step(log: &mut Log, step: String) -> Place {
     (log.parts.len().saturating_sub(1), steps.saturating_sub(1))
 }
 
-/// The step at `at` is called `title` now.
+/// The step at `at` is called `title` now, which it says after that it failed when it did.
 fn call(log: &mut Log, at: Place, title: String) {
+    let title = match log.failed.contains(&at) {
+        true => strings::format(
+            crate::ffi::interface_language(),
+            strings::key::SESSIONS_AGENT_STEP_FAILED,
+            &[("step", &title)],
+        ),
+        false => title,
+    };
     let Some(Part::Did { steps }) = log.parts.get_mut(at.0) else {
         return;
     };
@@ -222,10 +247,10 @@ fn given(raw: &Value) -> Option<String> {
     Some(fenced(kind, &shortened(&written, GIVEN_MOST_CHARS)))
 }
 
-/// What came of a tool, as Markdown: the words it answered with as they are, and each file
-/// it changed as the lines taken out and put in, all of it within `CAME_MOST_CHARS`. A change
-/// to a file is given at least `CHANGE_LEAST_CHARS` of it, so one that comes after long words
-/// still shows what it changed.
+/// What came of a tool, as Markdown: the words it answered with as they are, each picture it
+/// gave as the file the bridge kept of it, and each file it changed as the lines taken out and
+/// put in, all of it within `CAME_MOST_CHARS`. A change to a file is given at least
+/// `CHANGE_LEAST_CHARS` of it, so one that comes after long words still shows what it changed.
 fn came_of(content: &Value) -> String {
     let mut blocks = Vec::new();
     let mut room = CAME_MOST_CHARS;
@@ -245,12 +270,27 @@ const BETWEEN_BLOCKS: &str = "\n\n";
 /// One block of what came of a tool, in `room` letters.
 fn block(item: &Value, room: usize) -> Option<String> {
     match text_at(item, "/type") {
-        Some("content") if room > 0 => {
-            text_at(item, "/content/text").map(|text| shortened(text, room))
-        }
+        Some("content") if room > 0 => match text_at(item, &format!("/content/{KEPT}")) {
+            Some(picture) => Some(pictured(picture)),
+            None => text_at(item, "/content/text").map(|text| shortened(text, room)),
+        },
         Some("diff") => Some(change(item, room.max(CHANGE_LEAST_CHARS))),
         _ => None,
     }
+}
+
+/// The picture at `path` as a paragraph of Markdown, which shows as the picture: its path
+/// written as an address is, so no letter of it is read as a mark.
+fn pictured(path: &str) -> String {
+    let mut written = String::from("![](");
+    for byte in path.bytes() {
+        match byte.is_ascii_alphanumeric() || b"/-_.:".contains(&byte) {
+            true => written.push(char::from(byte)),
+            false => written.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    written.push(')');
+    written
 }
 
 /// The least room a change to a file is given: enough for its path, the lines kept before
