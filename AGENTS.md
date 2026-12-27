@@ -43,6 +43,19 @@ Run every `cargo` command through `apps/native/scripts/with-build-lock.sh`. Seve
 one 16 GB machine: run one Rust build at a time, and check `df -h /` before
 a full gate.
 
+## The same on every system
+
+There is no difference between a Mac, Windows and Linux: the same features, the same settings and
+the same look (ADR-0001, the owner's rule).
+
+- Build a change people see for all three together, and commit it for all three together. A design
+  that only one system can do is the wrong design: find the one that all three can.
+- Before you write `cfg(target_os = …)`, look for the code that needs none. Where a system needs
+  code of its own, its result is the same as the others', and the others' code is in the commit.
+- See it work on each: this Mac, then App CI and Native packages, which run Windows and Linux.
+- ADR-0001 lists what a system still lacks from before this rule. Take things off that list. Put
+  nothing on it without the owner's yes.
+
 ## The phone's views
 
 The phone draws and changes each kind of file in views of its own, in Swift (`apps/ios`,

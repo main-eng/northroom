@@ -8,7 +8,7 @@ reason it was rejected.
 ## ADR-0001: One Rust core decides; one GPUI shell draws, on all three systems
 
 - Every rule lives in the core. A rule found in the shell moves to the core.
-- What Northroom does, it does on a Mac, Windows and Linux (the owner, 2026-12-26: "All systems should have the same functionality"). A feature is done when it works on all three. One that ships before that is on the list of what a system still lacks, with why, and is owed there. Only what is a system's own (Quick Look, Spotlight) stays that system's.
+- There is no difference between a Mac, Windows and Linux, in what Northroom does or in how it looks (the owner, 2026-12-26: "All systems should have the same functionality"; 2026-12-27: "there shouldnt be any difference between the OS"). A change people see is built for all three together and is not committed for one of them first. What a system still lacks from before that is on the list below, with why, and is owed there; nothing new goes on it without the owner's yes. Only what is a system's own (Quick Look, Spotlight) stays that system's.
   - Lacking on Windows: being reached through SSH (ADR-0019), dictation (ADR-0022), web tabs (ADR-0028), a theme's moving scene, a check's film, the app's icon following the theme, a new terminal's command shown with the prompt, what an agent's own terminal program reports of itself, and Copy Image on a live page's picture.
   - Lacking on Linux: dictation, web tabs, a theme's moving scene, a check's film, and Copy Image (the clipboard GPUI offers other programs there holds words only).
   - A system's own: Look Up and Translate are macOS's, and Share… is the share sheet macOS and Windows have and Linux does not.
