@@ -354,18 +354,6 @@ jobs:
             sh scripts/starts-check.sh "$RUNNER_TEMP/installed/Northroom.AppImage" "$RUNNER_TEMP/starts" \
             || { echo "::error::the AppImage drew no window"; exit 1; }
           echo "The AppImage started and drew its window." >> "$GITHUB_STEP_SUMMARY"
-          GPUI_X11_SCALE_FACTOR=2 NR_START_SECONDS=30 xvfb-run -a -s "-screen 0 2880x1800x24" \
-            python3 scripts/glass-check.py "$RUNNER_TEMP/installed/Northroom.AppImage" "$RUNNER_TEMP/glass" \
-            || { echo "::error::a theme's painting does not show through the glass"; exit 1; }
-
-      - name: Keep the pictures of the window
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: northroom-linux-glass
-          path: ${{ runner.temp }}/glass/*.png
-          if-no-files-found: ignore
-          retention-days: 7
 
       - name: Upload the build for the update check
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -415,7 +403,34 @@ jobs:
           name: northroom-linux-build
           path: apps/native/target/release
 
+      - name: Download the AppImage
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: northroom-linux-appimage
+          path: ${{ runner.temp }}/appimage
+
+      # Not where the AppImage is first started: with no GPU, a picture of any window of the app is
+      # black on Ubuntu 22.04.
+      - name: Check that a theme's painting shows through the glass
+        run: |
+          appimage=$(ls "$RUNNER_TEMP"/appimage/Northroom-*-x86_64.AppImage.NOT-FOR-RELEASE)
+          install -m 755 "$appimage" "$RUNNER_TEMP/Northroom.AppImage"
+          export APPIMAGE_EXTRACT_AND_RUN=1 GPUI_X11_SCALE_FACTOR=2 TMPDIR="$RUNNER_TEMP"
+          NR_START_SECONDS=30 xvfb-run -a -s "-screen 0 2880x1800x24" \
+            python3 scripts/glass-check.py "$RUNNER_TEMP/Northroom.AppImage" "$RUNNER_TEMP/glass" \
+            || { echo "::error::a theme's painting does not show through the glass"; exit 1; }
+
+      - name: Keep the pictures of the window
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: northroom-linux-glass
+          path: ${{ runner.temp }}/glass/*.png
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Check updates end to end
+        if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: |
           # An artifact is a zip that drops the programs' execute bit.

@@ -105,7 +105,9 @@ def start(program, folder, changes):
     drive = (folder / "drive").resolve()
     (drive / "Notes.md").write_text("# Notes\n", encoding="utf-8")
     (drive / "Today.html").write_text(WIDGET, encoding="utf-8")
-    pages = [{"path": str(drive / "Today.html"), "cells": CELLS}]
+    # As the app keeps a widget's path, which on Windows is the long form `canonicalize` gives.
+    pinned = ("\\\\?\\" if os.name == "nt" else "") + str(drive / "Today.html")
+    pages = [{"path": pinned, "cells": CELLS}]
     look = {"theme": "dark", "skin": THEME, "playGif": False, "changes": {THEME: changes}}
     (folder / "metadata/view.json").write_text(json.dumps({"widgets": {"pages": pages}}))
     (folder / "metadata/settings.json").write_text(json.dumps({"appearance": look}))
