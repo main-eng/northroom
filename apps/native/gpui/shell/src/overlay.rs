@@ -193,9 +193,15 @@ impl Overlay {
         });
     }
 
-    /// Puts the large picture away, if one shows, and gives the keys back to what had them.
+    /// Puts the large picture away, if one shows, and gives the keys it has back to what had them.
+    /// What opened since and took them, as Settings does, keeps them.
     pub fn look_away(&mut self, window: &mut Window, cx: &mut App) {
-        if let Some(keys) = self.looked.take().and_then(|looked| looked.before) {
+        let Some(looked) = self.looked.take() else {
+            return;
+        };
+        if let Some(keys) = looked.before
+            && looked.look.read(cx).has_keys(window)
+        {
             window.focus(&keys, cx);
         }
     }

@@ -930,9 +930,11 @@ impl Session {
         self.opened.take()
     }
 
-    /// Whether the agent running here is in `conversation`.
+    /// Whether the agent running here is in `conversation`. A shell whose agent has gone is in none,
+    /// though what the agent reported is heard again when the app returns to it.
     pub fn is_in(&self, conversation: &str) -> bool {
-        !self.ended && self.conversation.as_deref() == Some(conversation)
+        self.conversation()
+            .is_some_and(|(_, open)| open == conversation)
     }
 
     /// The agent running here and the conversation its hook says it is in, for reading that
@@ -1111,7 +1113,12 @@ mod tests {
     #[test]
     fn a_conversation_just_opened_is_told_once_and_held_until_the_program_ends() {
         let mut signals = Signals::default();
-        let (mut first, mut second) = (Session::default(), Session::default());
+        let runs = || {
+            let mut session = Session::default();
+            session.runs(Some(crate::terminal::agent::Agent::Claude), true);
+            session
+        };
+        let (mut first, mut second) = (runs(), runs());
         // A turn in a conversation reports it, and opens nothing.
         first.observe(
             &signals.observe("\u{1b}]6973;northroom;session=3f2a\u{7}"),
@@ -1130,7 +1137,7 @@ mod tests {
         assert_eq!(bad.opened, None);
         // A session that ran on while the app was away holds what it was in at the quit,
         // until its hook says otherwise.
-        let mut kept = Session::default();
+        let mut kept = runs();
         kept.was_in("77b0");
         assert!(kept.is_in("77b0") && !kept.is_in("3f2a"));
         first.was_in("77b0");

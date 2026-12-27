@@ -44,6 +44,11 @@ impl Look {
         &self.looked.path
     }
 
+    /// Whether the picture has the keys, and nothing opened since it was took them.
+    pub fn has_keys(&self, window: &Window) -> bool {
+        self.keys.is_focused(window)
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "escape" | "space" => cx.emit(Closed),

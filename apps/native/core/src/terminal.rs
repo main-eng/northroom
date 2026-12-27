@@ -2396,9 +2396,9 @@ done
         // Keep the simulated program in the foreground through rejoin. A new
         // shell prompt can replace its window title with the working directory.
         let reports: &[u8] = if cfg!(windows) {
-            b"$e = [char]27; $b = [char]7; Write-Host \"$e]6973;northroom;activity=working$b$e]2;my task$b\"; echo \"said-$(1+1)\"; $held = Read-Host\r"
+            b"$e = [char]27; $b = [char]7; Write-Host \"$e]6973;northroom;session=3f2a$b$e]6973;northroom;opened=3f2a$b$e]6973;northroom;activity=working$b$e]2;my task$b\"; echo \"said-$(1+1)\"; $held = Read-Host\r"
         } else {
-            b"printf '\\033]6973;northroom;activity=working\\007\\033]2;my task\\007'; echo said-$((1+1)); read -r held\r"
+            b"printf '\\033]6973;northroom;session=3f2a\\007\\033]6973;northroom;opened=3f2a\\007\\033]6973;northroom;activity=working\\007\\033]2;my task\\007'; echo said-$((1+1)); read -r held\r"
         };
         terminal.input(reports);
         wait_until(&terminal, |text| has_line(text, "said-2"));
@@ -2411,6 +2411,10 @@ done
         let back = kept.rejoin().expect("its keeper still holds it");
         assert_eq!(back.activity(), Activity::Working);
         assert_eq!(back.title(), "my task");
+        // A conversation opened before the app left is not opened again, and one no agent is in is
+        // not held: either would end a session at the next launch (`merge_reopened`).
+        assert_eq!(back.take_opened(), None);
+        assert!(!back.holds_conversation("3f2a"));
         back.stop();
     }
 

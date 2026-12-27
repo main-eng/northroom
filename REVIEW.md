@@ -223,6 +223,9 @@ The Mac a review runs on never runs this code.
   into place (1.6.1).
 - A call that not every disk takes, as another computer's over the network, and whose refusal fails
   the save. Fall back to what they all take (1.19.0: `File::sync_data` on a Mac is the full flush).
+- What a program said is heard again when the app returns to it, by a shell the program has left too.
+  Act on it only where the program still runs (1.19.0: a relaunch could end the session an agent was
+  working in, for a shell another had left).
 - What is kept for after a restart, deleted as it is read and written again only at an orderly end.
   Windows ends a program with no window without telling it (after 1.19.0: every open conversation).
 - A date or size kept of a file before the last thing that changes it: copying a resource fork moves

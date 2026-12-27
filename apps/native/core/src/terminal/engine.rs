@@ -213,6 +213,8 @@ impl Engine {
         // What an agent asked of the app and had an answer to was done, and is not done again
         // (`activity::TOOL_ANSWERED_PREFIX`). What it asked while the app was away still waits.
         let waits = pty.hear(&earlier);
+        // Nor is a conversation it opened then one it has just opened.
+        shared.state.relock().session.take_opened();
         self.read_from(shared, pty)?;
         if !waits.is_empty() {
             let shared = Arc::clone(shared);
