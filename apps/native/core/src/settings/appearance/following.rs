@@ -113,7 +113,7 @@ mod tests {
     fn the_look_chosen_last_is_taken_with_all_it_says_and_an_older_one_is_not() {
         let folder = tempfile::tempdir().unwrap();
         let mut here = Settings::open(&folder.path().join("settings.json"));
-        let there = json!({ "theme": "dark", "skin": "nord", "sounds": false, "later": [1] });
+        let there = json!({ "theme": "dark", "skin": "nord", "sounds": true, "later": [1] });
         let there = there.as_object().unwrap().clone();
         assert!(here.follow(5, there.clone()));
         assert_eq!((here.since, here.skin.as_str()), (5, "nord"));

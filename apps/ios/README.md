@@ -35,7 +35,8 @@ The app opens on the computer's Home: the pages pinned there, live, one under an
 website in that site's app. Pin them on the computer. A widget that is held is moved (`Moving.swift`).
 
 Each page of Home after the first has a tab (`Tabs.swift`). Settings, at the end of Home, names,
-moves, removes and adds tabs, forgets the computer and lists the acknowledgments (`Settings.swift`).
+moves, removes and adds tabs, says how loud a session's notice is (`SessionAlert.swift`), forgets the
+computer and lists the acknowledgments (`Settings.swift`).
 What the tabs are is in `Phone tabs.json` at the top of the drive, which the phone follows and writes
 (`TabsFile.swift`).
 
@@ -161,6 +162,8 @@ it down and up again, writes another order as an agent does, and deletes that fi
 few seconds: `xcrun simctl push <simulator> com.northroom.phone <file>`, a file that says
 `{"aps":{"alert":{"title":"Shell","body":"Needs you"}},"session":"none"}`. With `TEST_RUNNER_NR_NOTICES=1` one is
 tapped, and another computer's link opened, while sheets are open.
+`SessionAlertTests` chooses how loud a session's notice is and finds the choice kept. With
+`TEST_RUNNER_NR_NOTICES=1` a notice then comes through the relay with the app closed.
 `ComeBackTests` leaves the app with words half typed and comes back to them under the lock, with a face
 it shows the simulator.
 `UsedLinkTests` opens the pairing link a second time and finds the phone still paired.

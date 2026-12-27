@@ -18,7 +18,7 @@ final class NotificationService: UNNotificationServiceExtension {
             let key = NoticeKey.load()
         else { return deliver(request.content) }
         if let notice = Notice(sealed: sealed, key: key) {
-            notice.write(to: content)
+            notice.write(to: content, alert: .chosen)
             return deliver(content)
         }
         guard let notice = ProgramNotice(sealed: sealed, key: key) else {

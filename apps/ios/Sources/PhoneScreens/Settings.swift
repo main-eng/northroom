@@ -1,16 +1,18 @@
 import PhoneLink
+import PhoneNotice
 import SwiftUI
 
-/// The app's settings: its tabs, and the computer it is paired with. The tabs can be moved, taken
-/// out, named and given a symbol, and a page of Home or any file of the drive can be put in. All of
-/// it is written into a file on the computer (`TabsFile`), and what an agent changes there shows here
-/// at once.
+/// The app's settings: its tabs, how loud a session's notice is, and the computer it is paired
+/// with. The tabs can be moved, taken out, named and given a symbol, and a page of Home or any file
+/// of the drive can be put in: that is written into a file on the computer (`TabsFile`), and
+/// what an agent changes there shows here at once.
 struct SettingsScreen: View {
     @Environment(Phone.self) private var phone
     @Environment(\.dismiss) private var dismiss
     /// A file is being chosen.
     @State private var choosing = false
     @State private var forgetting = false
+    @State private var alert = SessionAlert.chosen
 
     var body: some View {
         NavigationStack {
@@ -53,6 +55,12 @@ struct SettingsScreen: View {
                     }
                     .disabled(phone.bar.isFull || !phone.changesTabs)
                     Section {
+                        Picker("Session alerts", selection: $alert) {
+                            Text("Silent").tag(SessionAlert.silent)
+                            Text("Vibrate").tag(SessionAlert.vibrate)
+                            Text("Sound").tag(SessionAlert.sound)
+                        }
+                        .onChange(of: alert) { _, chosen in SessionAlert.chosen = chosen }
                         Button("Forget This Computer", role: .destructive) { forgetting = true }
                             .foregroundStyle(.red)
                             .confirmationDialog(

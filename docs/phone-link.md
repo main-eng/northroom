@@ -948,7 +948,8 @@ the maker. Northroom's phone app uses Apple's service and the relay at `push.nor
 - What the notice says is JSON, sealed with the device's key (ChaCha20-Poly1305: twelve random
   bytes, what they seal, the tag), then base64:
   `{"session":"<id>","name":"…","doing":"…","question":"…","activity":"needs-you"}`, `activity`
-  being `needs-you` or `finished`. The device unseals it and puts it into words itself.
+  being `needs-you` or `finished`. The device unseals it and puts it into words itself, and
+  decides how loud it is: silent, a vibration or a sound, as the person chose in its Settings.
 - The computer posts `{"token":"…","sandbox":false,"sealed":"<base64>","collapse":"<32 hex>"}`
   to the relay. `collapse` is the same for every notice of one session to one device, so a
   later one replaces an earlier one where they are shown; it is a hash and says nothing of the

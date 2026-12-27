@@ -28,53 +28,30 @@ public struct Notice: Decodable, Equatable, Sendable {
         self = notice
     }
 
-    /// Puts the notice into words on `content`, in place of the line Apple was given.
-    public func write(to content: UNMutableNotificationContent) {
+    /// Puts the notice into words on `content`, in place of the line Apple was given, as loud as
+    /// `alert` says.
+    public func write(to content: UNMutableNotificationContent, alert: SessionAlert) {
         content.title = name
         content.subtitle = needsYou ? "Needs you" : "Finished"
         content.body = question.isEmpty ? doing : question
         content.threadIdentifier = session
         content.userInfo = [Notice.sessionKey: session]
         content.categoryIdentifier = ""
+        content.sound = alert.notificationSound
     }
 }
 
 /// The key notices are sealed with: made on this phone, told to the computer over the link, and
-/// kept in the keychain where the app and its notification extension both read it.
+/// kept where the app and its notification extension both read it (`Shared`).
 public enum NoticeKey {
-    private static var query: [String: Any] {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "northroom-phone-notices",
-            kSecAttrAccount as String: "key",
-        ]
-        // The group the app and the extension share, named in each one's Info.plist.
-        if let group = Bundle.main.object(forInfoDictionaryKey: "NoticeKeychainGroup") as? String {
-            query[kSecAttrAccessGroup as String] = group
-        }
-        return query
-    }
-
-    public static func load() -> Data? {
-        var asked = query
-        asked[kSecReturnData as String] = true
-        var found: CFTypeRef?
-        guard SecItemCopyMatching(asked as CFDictionary, &found) == errSecSuccess else { return nil }
-        return found as? Data
-    }
+    public static func load() -> Data? { Shared.load("key") }
 
     /// The key, made now if there is none.
     public static func made() -> Data? {
         if let key = load() { return key }
         let key = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-        var kept = query
-        kept[kSecValueData as String] = key
-        // A notice comes while the phone is locked, so the key is read then too.
-        kept[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        return SecItemAdd(kept as CFDictionary, nil) == errSecSuccess ? key : nil
+        return Shared.add(key, as: "key") ? key : nil
     }
 
-    public static func forget() {
-        SecItemDelete(query as CFDictionary)
-    }
+    public static func forget() { Shared.forget("key") }
 }

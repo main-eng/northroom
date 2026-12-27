@@ -1,3 +1,4 @@
+import AVFAudio
 import CryptoKit
 import UserNotifications
 import XCTest
@@ -19,7 +20,7 @@ final class PhoneNoticeTests: XCTestCase {
         XCTAssertNil(Notice(sealed: try sealed(json, with: key), key: Data(repeating: 6, count: 32)))
         XCTAssertNil(Notice(sealed: "not sealed", key: key))
         let content = UNMutableNotificationContent()
-        notice.write(to: content)
+        notice.write(to: content, alert: .silent)
         XCTAssertEqual(content.title, "app")
         XCTAssertEqual(content.subtitle, "Needs you")
         XCTAssertEqual(content.body, "Allow edit?")
@@ -32,10 +33,40 @@ final class PhoneNoticeTests: XCTestCase {
             #"{"session":"s2","name":"Trading Desk","doing":"Review trades","question":"","activity":"finished"}"#
         let notice = try XCTUnwrap(Notice(sealed: try sealed(json, with: key), key: key))
         let content = UNMutableNotificationContent()
-        notice.write(to: content)
+        notice.write(to: content, alert: .silent)
         XCTAssertEqual(content.subtitle, "Finished")
         XCTAssertEqual(content.body, "Review trades")
         XCTAssertEqual(content.categoryIdentifier, "")
+    }
+
+    /// Apple is given every notice with a sound, which the phone keeps, takes off or makes silence.
+    func testASessionsNoticeIsAsLoudAsThePersonChose() throws {
+        let json = #"{"session":"s1","name":"app","doing":"","question":"","activity":"finished"}"#
+        let notice = try XCTUnwrap(Notice(sealed: try sealed(json, with: key), key: key))
+        let silence = UNNotificationSound(named: UNNotificationSoundName("Silence.caf"))
+        let loud: [(SessionAlert, UNNotificationSound?)] = [
+            (.silent, nil), (.vibrate, silence), (.sound, .default),
+        ]
+        for (alert, sound) in loud {
+            let content = UNMutableNotificationContent()
+            content.sound = .default
+            notice.write(to: content, alert: alert)
+            XCTAssertEqual(content.sound, sound, alert.rawValue)
+        }
+    }
+
+    /// The system plays its own sound for a file that is missing, or that it can't play.
+    func testTheAppCarriesSilenceToVibrateWith() throws {
+        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../App").standardizedFileURL
+        let file = try AVAudioFile(forReading: app.appendingPathComponent(SessionAlert.silence))
+        let frames = AVAudioFrameCount(file.length)
+        XCTAssertGreaterThan(frames, 0)
+        let heard = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames))
+        try file.read(into: heard)
+        let samples = UnsafeBufferPointer(start: heard.floatChannelData?[0], count: Int(heard.frameLength))
+        XCTAssertEqual(samples.count, Int(frames))
+        XCTAssertTrue(samples.allSatisfy { $0 == 0 })
     }
 
     private func program(_ json: String, key: SymmetricKey) throws -> String {

@@ -346,8 +346,8 @@ pub struct Settings {
     #[serde(skip)]
     pub rotated: Option<i64>,
     /// Whether a skin's sounds play as a session comes to need the person or finishes
-    /// (`skin::Sounds`): on until the person turns them off.
-    #[serde(default = "sounds_on", skip_serializing_if = "is_on")]
+    /// (`skin::Sounds`): off until the person turns them on.
+    #[serde(skip_serializing_if = "is_off")]
     pub sounds: bool,
     /// Whether a skin's picture moves: its scene, or its GIF. Named for the GIFs that came first.
     #[serde(rename = "playGif", skip_serializing_if = "is_on")]
@@ -419,7 +419,7 @@ impl Default for Settings {
             changes: ByTheme::new(),
             rotate: Rotate::Off,
             rotated: None,
-            sounds: true,
+            sounds: false,
             motion: true,
             text_size: crate::window::text_size::ACTUAL,
             font: String::new(),
@@ -854,10 +854,6 @@ const RESET_GLASS: &str = "glass.";
 const RESET_ALL: &str = "all";
 const SWITCH_ON: &str = "on";
 const SWITCH_OFF: &str = "off";
-
-fn sounds_on() -> bool {
-    true
-}
 
 fn is_on(value: &bool) -> bool {
     *value
@@ -1969,7 +1965,7 @@ mod tests {
     }
 
     #[test]
-    fn a_skin_s_sounds_play_until_the_person_turns_them_off() {
+    fn a_skin_s_sounds_play_only_once_the_person_turns_them_on() {
         let folder = tempfile::tempdir().expect("folder");
         let settings_file = folder.path().join("settings.json");
         let skin = folder.path().join(skin::FOLDER).join("Horn.nrskin");
@@ -1981,21 +1977,21 @@ mod tests {
         .expect("skin.json");
         let mut settings = Settings::open(&settings_file);
         assert!(settings.choose_skin("Horn.nrskin"));
+        assert_eq!(settings.sound(skin::Moment::NeedsYou), None);
+        assert!(!settings.act(SOUNDS_ACTION, SWITCH_OFF), "already off");
+        assert!(!settings.act(SOUNDS_ACTION, "loud"));
+        assert!(settings.act(SOUNDS_ACTION, SWITCH_ON));
         assert_eq!(
             settings.sound(skin::Moment::NeedsYou),
             Some(skin.join("horn.wav"))
         );
         assert_eq!(settings.sound(skin::Moment::Finished), None);
-        assert!(settings.act(SOUNDS_ACTION, SWITCH_OFF));
-        assert!(!settings.act(SOUNDS_ACTION, SWITCH_OFF), "already off");
-        assert!(!settings.act(SOUNDS_ACTION, "loud"));
-        assert_eq!(settings.sound(skin::Moment::NeedsYou), None);
-        // Kept in the file only once turned off, and read back so.
+        // Kept in the file only once turned on, and read back so.
         settings.save().expect("saved");
         let written = std::fs::read_to_string(&settings_file).expect("written");
-        assert!(written.contains("\"sounds\": false"), "{written}");
-        assert!(!Settings::open(&settings_file).sounds);
-        assert!(Settings::default().sounds);
+        assert!(written.contains("\"sounds\": true"), "{written}");
+        assert!(Settings::open(&settings_file).sounds);
+        assert!(!Settings::default().sounds);
     }
 
     /// The page behind Customize while the theme of `mode` shows, and that mode's colours on
@@ -3196,7 +3192,7 @@ mod tests {
             (Choice::Dark, "nord")
         );
         assert_eq!(settings.dark.background, "#101010");
-        assert!(settings.sounds, "what the app gives where nothing reads");
+        assert!(!settings.sounds, "what the app gives where nothing reads");
         settings.choose(Choice::Light);
         settings.save().expect("saved");
         let kept = crate::settings::file::read(&file).expect("settings");

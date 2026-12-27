@@ -87,8 +87,8 @@ picture into a new folder, writes a `skin.json` naming it and takes the colours 
 picture. Your own skins appear together under **Yours**. In **Customize**, under **Style**,
 choose a collection and a theme to borrow its heading face and sounds. Choose **None** to remove
 the borrowed style. The style is your change, so the theme's own files stay as they are.
-**Picture** adjusts how much of the image shows. **Motion** stills it. **Sounds** turns the
-notifications on or off.
+**Picture** adjusts how much of the image shows. **Motion** stills it. **Sounds**, off at
+first, plays the theme's own when a session needs you or finishes.
 
 ## The app's icon
 
@@ -357,8 +357,8 @@ licence that lets you pass it on. Put it beside the face as `fonts/OFL.txt`.
 `sounds.needsYou` plays when a notice says a session came to need the person, and
 `sounds.finished` when one finished: never for the session on screen while the person is at the
 window, and once for any number told together. Any file the system plays (M4A, WAV, AIFF, MP3);
-keep each under a second and a half, and quiet at its start. The person turns them off in
-Settings ▸ Appearance ▸ Sounds. Only a Mac plays them yet.
+keep each under a second and a half, and quiet at its start. They are off until the
+person turns them on in Settings ▸ Appearance ▸ Customize ▸ Sounds. Only a Mac plays them yet.
 
 ## Sharing
 
