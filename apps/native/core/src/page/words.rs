@@ -124,6 +124,13 @@ impl Words {
         Some(from..until.max(from))
     }
 
+    /// Whether `place` is in it, its two ends included.
+    pub fn holds(&self, place: &Place) -> bool {
+        let key = |place: &Place| (order(place.field), place.at);
+        let (first, last) = self.ends();
+        (key(&first)..=key(&last)).contains(&key(place))
+    }
+
     /// Whether block `block`, which holds no words of its own (a rule, a player, a picture), is
     /// between the two ends.
     pub fn covers(&self, block: usize) -> bool {

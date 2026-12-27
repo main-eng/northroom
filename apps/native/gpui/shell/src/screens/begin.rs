@@ -680,6 +680,14 @@ impl Render for Begin {
         // Home's still.
         let ground =
             kit::controls::placed("begin-box", cx.entity_id(), at).block_mouse_except_scroll();
+        let ground = ground.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|screen, press: &MouseDownEvent, window, cx| {
+                screen.field.update(cx, |field, cx| {
+                    field.right_press_beside(press.position, window, cx);
+                });
+            }),
+        );
         let drop = kit::controls::placed("begin-drop", cx.entity_id(), at).on_drop(cx.listener(
             |screen, dropped: &ExternalPaths, window, cx| {
                 screen.attach(dropped.paths(), cx);

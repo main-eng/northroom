@@ -29,6 +29,7 @@ use kit::motion::now;
 use kit::nr::*;
 use kit::platform::ClaimedClipboard;
 use kit::text::{Setting, draw_set_lines};
+use kit::text_menu;
 use kit::theme::{Token, color, mixed};
 use northroom_core::long::Long;
 use northroom_core::long::ffi::{TextRows, copy_refused_note, opened_long_text, read_only_note};
@@ -257,14 +258,19 @@ impl LongText {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let now = now();
-        if self.down.press(event.position, self.frame, now)
-            || self.across.press_across(event.position, self.frame, now)
+        let left = event.button == MouseButton::Left;
+        if left
+            && (self.down.press(event.position, self.frame, now)
+                || self.across.press_across(event.position, self.frame, now))
         {
             cx.notify();
             return;
         }
         window.focus(&self.focus, cx);
-        if event.button != MouseButton::Left {
+        if !left {
+            if event.button == MouseButton::Right {
+                self.right_click(event.position, window, cx);
+            }
             return;
         }
         self.note = None;
@@ -278,6 +284,45 @@ impl LongText {
             self.selection.head = byte;
         }
         cx.notify();
+    }
+
+    /// A right click at window point `at` opens the text's menu. What is selected stays when the
+    /// click is in it; else the word there is selected, and beside the words nothing changes.
+    fn right_click(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.note = None;
+        let selected = self.selection.range();
+        let near = self.byte_near(at);
+        let kept = near.is_some_and(|byte| (selected.start..=selected.end).contains(&byte));
+        if (selected.is_empty() || !kept)
+            && let Some(word) = self.word_under(at)
+        {
+            self.selection = word;
+        }
+        cx.notify();
+        let text = text_menu::Text {
+            selected: !self.selection.range().is_empty(),
+            all: true,
+            ..text_menu::Text::default()
+        };
+        text_menu::open(text, None, at, window, cx);
+    }
+
+    /// The word window point `at` is on, as a selection of it.
+    fn word_under(&self, at: Point<Pixels>) -> Option<Selection> {
+        let rows = self.text.as_ref()?.count().rows as f64 * f64::from(LINE);
+        let down = f64::from(f32::from(at.y - self.frame.origin.y) - INSET);
+        if !(0.0..rows).contains(&(down + self.down.long_offset())) {
+            return None;
+        }
+        let (row, line) = self.row_near(at)?;
+        let shaped = self.shaped(row, &line);
+        let places = places(&shaped, shaped.set(color(Token::Foreground)).1.as_ref());
+        let x = f32::from(at.x) - self.left();
+        let word = super::source::word_under(&places, &line.shown, x)?;
+        Some(Selection {
+            anchor: line.byte_at(word.start),
+            head: line.byte_at(word.end),
+        })
     }
 
     fn mouse_move(

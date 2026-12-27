@@ -30,6 +30,7 @@ use crate::core::inset;
 use crate::draw::{rounded, stroke};
 use crate::platform::{read_clipboard, write_clipboard};
 use crate::text::{self, Run, browser_baseline};
+use crate::text_menu::{self, Takes};
 use crate::theme::{Face, Token, color};
 use gpui::{
     App, Bounds, ContentMask, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
@@ -969,6 +970,78 @@ impl Field {
         self.changed(false, window, cx);
     }
 
+    fn right_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.enabled {
+            return;
+        }
+        cx.stop_propagation();
+        window.prevent_default();
+        let (lines, at) = (self.lines(), self.local(event.position));
+        let (near, on) = (self.index_at(&lines, at), self.letter_at(&lines, at));
+        self.right_press((near, on), event.position, window, cx);
+    }
+
+    /// A right click at window point `position`, nearest place `at` of the text and on the letter
+    /// at byte `on`, if on one: it selects what `right_clicked` says and opens the text's menu.
+    pub fn right_press(
+        &mut self,
+        (at, on): (usize, Option<usize>),
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        let editing = &mut self.editing;
+        // A password's words are not shown, so none is taken.
+        let on = on.filter(|_| !self.secret);
+        let taken = right_clicked(&editing.content, &editing.selected, at, on);
+        if taken != editing.selected {
+            editing.move_to(taken.start);
+            editing.select_to(taken.end);
+            self.changed(false, window, cx);
+        }
+        let text = text_menu::Text {
+            selected: !self.secret && !self.editing.selected.is_empty(),
+            takes: Takes::Typed,
+            all: !self.editing.content.is_empty(),
+            ..text_menu::Text::default()
+        };
+        text_menu::open(text, None, position, window, cx);
+    }
+
+    /// A right click at window point `position`, on the box this field is in but beside it: the
+    /// field's menu opens there, with what is selected as it is.
+    pub fn right_press_beside(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = self.editing.caret();
+        self.right_press((at, None), position, window, cx);
+    }
+
+    /// The letter under `at` (from the text area's top-left, before scrolling), by its byte;
+    /// `None` beside the text.
+    fn letter_at(&self, lines: &[FieldLine], at: Point<Pixels>) -> Option<usize> {
+        let row = match self.shape {
+            Shape::OneLine => 0,
+            Shape::Wrapped { .. } => {
+                let row = (f32::from(at.y) / self.line_height()).floor();
+                (row >= 0.0).then_some(row as usize)?
+            }
+        };
+        let x = f64::from(f32::from(at.x) - self.indent(lines));
+        let mut glyphs = lines.get(row)?.glyphs.iter();
+        let under = glyphs.find(|glyph| glyph.x <= x && x < glyph.x + glyph.advance)?;
+        Some(under.start)
+    }
+
     /// A drag that reached byte `at` of the text selects from where the press began to there.
     pub fn drag_to(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.select_to(at, window, cx);
@@ -1488,6 +1561,7 @@ impl Render for Field {
                     .on_scroll(cx.listener(Self::wheel))
             })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
@@ -1511,7 +1585,7 @@ impl Render for Field {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use gpui::{AppContext as _, Entity, TestAppContext};
 
     /// Starts the core and installs the text system, which supply theme colours and metrics.
     fn start(cx: &mut TestAppContext) {
@@ -1572,6 +1646,81 @@ mod tests {
             field.move_to(0, window, cx);
             assert!(!field.goes(-1) && field.goes(1), "at the start");
         });
+    }
+
+    /// A field with the window's menus over it.
+    struct Under {
+        field: Entity<Field>,
+        menus: Entity<crate::menu::Menus>,
+    }
+
+    impl Render for Under {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let whole = gpui::div().size_full();
+            whole.child(self.field.clone()).child(self.menus.clone())
+        }
+    }
+
+    /// The menu a right click opens has the keys while the field keeps the focus: a rename or a
+    /// cell being typed in does not end, and what is chosen is done to the field.
+    #[gpui::test]
+    fn a_right_click_opens_a_menu_that_leaves_the_field_open(cx: &mut TestAppContext) {
+        start(cx);
+        let ended = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (under, cx) = cx.add_window_view(|window, cx| {
+            let menus = cx.new(crate::menu::Menus::new);
+            text_menu::install(&menus, cx);
+            let field = cx.new(|cx| {
+                let mut field = Field::new("Name", "one two", window, cx);
+                let words = Bounds {
+                    origin: point(px(10.0), px(10.0)),
+                    size: size(px(300.0), px(20.0)),
+                };
+                field.place(words, words, cx);
+                field
+            });
+            Under { field, menus }
+        });
+        let (field, menus) =
+            cx.read(|cx| (under.read(cx).field.clone(), under.read(cx).menus.clone()));
+        let heard = ended.clone();
+        let _committed = cx.update(|_, cx| {
+            cx.bind_keys(bindings());
+            cx.subscribe(&field, move |_, _: &Committed, _| heard.set(true))
+        });
+        let open = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.activate_window();
+                window.draw(cx).clear(cx);
+            });
+            let beside = point(px(250.0), px(20.0));
+            cx.simulate_mouse_down(beside, MouseButton::Right, gpui::Modifiers::default());
+            assert!(cx.read(|cx| menus.read(cx).is_open()));
+        };
+        let now = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let field = field.read(cx);
+                assert!(field.focus.is_focused(window));
+                (
+                    field.editing.content.clone(),
+                    field.editing.selected.clone(),
+                )
+            })
+        };
+        open(cx);
+        // Beside the words the caret goes to their end, and nothing is taken.
+        assert_eq!(now(cx), ("one two".to_owned(), 7..7));
+        // Letters light the menu's rows, and Backspace and Escape are the menu's too.
+        cx.simulate_keystrokes("s backspace escape");
+        assert_eq!(now(cx).0, "one two");
+        assert!(cx.read(|cx| !menus.read(cx).is_open()));
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(now(cx).0, "one tw", "the keys are the field's again");
+        open(cx);
+        cx.simulate_keystrokes("s enter");
+        assert_eq!(now(cx), ("one tw".to_owned(), 0..6), "Select All");
+        assert!(!ended.get(), "typing never ended");
     }
 
     #[gpui::test]

@@ -393,6 +393,25 @@ impl Engine {
         }
     }
 
+    /// A right click on `column` of visible `line`: what is selected stays when it is there, else
+    /// the word there is selected. On a blank nothing changes.
+    pub(super) fn select_for_menu(&self, line: usize, column: usize) {
+        let mut term = self.term.lock();
+        let Some(point) = point_in_view(&term, line, column) else {
+            return;
+        };
+        let cell = &term.grid()[point];
+        let (wide, blank) = (
+            cell.flags.contains(Flags::WIDE_CHAR),
+            cell.c.is_whitespace(),
+        );
+        let selection = term.selection.as_ref();
+        let selected = selection.and_then(|selection| selection.to_range(&term));
+        if !blank && !is_selected(selected.as_ref(), point, wide) {
+            term.selection = Some(Selection::new(SelectionType::Semantic, point, Side::Left));
+        }
+    }
+
     /// The word that shows at `column` of visible `line`, as `terminal::paths` reads one
     /// (everything between two blanks), over every row it wraps across. `None` on a blank.
     pub(super) fn word_at(&self, line: usize, column: usize) -> Option<Word> {
@@ -1610,6 +1629,25 @@ mod tests {
             select(&engine, SelectionType::Simple, (1, 7), (1, 9)),
             "日本"
         );
+    }
+
+    #[test]
+    fn a_right_click_keeps_a_selection_it_is_on_and_else_takes_the_word_there() {
+        let engine = showing("hello big world");
+        engine.select_for_menu(0, 7);
+        assert_eq!(engine.selected_text(), "big");
+        select(&engine, SelectionType::Simple, (0, 0), (0, 8));
+        engine.select_for_menu(0, 7);
+        assert_eq!(engine.selected_text(), "hello big");
+        // A blank, and past the last line written: what is selected is not lost.
+        engine.select_for_menu(0, 9);
+        engine.select_for_menu(3, 0);
+        assert_eq!(engine.selected_text(), "hello big");
+        engine.select_for_menu(0, 10);
+        assert_eq!(engine.selected_text(), "world");
+        // Off the grid there is nothing to take.
+        engine.select_for_menu(9_999, 9_999);
+        assert_eq!(engine.selected_text(), "world");
     }
 
     #[test]

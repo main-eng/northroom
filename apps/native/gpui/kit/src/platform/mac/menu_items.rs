@@ -146,8 +146,7 @@ unsafe fn item_at(main: Id, place: &[usize]) -> Id {
 }
 
 /// Replacement `validateMenuItem:` for the application delegate. It keeps the delegate's answer
-/// and enables paste items only with text or files on the clipboard (fields paste text, as
-/// AppKit text views do; folders paste files).
+/// and enables paste items only with something on the clipboard to paste (`holds_paste`).
 extern "C-unwind" fn validate(this: Id, selector: objc2::runtime::Sel, item: Id) -> Bool {
     type Own = unsafe extern "C-unwind" fn(Id, objc2::runtime::Sel, Id) -> Bool;
     // SAFETY: the original implementation has the selector's types (`c@:@`).
@@ -164,7 +163,7 @@ extern "C-unwind" fn validate(this: Id, selector: objc2::runtime::Sel, item: Id)
     Bool::new(valid.as_bool() && (!pastes || crate::platform::clipboard::holds_paste()))
 }
 
-/// Marks the items at `places` as paste items, enabled only with text or files on the clipboard.
+/// Marks the items at `places` as paste items, enabled only with something to paste.
 /// Replaces the delegate's `validateMenuItem:` on first call.
 pub fn paste_items(places: &[Vec<usize>]) {
     // SAFETY: on the main thread; every place is an item the caller set, and the replacement

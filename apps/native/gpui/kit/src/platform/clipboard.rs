@@ -221,14 +221,32 @@ pub fn clipboard_holds_files(cx: &App) -> bool {
     !read_clipboard_files(cx).is_empty()
 }
 
-/// Whether the clipboard holds text or files, which enables the menu bar's Paste (fields paste
-/// text, folders paste files). Reads only the types on the system clipboard.
+/// Whether the clipboard holds anything to paste, which enables a text's Paste.
+#[cfg(target_os = "macos")]
+pub fn clipboard_holds_paste(_: &App) -> bool {
+    holds_paste()
+}
+
+/// Whether the clipboard holds anything to paste, which enables a text's Paste.
+#[cfg(not(target_os = "macos"))]
+pub fn clipboard_holds_paste(cx: &App) -> bool {
+    if nr_launch().unattended {
+        return check::read().is_some() || !check::read_files().is_empty();
+    }
+    let held = cx.read_from_clipboard();
+    held.is_some_and(|item| !item.entries().is_empty())
+}
+
+/// Whether the clipboard holds text, files or a picture, which enables the menu bar's Paste
+/// (fields paste text, folders files, and a message box takes all three). Reads only the types
+/// on the system clipboard: reading what is on it can ask the person first.
 #[cfg(target_os = "macos")]
 pub(crate) fn holds_paste() -> bool {
     if nr_launch().unattended {
         check::read().is_some() || check::has_files()
     } else {
-        super::mac::pasteboard::general_has_words() || has_files()
+        use super::mac::pasteboard::{general_has_picture, general_has_words};
+        general_has_words() || has_files() || general_has_picture()
     }
 }
 

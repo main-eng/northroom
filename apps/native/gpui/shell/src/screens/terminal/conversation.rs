@@ -60,6 +60,7 @@ use kit::controls::input::{Field, Ground, Keys, Placeholder, Shape};
 use kit::lists::scroll::Scroller;
 use kit::motion::now;
 use kit::nr::{NrCardMark, NrRect};
+use kit::text_menu;
 use kit::theme::{CONTROL_RADIUS, Face, Token, color};
 use northroom_core::dictation::Then;
 use northroom_core::dictation::ffi::{
@@ -72,23 +73,24 @@ use northroom_core::scroll::route::WHEEL_CLICK_POINTS;
 use northroom_core::sessions::conversation::ffi::{
     Answered, Buttons, Commands, Conversation, CopyButton, EditButton, Footer, GapLine, Latest,
     Lines, Listed, Message, Offers, Options, Over, PartShown, Pressed, Sends, SheetButton,
-    SourceButton, Speak, SpeakButton, Which, conversation_answer, conversation_approve,
-    conversation_attach, conversation_attach_picture, conversation_attached, conversation_awaits,
-    conversation_begins, conversation_buttons, conversation_command, conversation_commands,
-    conversation_copied, conversation_copy, conversation_copy_buttons, conversation_detach,
-    conversation_dictation, conversation_draft, conversation_dragged, conversation_edge_scroll,
-    conversation_edit, conversation_edit_button, conversation_end_edit, conversation_find,
-    conversation_find_asks, conversation_find_end, conversation_find_next, conversation_footer,
-    conversation_gap, conversation_gap_take, conversation_given_back, conversation_keep_draft,
-    conversation_latest, conversation_message, conversation_message_asks, conversation_next_mode,
-    conversation_options, conversation_options_menu, conversation_picks_files,
-    conversation_picks_files_with, conversation_pressed, conversation_presses,
-    conversation_put_away, conversation_read_out, conversation_recalled, conversation_refer,
-    conversation_released, conversation_say, conversation_scroll_code, conversation_select_all,
-    conversation_sends_back, conversation_sheet_button, conversation_show_other,
-    conversation_shown, conversation_source_button, conversation_speak, conversation_speak_button,
-    conversation_stop, conversation_to_latest, conversation_tray, conversation_tray_point,
-    conversation_tray_press, conversation_verdict_at, conversation_works,
+    SourceButton, Speak, SpeakButton, Which, conversation_address_at, conversation_answer,
+    conversation_approve, conversation_attach, conversation_attach_picture, conversation_attached,
+    conversation_awaits, conversation_begins, conversation_buttons, conversation_command,
+    conversation_commands, conversation_copied, conversation_copy, conversation_copy_buttons,
+    conversation_detach, conversation_dictation, conversation_draft, conversation_dragged,
+    conversation_edge_scroll, conversation_edit, conversation_edit_button, conversation_end_edit,
+    conversation_find, conversation_find_asks, conversation_find_end, conversation_find_next,
+    conversation_footer, conversation_gap, conversation_gap_take, conversation_given_back,
+    conversation_keep_draft, conversation_latest, conversation_message, conversation_message_asks,
+    conversation_next_mode, conversation_options, conversation_options_menu,
+    conversation_picks_files, conversation_picks_files_with, conversation_press_for_menu,
+    conversation_pressed, conversation_presses, conversation_put_away, conversation_read_out,
+    conversation_recalled, conversation_refer, conversation_released, conversation_say,
+    conversation_scroll_code, conversation_select_all, conversation_sends_back,
+    conversation_sheet_button, conversation_show_other, conversation_shown,
+    conversation_source_button, conversation_speak, conversation_speak_button, conversation_stop,
+    conversation_to_latest, conversation_tray, conversation_tray_point, conversation_tray_press,
+    conversation_verdict_at, conversation_works,
 };
 use std::time::Duration;
 
@@ -1217,6 +1219,47 @@ impl Shown {
         self.selecting = true;
         self.message.update(cx, |field, cx| field.deselect(cx));
         conversation_pressed(number, x, y, event.click_count, event.modifiers.shift)
+    }
+
+    /// Whether window point `at` is on the message box of the screen at `frame`.
+    pub fn over_message(
+        &self,
+        number: u64,
+        frame: Bounds<Pixels>,
+        at: Point<Pixels>,
+        cx: &App,
+    ) -> bool {
+        let message = self.message_place(number, frame, cx);
+        kit::core::contains(&placed(&message.frame, frame), at)
+    }
+
+    /// A right click at window point `at` on terminal `number`'s conversation, before its menu
+    /// opens (`conversation_press_for_menu`): what the menu is for, and the address of the link
+    /// there. None for one off the conversation, or on the list over the box.
+    pub fn right_pressed(
+        &mut self,
+        number: u64,
+        at: Point<Pixels>,
+        cx: &mut App,
+    ) -> Option<(text_menu::Text, Option<String>)> {
+        let on_list = self.list.frame();
+        if !kit::core::contains(&self.room, at)
+            || on_list.is_some_and(|list| kit::core::contains(&list, at))
+        {
+            return None;
+        }
+        let (x, y) = within(at, self.room);
+        conversation_press_for_menu(number, x, y);
+        let selected = conversation_copied(number).is_some();
+        if selected {
+            self.message.update(cx, |field, cx| field.deselect(cx));
+        }
+        let text = text_menu::Text {
+            selected,
+            all: true,
+            ..text_menu::Text::default()
+        };
+        Some((text, conversation_address_at(number, x, y)))
     }
 
     // MARK: The box's buttons

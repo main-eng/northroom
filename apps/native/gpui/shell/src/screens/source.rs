@@ -27,7 +27,7 @@ use gpui::{
     MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba, ScrollDelta, ScrollEvent, Styled,
     Task, Window, canvas, point, px,
 };
-use kit::controls::edit::{next_grapheme, next_word, previous_grapheme, previous_word};
+use kit::controls::edit::{TAKES_WORD, next_grapheme, next_word, previous_grapheme, previous_word};
 use kit::controls::input;
 use kit::controls::placed;
 use kit::core::{contains, frame, text};
@@ -37,6 +37,7 @@ use kit::motion::now;
 use kit::nr::*;
 use kit::platform::{read_clipboard, write_clipboard};
 use kit::text::{Run, SetLine, Setting, draw_set_lines, set};
+use kit::text_menu::{self, Takes};
 use kit::theme::{Face, Token, color, mixed, stated};
 use northroom_core::highlight::{self, Look, Palette};
 use northroom_core::source::{
@@ -277,6 +278,16 @@ pub(super) fn word_around(words: &str, at: usize) -> Range<usize> {
         .find(|(_, character)| !word(*character))
         .map_or(words.len(), |(index, _)| at + index);
     start..end
+}
+
+/// The word of a line's `words` that x `at` is on, with the line's caret stops as `places`:
+/// `None` beside the words, and on a sign or a blank.
+pub(super) fn word_under(places: &[(usize, f32)], words: &str, at: f32) -> Option<Range<usize>> {
+    let (last, _) = places.split_last()?;
+    let after = places.iter().position(|(_, x)| *x > at)?;
+    let (letter, _) = places[after.checked_sub(1)?];
+    let on_word = word_around(words, letter);
+    (at < last.1 && on_word.contains(&letter)).then_some(on_word)
 }
 
 /// A step of the caret.
@@ -922,13 +933,17 @@ impl Source {
     // MARK: Pointer and keys
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let now = now();
-        if self.down.press(event.position, self.frame, now) {
+        let on_bar =
+            event.button == MouseButton::Left && self.down.press(event.position, self.frame, now());
+        if on_bar {
             cx.notify();
             return;
         }
         window.focus(&self.focus, cx);
         if event.button != MouseButton::Left {
+            if event.button == MouseButton::Right {
+                self.right_click(event.position, window, cx);
+            }
             return;
         }
         // A press inside a tab's spaces lands on the nearer end of the tab.
@@ -945,6 +960,49 @@ impl Source {
         }
         self.selecting = true;
         cx.notify();
+    }
+
+    /// A right click at window point `at` opens the text's menu. What is selected stays when the
+    /// click is in it; else the word there is selected. Beside the words the caret goes there,
+    /// where the file can be typed in.
+    fn right_click(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let spot = self.spot(self.offset(self.spot_at(at)));
+        let (from, to) = self.ordered();
+        if from == to || !(from..=to).contains(&spot) {
+            let takes_word = TAKES_WORD || !self.takes_changes;
+            if let Some(word) = self.word_at(at).filter(|_| takes_word) {
+                (self.anchor, self.head) = word;
+            } else if self.takes_changes {
+                (self.anchor, self.head) = (spot, spot);
+            }
+            self.column = None;
+            self.start_blinking(cx);
+            cx.notify();
+        }
+        let text = text_menu::Text {
+            selected: self.anchor != self.head,
+            takes: if self.takes_changes {
+                Takes::Typed
+            } else {
+                Takes::Nothing
+            },
+            all: true,
+            ..text_menu::Text::default()
+        };
+        text_menu::open(text, None, at, window, cx);
+    }
+
+    /// The word window point `at` is on, from its start to its end.
+    fn word_at(&self, at: Point<Pixels>) -> Option<(Spot, Spot)> {
+        let within = at - self.origin();
+        let line = (f32::from(within.y) / LINE).floor();
+        let line = (line >= 0.0).then_some(line as usize)?;
+        let shown = self.lines.get(line)?;
+        let kept = shown.set(color(Token::Foreground));
+        let places = places(shown, kept.1.as_ref());
+        let word = word_under(&places, &shown.text, f32::from(within.x))?;
+        let spot = |at| Spot { line, at };
+        Some((spot(word.start), spot(word.end)))
     }
 
     fn mouse_move(
@@ -1333,6 +1391,23 @@ impl Render for Source {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_is_under_the_pointer_only_on_its_letters() {
+        // Each letter is 10 wide.
+        let words = "let x_1 = f(ab)";
+        let stops: Vec<(usize, f32)> = (0..=words.len()).map(|at| (at, at as f32 * 10.0)).collect();
+        assert_eq!(word_under(&stops, words, 1.0), Some(0..3));
+        assert_eq!(word_under(&stops, words, 29.0), Some(0..3));
+        assert_eq!(word_under(&stops, words, 55.0), Some(4..7));
+        assert_eq!(word_under(&stops, words, 125.0), Some(12..14));
+        // A blank, a sign beside a word, past the end, before the start, and an empty line.
+        assert_eq!(word_under(&stops, words, 35.0), None);
+        assert_eq!(word_under(&stops, words, 115.0), None);
+        assert_eq!(word_under(&stops, words, 151.0), None);
+        assert_eq!(word_under(&stops, words, -1.0), None);
+        assert_eq!(word_under(&[(0, 0.0)], "", 0.0), None);
+    }
 
     #[test]
     fn a_long_file_is_split_into_lines_without_copying_it_for_each() {

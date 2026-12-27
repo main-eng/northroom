@@ -95,6 +95,27 @@ pub fn text_between(glyphs: &[Glyph], from: usize, to: usize) -> String {
         .collect()
 }
 
+/// The word glyph `at` is in, by its first and last glyph: `None` on a sign or a blank. A word
+/// broken to fit its line is one word, and an apostrophe inside a word is part of it.
+pub fn word_around(glyphs: &[Glyph], at: usize) -> Option<(usize, usize)> {
+    let read = reading(glyphs);
+    let letter = |index: usize| read.get(index).is_some_and(|(it, _)| it.is_alphanumeric());
+    let in_word = |index: usize| {
+        let joins = |it: char| matches!(it, '\'' | '’' | '_');
+        let joined = read.get(index).is_some_and(|(it, _)| joins(*it));
+        letter(index) || (joined && index > 0 && letter(index - 1) && letter(index + 1))
+    };
+    let under = read.iter().position(|(_, owner)| *owner == Some(at))?;
+    if !in_word(under) {
+        return None;
+    }
+    let first = (0..under).rev().take_while(|index| in_word(*index)).last();
+    let last = (under..read.len())
+        .take_while(|index| in_word(*index))
+        .last();
+    Some((read[first.unwrap_or(under)].1?, read[last?].1?))
+}
+
 /// The room glyphs `chosen` take, one frame a line, so a selection shows no seams between its
 /// letters.
 pub fn lines_of(glyphs: &[Glyph], chosen: std::ops::Range<usize>) -> Vec<Rect> {
@@ -186,6 +207,27 @@ mod tests {
         assert_eq!(find(&glyphs, "TO no"), [(2, 5)]);
         assert_eq!(find(&glyphs, "o"), [(3, 3), (5, 5)]);
         assert!(find(&glyphs, "").is_empty());
+    }
+
+    #[test]
+    fn a_word_is_found_from_any_of_its_glyphs() {
+        let mut glyphs = Vec::new();
+        for (index, letter) in "I don't, no".chars().enumerate() {
+            glyphs.push(glyph(&letter.to_string(), index as f64 * 6.0, 0.0));
+        }
+        assert_eq!(word_around(&glyphs, 0), Some((0, 0)));
+        assert_eq!(word_around(&glyphs, 2), Some((2, 6)));
+        assert_eq!(word_around(&glyphs, 5), Some((2, 6)));
+        assert_eq!(word_around(&glyphs, 10), Some((9, 10)));
+        // On a blank, a sign, and past the end there is none.
+        assert_eq!(word_around(&glyphs, 1), None);
+        assert_eq!(word_around(&glyphs, 7), None);
+        assert_eq!(word_around(&glyphs, 99), None);
+        // A word the line broke goes on where the next line begins; other lines are apart.
+        let mut broken = vec![glyph("a", 0.0, 0.0), glyph("b", 0.0, 20.0)];
+        assert_eq!(word_around(&broken, 0), Some((0, 0)));
+        broken[1].begins = Begins::InsideWord;
+        assert_eq!(word_around(&broken, 0), Some((0, 1)));
     }
 
     #[test]

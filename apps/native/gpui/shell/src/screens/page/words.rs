@@ -8,7 +8,7 @@ use super::field::{Field, Slot};
 use super::{Page, marks};
 use crate::screens::drag_edge::{DragEdge, DragSelects, Room};
 use gpui::{App, Bounds, Context, Pixels, Point, Window, px};
-use kit::controls::edit::{from_utf16, range_from_utf16, to_utf16};
+use kit::controls::edit::{from_utf16, range_from_utf16, to_utf16, word_at};
 use kit::core::{contains, frame, rect};
 use kit::nr::*;
 use kit::text::Layer;
@@ -120,6 +120,31 @@ impl Page {
         Some(Place {
             field,
             at: to_utf16(&words.text, found),
+        })
+    }
+
+    /// The two ends of the word page point `at` is on; `None` beside the words.
+    pub(super) fn word_places(&mut self, at: Point<Pixels>) -> Option<(Place, Place)> {
+        let laid = self.laid.as_ref()?;
+        let index = slot_near(&laid.slots, at)?;
+        let slot = laid.slots[index].clone();
+        let field = named(&slot)?;
+        let words = self.resting.field(index, &slot, &page_field_words(field)?);
+        let letter = words.letter_at(at - slot.frame.origin)?;
+        let word = word_at(&words.text, letter);
+        let place = |found| Place {
+            field,
+            at: to_utf16(&words.text, found),
+        };
+        let has_letters = words.text[word.clone()].chars().any(char::is_alphanumeric);
+        has_letters.then(|| (place(word.start), place(word.end)))
+    }
+
+    /// Whether page point `at` is on a block that shows as a diagram, not as its words.
+    pub(super) fn is_on_drawn(&self, at: Point<Pixels>) -> bool {
+        self.laid.as_ref().is_some_and(|laid| {
+            let mut under = laid.slots.iter().filter(|slot| contains(&slot.frame, at));
+            under.any(|slot| laid.is_drawn(slot))
         })
     }
 

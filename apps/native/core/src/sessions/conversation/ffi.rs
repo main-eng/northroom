@@ -1194,6 +1194,23 @@ pub fn conversation_pressed(number: u64, x: f64, y: f64, presses: usize, extend:
     select(number, |view, _| view.press(x - left, y, presses, extend))
 }
 
+/// A right click at (`x`, `y`) of the conversation terminal `number` shows, before its menu
+/// opens: what is selected stays when it is there, else the word there is selected
+/// (`View::press_for_menu`). True when what is selected changed.
+pub fn conversation_press_for_menu(number: u64, x: f64, y: f64) -> bool {
+    let left = screen::shown(number, |shown| shown.left()).unwrap_or(0.0);
+    select(number, |view, _| view.press_for_menu(x - left, y))
+}
+
+/// The address of the link at (`x`, `y`) of the conversation terminal `number` shows, for the
+/// menu to copy. None for a link to a file, which has no address.
+pub fn conversation_address_at(number: u64, x: f64, y: f64) -> Option<String> {
+    match target_at(number, x, y) {
+        Some((_, Target::Address(address))) if is_safe_link(&address) => Some(address),
+        _ => None,
+    }
+}
+
 /// The pointer went to (`x`, `y`) with the button held: what is selected runs to there. True
 /// when it changed.
 pub fn conversation_dragged(number: u64, x: f64, y: f64) -> bool {

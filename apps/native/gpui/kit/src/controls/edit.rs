@@ -226,6 +226,28 @@ pub fn word_at(text: &str, index: usize) -> Range<usize> {
         .unwrap_or(index..index)
 }
 
+/// Whether a right click on a word of text that is typed in takes the word. On a Mac it does, as
+/// in every Mac field; elsewhere it puts the caret there, so what is pasted next replaces nothing.
+pub const TAKES_WORD: bool = cfg!(target_os = "macos");
+
+/// What a right click selects of `text`, which is typed in and has `selected` selected: that,
+/// when the click is in it; else the word it is on; else nothing, with the caret there. `at` is
+/// the place between two letters nearest the click, and `on` the letter it is on, if on one.
+pub fn right_clicked(
+    text: &str,
+    selected: &Range<usize>,
+    at: usize,
+    on: Option<usize>,
+) -> Range<usize> {
+    if !selected.is_empty() && (selected.start..=selected.end).contains(&at) {
+        return selected.clone();
+    }
+    on.filter(|_| TAKES_WORD)
+        .map(|letter| word_at(text, letter))
+        .filter(|word| text[word.clone()].chars().any(char::is_alphanumeric))
+        .unwrap_or(at..at)
+}
+
 /// The start of the word before `index` (⌥←).
 pub fn previous_word(text: &str, index: usize) -> usize {
     text.split_word_bound_indices()
@@ -263,6 +285,22 @@ mod tests {
         assert!(!field.undo(), "nothing is left to undo");
         assert!(field.redo() && field.redo());
         assert_eq!(field.content, "aXbc");
+    }
+
+    #[test]
+    fn a_right_click_keeps_what_is_selected_under_it_and_else_takes_the_word() {
+        let text = "one two, three";
+        // In what is selected, its edges included, all of it stays.
+        assert_eq!(right_clicked(text, &(0..7), 2, Some(2)), 0..7);
+        assert_eq!(right_clicked(text, &(0..7), 7, Some(7)), 0..7);
+        // Outside it, the word: on a Mac. Elsewhere the caret goes there.
+        let word = if TAKES_WORD { 9..14 } else { 11..11 };
+        assert_eq!(right_clicked(text, &(0..7), 11, Some(11)), word);
+        // On a sign, a blank, and past the end only the caret moves, so a paste adds.
+        assert_eq!(right_clicked(text, &(0..0), 7, Some(7)), 7..7);
+        assert_eq!(right_clicked(text, &(0..3), 8, Some(8)), 8..8);
+        assert_eq!(right_clicked(text, &(0..3), 14, None), 14..14);
+        assert_eq!(right_clicked("", &(0..0), 0, None), 0..0);
     }
 
     #[test]

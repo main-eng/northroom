@@ -11,6 +11,8 @@ const CHECK: &str = "com.northroom.native.check";
 const WORDS: &str = "public.utf8-plain-text";
 /// `NSPasteboardTypeFileURL`.
 const FILE: &str = "public.file-url";
+/// `NSPasteboardTypePNG` and `NSPasteboardTypeTIFF`, one of which every copied picture is.
+const PICTURES: [&str; 2] = ["public.png", "public.tiff"];
 
 fn check() -> Id {
     // SAFETY: created on first use and retained by the system.
@@ -68,6 +70,11 @@ pub fn general_has_words() -> bool {
 /// Whether the general pasteboard holds files. Reads only the types.
 pub fn general_has_files() -> bool {
     holds(general(), FILE)
+}
+
+/// Whether the general pasteboard holds a picture. Reads only the types.
+pub fn general_has_picture() -> bool {
+    PICTURES.iter().any(|kind| holds(general(), kind))
 }
 
 /// Whether the checks' pasteboard holds files.

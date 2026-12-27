@@ -32,6 +32,11 @@ impl Block {
     pub fn columns(&self) -> RangeInclusive<usize> {
         self.first.1..=self.last.1
     }
+
+    /// Whether `cell`, a row and a column, is one of its cells.
+    pub fn has(&self, cell: (usize, usize)) -> bool {
+        self.rows().contains(&cell.0) && self.columns().contains(&cell.1)
+    }
 }
 
 /// The rows of a copied block as they are added.
@@ -122,6 +127,8 @@ mod tests {
         assert_eq!(block, Block::between((2, 3), (4, 1)));
         assert_eq!(block, Block::between((2, 1), (4, 3)));
         assert_eq!((block.rows(), block.columns()), (2..=4, 1..=3));
+        assert!(block.has((2, 1)) && block.has((4, 3)));
+        assert!(!block.has((1, 1)) && !block.has((4, 4)));
     }
 
     #[test]

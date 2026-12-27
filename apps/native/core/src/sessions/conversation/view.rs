@@ -17,7 +17,9 @@ use super::layout::{
     copy_button, ends_turn, scroll_code, sheet_button, source_button, speak_button, Laid, Looks,
     LATEST_FAR,
 };
-use super::select::{answer, around, copied, marked_with, place_at, selected_ink, At, Selected};
+use super::select::{
+    answer, around, copied, is_on, marked_with, place_at, selected_ink, At, Selected,
+};
 use crate::board::card::{Ink, Mark};
 use crate::board::Frame;
 use crate::page::layout::Diagram;
@@ -585,6 +587,35 @@ impl View {
             .flatten();
         self.selected = Some(taken.unwrap_or(begun));
         self.selected().copied() != shown
+    }
+
+    /// Whether (`x`, `y`) of the view is on what is selected.
+    fn is_on_selected(&self, x: f64, y: f64) -> bool {
+        let Some(selected) = self.selected() else {
+            return false;
+        };
+        let mut parts = self.shown.parts.iter().rev();
+        let over = parts.find(|in_view| in_view.top <= y);
+        over.filter(|over| selected.reaches(over.part))
+            .and_then(|over| Some((over, self.laid.get(&over.part)?)))
+            .is_some_and(|(over, laid)| is_on(over.part, laid, selected, (x, y - over.top)))
+    }
+
+    /// A right click at (`x`, `y`) of the view: what is selected stays when it is there, else
+    /// the word there is selected. Beside the words nothing changes, so a click that just
+    /// misses what was selected loses nothing. True when what is selected changed.
+    pub fn press_for_menu(&mut self, x: f64, y: f64) -> bool {
+        if self.is_on_selected(x, y) {
+            return false;
+        }
+        let was = self.selected;
+        let changed = self.press(x, y, 2, false);
+        // The word nearest the pointer is taken, which may not be one the pointer is on.
+        if !self.is_on_selected(x, y) {
+            self.selected = was;
+            return false;
+        }
+        changed
     }
 
     /// The pointer went to (`x`, `y`) of the view with the button held: what is selected runs
@@ -1284,6 +1315,40 @@ mod tests {
         let (shown, _) = show(&mut view, &anew, 0.0);
         assert_eq!(tops(&shown), [(0, 0.0)]);
         assert_eq!(shown.length, 70.0);
+    }
+
+    #[test]
+    fn a_right_click_keeps_a_selection_it_is_on_and_else_takes_the_word_there() {
+        let parts = vec![
+            Part::Said {
+                text: "First words here".to_owned(),
+            },
+            Part::Said {
+                text: "Second answer".to_owned(),
+            },
+        ];
+        let mut lay = drawn(600.0);
+        let mut view = View::default();
+        view.show(&parts, (600.0, 400.0), 0.0, &mut lay);
+        let second = view.shown.parts[1].top + 14.0;
+        // With nothing selected it takes the word there, and beside the words nothing.
+        assert!(!view.press_for_menu(590.0, 14.0));
+        assert_eq!(view.selected(), None);
+        assert!(view.press_for_menu(10.0, 14.0));
+        assert_eq!(view.copied(&parts, &mut lay), "First");
+        // On what is selected, all of that stays, from one part to another.
+        view.press(0.0, 14.0, 1, false);
+        view.drag(590.0, second);
+        let all = view.copied(&parts, &mut lay);
+        assert!(!view.press_for_menu(10.0, 14.0));
+        assert!(!view.press_for_menu(10.0, second));
+        // A click that just misses it loses none of it.
+        assert!(!view.press_for_menu(590.0, second));
+        assert_eq!(view.copied(&parts, &mut lay), all);
+        // On a word outside it, that word is taken instead.
+        view.press(10.0, 14.0, 2, false);
+        assert!(view.press_for_menu(10.0, second));
+        assert_eq!(view.copied(&parts, &mut lay), "Second");
     }
 
     #[test]

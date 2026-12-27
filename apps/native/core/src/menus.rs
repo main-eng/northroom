@@ -13,6 +13,7 @@ mod icons;
 pub mod keys;
 pub mod layout;
 pub mod slash;
+pub mod text;
 mod widgets;
 
 use crate::columns::WidgetAction;

@@ -39,8 +39,13 @@ use kit::lists::chip;
 use kit::menu::Run;
 use kit::nr::*;
 use kit::platform::{read_clipboard, write_clipboard};
+use kit::text_menu::{self, Takes};
+use northroom_core::menus::Role;
+use northroom_core::menus::ffi::menu_text;
 use northroom_core::sessions::conversation::ffi::{Which, conversation_option_picked};
-use northroom_core::terminal::ffi::{Opened, terminal_open_link, terminal_point};
+use northroom_core::terminal::ffi::{
+    Opened, terminal_address_at, terminal_open_link, terminal_point, terminal_press_for_menu,
+};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
@@ -964,6 +969,10 @@ impl Terminal {
             }
             // The keys stay with the message box, wherever the press is.
             window.focus(self.conversation.typing(), cx);
+            if event.button == MouseButton::Right {
+                self.right_click_said(event.position, window, cx);
+                return;
+            }
             self.press_conversation(event, window, cx);
             return;
         }
@@ -972,7 +981,7 @@ impl Terminal {
             return;
         }
         window.focus(&self.focus, cx);
-        if self.open_link(event, window, cx) {
+        if self.open_link(event, window, cx) || self.right_click_grid(event, window, cx) {
             return;
         }
         self.held = Some(event.button);
@@ -984,6 +993,58 @@ impl Terminal {
             &event.modifiers,
             window,
         );
+    }
+
+    /// A right click at window point `at` while the conversation shows opens the menu of what it
+    /// is on: the message box, or what was said.
+    fn right_click_said(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let (number, frame) = (self.shown, self.frame);
+        if self.conversation.over_message(number, frame, at, cx) {
+            let message = self.conversation.message().clone();
+            message.update(cx, |field, cx| field.right_press_beside(at, window, cx));
+            return;
+        }
+        let Some((text, link)) = self.conversation.right_pressed(number, at, cx) else {
+            return;
+        };
+        cx.notify();
+        // The message box has the keys, so what the menu does here is not sent to them.
+        let screen = cx.weak_entity();
+        let menu = menu_text(text_menu::as_it_stands(text, link.as_deref(), cx));
+        let run: Run = Rc::new(move |entry, window, cx| {
+            let _ = screen.update(cx, |screen, cx| match entry.role {
+                Role::Copy => screen.copy_said(&FieldCopy, window, cx),
+                Role::SelectAll => screen.select_said(&FieldSelectAll, window, cx),
+                _ => {
+                    text_menu::choose(entry, link.as_deref(), window, cx);
+                }
+            });
+        });
+        text_menu::show(menu, at, run, window, cx);
+    }
+
+    /// A right click on the grid opens its text's menu. False when it is not one, or a program
+    /// that tracks the mouse takes it.
+    fn right_click_grid(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let pixel = self.pixel(event.position, window);
+        let held = kit::keys::held(&event.modifiers);
+        if event.button != MouseButton::Right || !terminal_press_for_menu(self.shown, pixel, held) {
+            return false;
+        }
+        let text = text_menu::Text {
+            selected: !kit::core::text(&nr_terminal_copy(self.shown)).is_empty(),
+            takes: Takes::Pasted,
+            all: true,
+            ..text_menu::Text::default()
+        };
+        let link = terminal_address_at(self.shown, pixel);
+        text_menu::open(text, link, event.position, window, cx);
+        true
     }
 
     /// A single left press with ⌘ held (Control elsewhere) on a link, an address or a path
@@ -1748,6 +1809,18 @@ impl Render for Terminal {
                     .capture_action(cx.listener(Self::grid_find_up))
                     .capture_action(cx.listener(Self::grid_find_down))
                     .capture_action(cx.listener(Self::grid_find_newer))
+            })
+            .when(message.is_none(), |screen| {
+                screen
+                    .on_action(cx.listener(|screen, _: &FieldCopy, _, cx| {
+                        screen.copy_selection(cx);
+                    }))
+                    .on_action(cx.listener(|screen, _: &FieldPaste, _, cx| {
+                        screen.paste_clipboard(cx);
+                    }))
+                    .on_action(cx.listener(|screen, _: &FieldSelectAll, _, _| {
+                        nr_terminal_select_all(screen.shown);
+                    }))
             })
             .when(message.is_some(), |screen| {
                 screen

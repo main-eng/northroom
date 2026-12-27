@@ -41,5 +41,6 @@ pub mod menu;
 pub mod menu_model;
 pub mod motion;
 pub mod popover;
+pub mod text_menu;
 pub mod toast;
 pub mod tooltip;

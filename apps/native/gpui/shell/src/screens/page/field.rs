@@ -13,7 +13,7 @@ use gpui::{App, Bounds, Hsla, Pixels, Point, Window, point, px};
 use kit::controls::Faced;
 use kit::controls::Font;
 use kit::controls::edit::{from_utf16, range_from_utf16, range_to_utf16, to_utf16};
-use kit::core::{c, frame, text};
+use kit::core::{c, contains, frame, text};
 use kit::nr::*;
 use kit::text::{Layer, Run, SetLine, Setting, draw_word_layer, set};
 use kit::theme::{Face, Token, color, mixed};
@@ -1048,6 +1048,22 @@ impl Field {
                 return at;
             }
         }
+    }
+
+    /// The visible character field point `at` is on, by where it is written: `None` beside the
+    /// words and on a picture.
+    pub fn letter_at(&mut self, at: Point<Pixels>) -> Option<usize> {
+        use kit::controls::edit::{next_grapheme, previous_grapheme};
+        let near = self.laid().index_at(at);
+        let (before, after) = (self.step(near, false), self.step(near, true));
+        let letters = [previous_grapheme(&self.text, after), before];
+        let letters = letters.map(|letter| letter..next_grapheme(&self.text, letter));
+        let laid = self.laid();
+        let on = |letter: &Range<usize>| {
+            let taken = laid.selection(letter);
+            taken.iter().any(|room| contains(room, at))
+        };
+        letters.into_iter().find(on).map(|letter| letter.start)
     }
 
     /// Moves the caret (or the selection's active end) one line up or down, keeping its x, as

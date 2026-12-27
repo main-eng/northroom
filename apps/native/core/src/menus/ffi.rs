@@ -1157,6 +1157,21 @@ pub fn menu_page_table(block: usize, row: usize) -> menus::Menu {
     menus::page_table_menu(row, crate::ffi::page_table_columns(block), language())
 }
 
+/// The menu for the text a right click is on (`menus::text`). The view the text is in carries
+/// its entries out, by their role.
+pub fn menu_text(text: menus::text::Text) -> menus::Menu {
+    menus::text::menu(text, language())
+}
+
+/// The menu for a right click on a cell in `row` of table `block` on the open page: what its
+/// words take (`menus::text`), then what the table does (`menu_page_table`).
+pub fn menu_page_cell(text: menus::text::Text, block: usize, row: usize) -> menus::Menu {
+    let mut entries = menus::text::entries(text, language());
+    entries.push(menus::Entry::separator());
+    entries.extend(menu_page_table(block, row).entries);
+    menus::Menu::new("", entries)
+}
+
 /// Formats a shell-built entry's shortcut as the core's menus do (`menus::Shortcut::text`):
 /// `key` is its character, `held` its modifiers (`menus::COMMAND`…).
 #[no_mangle]

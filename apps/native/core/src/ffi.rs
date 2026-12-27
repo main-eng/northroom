@@ -2886,7 +2886,7 @@ fn file_holds(path: &Path, text: &str) -> bool {
 }
 
 /// Whether the open page cannot be typed in: a plain-text file read as a page.
-pub(crate) fn page_read_only() -> bool {
+pub fn page_read_only() -> bool {
     let shown = app().page.relock().is_some();
     shown && app().page_file.relock().is_none()
 }

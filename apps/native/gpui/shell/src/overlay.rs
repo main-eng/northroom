@@ -43,8 +43,10 @@ struct Looking {
 
 impl Overlay {
     pub fn new(cx: &mut Context<Workspace>) -> Self {
+        let menus = cx.new(Menus::new);
+        kit::text_menu::install(&menus, cx);
         Self {
-            menus: cx.new(Menus::new),
+            menus,
             dialogs: cx.new(Dialogs::new),
             tooltips: cx.new(Tooltips::new),
             toasts: cx.new(Toasts::new),

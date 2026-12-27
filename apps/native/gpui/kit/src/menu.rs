@@ -6,7 +6,8 @@
 //! As in GPUI Kit's popover and dialog, open menus share one deferred layer at the window
 //! origin. Each panel's hitbox blocks the pointer from what is under it, as AppKit's menu window
 //! does. A press anywhere else closes every menu and doesn't reach what is under it. The layer
-//! takes key focus while a menu is open and returns it on close.
+//! takes key focus while a menu is open and returns it on close. A menu over text leaves the focus
+//! in the text and hears the keys before it (`open_over_text`).
 
 use crate::core::{c, contains, rect};
 use crate::icons::{self, Glyph};
@@ -17,7 +18,7 @@ use crate::theme::{Face, Token, color, mixed};
 use gpui::{
     App, Bounds, Context, DispatchPhase, Entity, FocusHandle, HitboxBehavior, Hsla, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    ScrollDelta, ScrollEvent, Task, Window, canvas, div, point, prelude::*, px, size,
+    ScrollDelta, ScrollEvent, Subscription, Task, Window, canvas, div, point, prelude::*, px, size,
 };
 use northroom_core::ffi::{
     NR_WHEEL_CLICKS, NR_WHEEL_POINTS, NrKey, NrKeyPress, NrMotion, nr_appearance_is_dark,
@@ -366,6 +367,8 @@ pub struct Menus {
     opened_at: Option<Point<Pixels>>,
     /// The letters typed lately, which light the first row they start.
     typed: Typed,
+    /// Hears the keys before the text that has the focus, while a menu over text is open.
+    hears: Option<Subscription>,
 }
 
 /// How far the pointer goes between a press that opens a menu and its release before the
@@ -395,6 +398,7 @@ impl Menus {
             again: None,
             opened_at: None,
             typed: Typed::default(),
+            hears: None,
         }
     }
 
@@ -413,7 +417,40 @@ impl Menus {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.show(menu, at, CONTEXT_GAP, false, run, again, window, cx);
+        if self.show(menu, at, CONTEXT_GAP, false, run, again, window, cx) {
+            self.take_focus(window, cx);
+        }
+    }
+
+    /// Opens a context menu over text at `at`, as `open_context` does, and leaves the focus in
+    /// the text: what is typed there is not ended, what is selected stays drawn, and what is
+    /// chosen is done to it. The menu has every key until it closes.
+    pub fn open_over_text(
+        &mut self,
+        menu: Menu,
+        at: Point<Pixels>,
+        run: Run,
+        again: Again,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.show(menu, at, CONTEXT_GAP, false, run, again, window, cx) {
+            return;
+        }
+        let menus = cx.weak_entity();
+        self.hears = Some(cx.intercept_keystrokes(move |event, window, cx| {
+            let press = crate::keys::press(&event.keystroke);
+            let heard = menus.update(cx, |menus, cx| {
+                let open = menus.is_open();
+                if open {
+                    menus.key(press, window, cx);
+                }
+                open
+            });
+            if heard.unwrap_or(false) {
+                cx.stop_propagation();
+            }
+        }));
     }
 
     /// Opens the menu with its top-left at `at`, hanging under its control (a select or dropdown)
@@ -427,7 +464,15 @@ impl Menus {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.show(menu, at, 0.0, true, run, again, window, cx);
+        if self.show(menu, at, 0.0, true, run, again, window, cx) {
+            self.take_focus(window, cx);
+        }
+    }
+
+    /// Takes the focus, for the keys, until the menu closes.
+    fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.previous_focus = window.focused(cx);
+        window.focus(&self.focus, cx);
     }
 
     /// The drawn width of `menu`, for placing it by its right edge.
@@ -440,6 +485,7 @@ impl Menus {
         lay_out(menu).height
     }
 
+    /// Shows `menu` in place of any that is open. False when it has nothing to show.
     #[allow(clippy::too_many_arguments)]
     fn show(
         &mut self,
@@ -451,10 +497,10 @@ impl Menus {
         again: Again,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         self.close_all(window, cx);
         if menu.entries.iter().all(|entry| entry.hidden) {
-            return;
+            return false;
         }
         self.run = Some(run);
         self.again = Some(again);
@@ -465,9 +511,8 @@ impl Menus {
         };
         self.open(menu, anchor, gap, below, None, window);
         self.typed = Typed::default();
-        self.previous_focus = window.focused(cx);
-        window.focus(&self.focus, cx);
         cx.notify();
+        true
     }
 
     /// Opens `menu` `gap` away from `anchor` (window points), placed and animated by the core.
@@ -510,6 +555,7 @@ impl Menus {
     /// Closes every menu with a fade and shrink, and returns focus to where it was.
     pub fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_submenu = None;
+        self.hears = None;
         if self.panels.is_empty() {
             return;
         }

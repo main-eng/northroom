@@ -360,6 +360,15 @@ pub fn around(at: At, laid: &Laid, block: bool) -> Option<Selected> {
     })
 }
 
+/// Whether (`x`, `y`) of part `part`, laid out as `laid`, is on what is `selected`: on the
+/// ground marked under its letters.
+pub fn is_on(part: usize, laid: &Laid, selected: &Selected, (x, y): (f64, f64)) -> bool {
+    let marked = [(*selected, selected_ink())];
+    let read = rows(laid).concat().into_iter().enumerate();
+    read.flat_map(|(at, drawn)| fills_of(&laid.marks[drawn].0, (part, at), &marked))
+        .any(|(_, frame)| level(&frame, x, y) == Some(0.0))
+}
+
 /// The ink what is selected is marked with under its letters.
 pub fn selected_ink() -> Ink {
     Ink {

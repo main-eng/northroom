@@ -31,6 +31,7 @@ use kit::motion::now;
 use kit::nr::*;
 use kit::platform::ClaimedClipboard;
 use kit::text::draw_line;
+use kit::text_menu;
 use kit::theme::{Face, Token, color};
 use northroom_core::board::card::Font;
 use northroom_core::deck::ffi::{
@@ -40,7 +41,7 @@ use northroom_core::deck::ffi::{
     typing_offset_at,
 };
 use northroom_core::deck::layout::{Mark, Page, Words};
-use northroom_core::deck::text::{Glyph, glyph_at, lines_of, text_between};
+use northroom_core::deck::text::{Glyph, glyph_at, lines_of, text_between, word_around};
 use northroom_core::deck::{Colour, Command, Deck as Read, Form, Origin, Stroke};
 use northroom_core::geometry::Rect;
 use northroom_core::pdf::forms::Value;
@@ -356,6 +357,12 @@ fn copied(chosen: &[(usize, Range<usize>)], text: impl Fn(usize) -> Vec<Glyph>) 
     texts.collect::<Vec<_>>().join("\n")
 }
 
+/// Whether the point (`x`, `y`) is in `frame`, its edges included.
+fn is_in(frame: &Rect, (x, y): (f64, f64)) -> bool {
+    let (right, bottom) = (frame.x + frame.width, frame.y + frame.height);
+    (frame.x..=right).contains(&x) && (frame.y..=bottom).contains(&y)
+}
+
 fn keep_copied(text: &str, cx: &mut App) {
     if !text.is_empty() {
         kit::platform::write_clipboard(text, cx);
@@ -434,6 +441,58 @@ impl Deck {
         self.selection = None;
         self.selecting = true;
         cx.notify();
+    }
+
+    /// A right click at window point `at` opens the menu of the text there. What is selected
+    /// stays when the click is on it; else the word there is selected, and beside the words
+    /// nothing changes. The open form field, and the run being typed, are the field's.
+    fn right_click(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.fill_frame().is_some_and(|frame| contains(&frame, at)) {
+            return;
+        }
+        if let Some((field, byte)) = self.typed_under(at, cx) {
+            field.update(cx, |field, cx| {
+                field.right_press((byte, Some(byte)), at, window, cx);
+            });
+            return;
+        }
+        self.keep_field(cx);
+        let refused = |fill: &Fill| fill.refused.is_some();
+        if self.fill.as_ref().is_some_and(refused) {
+            return;
+        }
+        window.focus(&self.focus, cx);
+        if let Some(word) = self.word_at(at) {
+            self.selection = Some(word);
+            cx.notify();
+        }
+        let text = text_menu::Text {
+            selected: self.selection.is_some(),
+            all: true,
+            ..text_menu::Text::default()
+        };
+        let link = match self.target_at(at) {
+            Some(Target::Address(address)) => Some(address),
+            Some(Target::Page(_)) | None => None,
+        };
+        text_menu::open(text, link, at, window, cx);
+    }
+
+    /// The word window point `at` is on, from its first glyph to its last, unless it is on what
+    /// is selected.
+    fn word_at(&self, at: Point<Pixels>) -> Option<(GlyphAt, GlyphAt)> {
+        let slide = self.slide_under(at)?;
+        let frame = slide_frame(self.page.as_ref()?, slide, f64::from(self.down.offset()))?;
+        let glyphs = deck_text(slide, frame);
+        let glyph = glyph_at(&glyphs, self.local(at))?;
+        let chosen = self.chosen_on(slide);
+        if !is_in(&glyphs[glyph].frame, self.local(at))
+            || chosen.is_some_and(|chosen| chosen.contains(&glyph))
+        {
+            return None;
+        }
+        let (first, last) = word_around(&glyphs, glyph)?;
+        Some(((slide, first), (slide, last)))
     }
 
     /// Whether the pointer at `at` has moved far enough from the press to be a drag.
@@ -559,26 +618,23 @@ impl Deck {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let (Some(fill), Some(slide)) = (self.fill.as_ref(), self.fill_slide()) else {
+        let Some((field, at)) = self.typed_under(event.position, cx) else {
             return false;
         };
-        let content = fill.field.read(cx).editing.content.clone();
-        let Some(typing) = fill.typing(&content) else {
-            return false;
-        };
-        let (x, y) = self.local(event.position);
-        let on_words = typing_chosen(typing, slide, 0..content.len())
-            .iter()
-            .any(|line| {
-                x >= line.x && x <= line.x + line.width && y >= line.y && y <= line.y + line.height
-            });
-        let Some(at) = typing_offset_at(typing, slide, (x, y)).filter(|_| on_words) else {
-            return false;
-        };
-        let field = fill.field.clone();
         field.update(cx, |field, cx| field.press(at, event, window, cx));
         self.typed_from = Some(event.position);
         true
+    }
+
+    /// `typed_at` for a window point on the words of the run being typed; `None` for one
+    /// anywhere else.
+    fn typed_under(&self, at: Point<Pixels>, cx: &App) -> Option<(Entity<Field>, usize)> {
+        let (fill, slide) = (self.fill.as_ref()?, self.fill_slide()?);
+        let content = &fill.field.read(cx).editing.content;
+        let lines = typing_chosen(fill.typing(content)?, slide, 0..content.len());
+        let local = self.local(at);
+        lines.iter().any(|line| is_in(line, local)).then_some(())?;
+        self.typed_at(at, cx)
     }
 
     /// Whether a drag from the run being typed has left its lines, which closes the run and
@@ -799,11 +855,7 @@ impl Deck {
         let Some(page) = self.page.as_ref() else {
             return;
         };
-        let hit = self.slide_under(at).and_then(|index| {
-            let frame = slide_frame(page, index, f64::from(self.down.offset()))?;
-            northroom_core::deck::ffi::link_at(index, frame, self.local(at))
-        });
-        match hit {
+        match self.target_at(at) {
             Some(Target::Address(address)) => {
                 if kit::platform::follow_address(&address, elsewhere, cx) {
                     cx.emit(Ask::Changed);
@@ -820,6 +872,13 @@ impl Deck {
         }
     }
 
+    /// Where the link at window point `at` goes.
+    fn target_at(&self, at: Point<Pixels>) -> Option<Target> {
+        let index = self.slide_under(at)?;
+        let frame = slide_frame(self.page.as_ref()?, index, f64::from(self.down.offset()))?;
+        northroom_core::deck::ffi::link_at(index, frame, self.local(at))
+    }
+
     /// The view point `at` in the view's own points.
     fn local(&self, at: Point<Pixels>) -> (f64, f64) {
         (
@@ -834,12 +893,7 @@ impl Deck {
         let (x, y) = self.local(at);
         let scrolled = f64::from(self.down.offset());
         (0..page.slides.len()).find(|&index| {
-            slide_frame(page, index, scrolled).is_some_and(|frame| {
-                x >= frame.x
-                    && x <= frame.x + frame.width
-                    && y >= frame.y
-                    && y <= frame.y + frame.height
-            })
+            slide_frame(page, index, scrolled).is_some_and(|frame| is_in(&frame, (x, y)))
         })
     }
 
@@ -1282,9 +1336,11 @@ impl Deck {
         let entity = cx.entity();
         let deck = entity.clone();
         on_bubble_over(window, hitbox, move |event: &MouseDownEvent, window, cx| {
-            if event.button == MouseButton::Left {
-                deck.update(cx, |deck, cx| deck.mouse_down(event, window, cx));
-            }
+            deck.update(cx, |deck, cx| match event.button {
+                MouseButton::Left => deck.mouse_down(event, window, cx),
+                MouseButton::Right => deck.right_click(event.position, window, cx),
+                _ => {}
+            });
         });
         let deck = entity.clone();
         on_bubble(window, move |event: &MouseMoveEvent, window, cx| {

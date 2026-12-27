@@ -30,16 +30,21 @@ use gpui::{
 };
 use kit::controls::edit::{
     from_utf16, next_grapheme, next_word, previous_grapheme, previous_word, range_from_utf16,
-    range_to_utf16, to_utf16, word_at,
+    range_to_utf16, right_clicked, to_utf16, word_at,
 };
 use kit::controls::input;
 use kit::core::{c, contains, inset, rect};
 use kit::lists::scroll::Scroller;
+use kit::menu::Run;
 use kit::motion::now;
 use kit::nr::*;
 use kit::platform::{read_clipboard, write_clipboard};
+use kit::text_menu::{self, Takes};
 use kit::theme::{Token, color};
-use northroom_core::ffi::{page_type_over_words, page_words, page_words_key};
+use northroom_core::ffi::{
+    page_read_only, page_select, page_type_over_words, page_words, page_words_key,
+};
+use northroom_core::menus::ffi::menu_page_cell;
 use northroom_core::page::editor::{Answer, Effect, TYPING_SAVED_AFTER, Typing};
 use northroom_core::page::keys::WordsKey;
 use std::cell::RefCell;
@@ -1532,34 +1537,157 @@ impl Page {
         }
     }
 
-    /// A right click on a table cell opens the row and column menu
-    /// (`menus::ffi::menu_page_table`). Anywhere else opens no menu.
+    /// A right click opens the menu of the words it is on, which in a table's cell goes on with
+    /// what the table does. What is selected stays when the click is in it; else the word there
+    /// is selected, in its line opened for typing, or an empty line opens below the last. Off the
+    /// words, on a picture, a player or a diagram, no menu opens.
     fn right_click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.lay_out(window, cx);
+        let menu = self.slash_frame();
+        if menu.is_some_and(|menu| contains(&menu, event.position)) {
+            return;
+        }
         let at = self.in_page(event.position);
-        let hit = nr_page_hit(self.key(cx), f64::from(at.x), f64::from(at.y));
-        let Some(slot) = usize::try_from(hit.cell)
-            .ok()
-            .and_then(|cell| self.laid.as_ref()?.slots.get(cell).cloned())
-        else {
+        self.drag = Drag::default();
+        self.selecting = false;
+        let link = page_link_pressed(self.key(cx), f64::from(at.x), f64::from(at.y), true);
+        let place = self.place_at(at);
+        let in_words = page_words().zip(place);
+        let kept = in_words.is_some_and(|(words, place)| words.holds(&place));
+        if !kept && !self.right_press(at, window, cx) {
             return;
+        }
+        let read_only = page_read_only();
+        let field = self.field.as_ref();
+        let text = text_menu::Text {
+            selected: page_words().is_some()
+                || field.is_some_and(|field| !field.selected.is_empty()),
+            takes: if read_only {
+                Takes::Nothing
+            } else {
+                Takes::Typed
+            },
+            all: true,
+            ..text_menu::Text::default()
         };
-        // Only a table cell has a row and column (-1 for other slots, and -1 for the title
-        // block), so no menu opens elsewhere.
-        let (Ok(block), Ok(row), Ok(column)) = (
-            usize::try_from(slot.block),
-            usize::try_from(slot.row),
-            usize::try_from(slot.column),
-        ) else {
-            return;
-        };
-        let said = page_table_menu_open(block, row, column, &self.typing());
+        match self.cell_at(at, cx).filter(|_| !read_only) {
+            Some(cell) => self.cell_menu(text, link, cell, event.position, window, cx),
+            None => text_menu::open(text, link, event.position, window, cx),
+        }
+    }
+
+    /// A right click at page point `at` outside what is selected across the page takes the word
+    /// there: in the line's field, opened for typing, or on a page that is only read as words
+    /// selected across it. False when it is not on a line's words or their room, or there is
+    /// nothing to take on a page that is only read.
+    fn right_press(
+        &mut self,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // The open field's own: opened again, it would lose what is selected in it.
+        let in_field = |field: &mut Field| contains(&inset(field.frame(), -2.0, -2.0), at);
+        if self.field.as_mut().is_some_and(in_field) {
+            return self.right_press_field(at, window, cx);
+        }
+        let press = self.press_at(at, cx);
+        if press.button != 0
+            || press.todo >= 0
+            || press.media >= 0
+            || press.slot == 0 && !press.below
+            || self.is_on_drawn(at)
+        {
+            return false;
+        }
+        if page_read_only() {
+            let Some((from, to)) = self.word_places(at) else {
+                return false;
+            };
+            let said = page_select(from, to, &self.typing());
+            return self.run(said, window, cx).taken;
+        }
+        // Below the last line it opens an empty one, to paste in.
+        let said = page_press(press, false, &self.typing());
         self.run(said, window, cx);
-        cx.emit(Ask::Menu {
-            which: NrMenu::PageTable,
-            again: Rc::new(move |_| menu_page_table(block, row)),
-            at: event.position,
-            below: false,
+        self.right_press_field(at, window, cx)
+    }
+
+    /// A right click at page point `at` in the open field selects what `right_clicked` says, or
+    /// the whole picture there. False when no field is open.
+    fn right_press_field(
+        &mut self,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(field) = &mut self.field else {
+            return false;
+        };
+        let inside = at - field.slot.frame.origin;
+        let pictured = field.formatted;
+        let picture = field.laid().image_at(f32::from(inside.y));
+        let index = field.laid().index_at(inside);
+        let on = field.letter_at(inside);
+        let taken = match picture.filter(|_| pictured) {
+            Some((picture, _)) => picture,
+            None => right_clicked(&field.text, &field.selected, index, on),
+        };
+        if taken != field.selected {
+            field.selected = taken;
+            field.reversed = false;
+            field.goal = None;
+            self.selection_changed(window, cx);
+        }
+        self.trace("right press");
+        cx.notify();
+        true
+    }
+
+    /// The table cell page point `at` is on: its block, row and column.
+    fn cell_at(&self, at: Point<Pixels>, cx: &Context<Self>) -> Option<(usize, usize, usize)> {
+        let hit = nr_page_hit(self.key(cx), f64::from(at.x), f64::from(at.y));
+        let slot = self
+            .laid
+            .as_ref()?
+            .slots
+            .get(usize::try_from(hit.cell).ok()?)?;
+        // Only a table cell has a row and column (-1 for other slots, and -1 for the title
+        // block).
+        Some((
+            usize::try_from(slot.block).ok()?,
+            usize::try_from(slot.row).ok()?,
+            usize::try_from(slot.column).ok()?,
+        ))
+    }
+
+    /// Opens the menu of `text`, in table cell `cell`, with the table's rows and columns after
+    /// the text's own (`menu_page_cell`). Only one of the table's ends the typing in the cell.
+    fn cell_menu(
+        &mut self,
+        text: text_menu::Text,
+        link: Option<String>,
+        (block, row, column): (usize, usize, usize),
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = text_menu::as_it_stands(text, link.as_deref(), cx);
+        let page = cx.weak_entity();
+        let run: Run = Rc::new(move |entry, window, cx| {
+            if text_menu::choose(entry, link.as_deref(), window, cx) {
+                return;
+            }
+            let _ = page.update(cx, |page, cx| {
+                let said = page_table_menu_open(block, row, column, &page.typing());
+                page.run(said, window, cx);
+                let id = c(&entry.id);
+                // SAFETY: a NUL-terminated string.
+                unsafe { nr_menu_run(NrMenu::PageTable, id.as_ptr()) };
+                page.run(page_menu_answer(), window, cx);
+            });
         });
+        text_menu::show(menu_page_cell(text, block, row), at, run, window, cx);
     }
 
     /// The wheel scrolls the `/` menu rows when over it, else the page.

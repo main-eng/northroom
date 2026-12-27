@@ -45,6 +45,7 @@ use kit::lists::scroll::Scroller;
 use kit::motion::now;
 use kit::nr::*;
 use kit::platform::{ClaimedClipboard, read_clipboard, write_clipboard};
+use kit::text_menu::{self, Takes};
 use kit::theme::{Face, Token, color, mixed};
 use northroom_core::geometry::Rect;
 use northroom_core::long::ffi::copy_refused_note;
@@ -572,13 +573,39 @@ impl Table {
 
     // MARK: Pointer
 
+    /// Whether window point `at` is in the open cell, whose field takes the press.
+    fn in_open_cell(&self, at: Point<Pixels>) -> bool {
+        let frames = self.chosen_frames().filter(|_| self.editor.is_some());
+        frames.is_some_and(|(cell, _, _)| contains(&cell, at))
+    }
+
+    /// A right click at window point `at` opens the menu of the cell there, which is chosen
+    /// unless it already is, alone or in a block.
+    fn right_click(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(cell) = self.cell_at(at).filter(|_| !self.in_open_cell(at)) else {
+            return;
+        };
+        self.close_cell(None, window, cx);
+        // One whose text the file refused stays open.
+        if self.editor.is_some() {
+            return;
+        }
+        let in_block = self.block().is_some_and(|block| block.has(cell));
+        if !in_block && (self.reach.is_some() || self.chosen != Some(cell)) {
+            self.choose(cell.0, cell.1, cx);
+        }
+        window.focus(&self.focus, cx);
+        let text = text_menu::Text {
+            selected: self.chosen.is_some(),
+            takes: Takes::Pasted,
+            ..text_menu::Text::default()
+        };
+        text_menu::open(text, None, at, window, cx);
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // A press in the open cell is the field's. One anywhere else keeps what the cell says.
-        let in_open_cell = self.editor.is_some()
-            && self
-                .chosen_frames()
-                .is_some_and(|(cell, _, _)| contains(&cell, event.position));
-        if in_open_cell {
+        if self.in_open_cell(event.position) {
             return;
         }
         self.close_cell(None, window, cx);
@@ -825,9 +852,11 @@ impl Table {
         let entity = cx.entity();
         let table = entity.clone();
         on_bubble_over(window, hitbox, move |event: &MouseDownEvent, window, cx| {
-            if event.button == MouseButton::Left {
-                table.update(cx, |table, cx| table.mouse_down(event, window, cx));
-            }
+            table.update(cx, |table, cx| match event.button {
+                MouseButton::Left => table.mouse_down(event, window, cx),
+                MouseButton::Right => table.right_click(event.position, window, cx),
+                _ => {}
+            });
         });
         let table = entity.clone();
         on_bubble(window, move |event: &MouseMoveEvent, window, cx| {

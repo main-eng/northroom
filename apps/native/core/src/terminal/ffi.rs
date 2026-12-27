@@ -43,6 +43,24 @@ pub fn terminal_open_link(number: u64, (x, y): (f32, f32), held: u32) -> Opened 
     }
 }
 
+/// A right click at `x`, `y` (the view's pixels from its top left) of the terminal on screen as
+/// `number`, before the text's menu opens (`Terminal::press_for_menu`). False when the click is
+/// the program's, which opens no menu.
+pub fn terminal_press_for_menu(number: u64, (x, y): (f32, f32), held: u32) -> bool {
+    let held = crate::terminal::input::Modifiers::held(held);
+    with_shown(number, |terminal| terminal.press_for_menu(x, y, held)) == Some(true)
+}
+
+/// The address of the link at `x`, `y` of the terminal on screen as `number`, for the menu to
+/// copy. None for a file's name, which has no address.
+pub fn terminal_address_at(number: u64, (x, y): (f32, f32)) -> Option<String> {
+    let link = with_shown(number, |terminal| terminal.link_at(x, y)).flatten()?;
+    match link.target {
+        Target::Address(address) => Some(address),
+        Target::File(_) => None,
+    }
+}
+
 /// The pointer is at `at` over the terminal on screen as `number` (the view's pixels from its
 /// top left), or left it (`None`), with the keys `held` (`NR_HELD_*`). Returns whether a press
 /// there opens a link, which shows underlined while the keys are held.

@@ -1116,6 +1116,26 @@ impl Terminal {
         self.shared.changed();
     }
 
+    /// A right click at `x`, `y` in view pixels, before the text's menu opens: what is selected
+    /// stays when it is there, else the word there is selected. False when the click is the
+    /// program's (`mouse`), which opens no menu.
+    pub fn press_for_menu(&self, x: f32, y: f32, modifiers: Modifiers) -> bool {
+        let Some(engine) = self.shared.engine() else {
+            return true;
+        };
+        if program_has_mouse(engine.modes(), modifiers) {
+            return false;
+        }
+        let (cell, grid) = {
+            let state = self.shared.state.relock();
+            (state.cell, state.grid)
+        };
+        let at = cell_at(x, y, (cell.width, cell.height), grid.columns);
+        engine.select_for_menu(visible_line(grid, at.line), at.column);
+        self.shared.changed();
+        true
+    }
+
     /// Reports a mouse event at `cell` to a mouse-tracking program; a drag within the last reported
     /// cell is reported once.
     fn report_mouse(
