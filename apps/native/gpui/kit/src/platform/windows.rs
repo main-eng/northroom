@@ -102,9 +102,12 @@ pub fn video_still(path: &str, seconds: f64, pixels: u32) -> Option<Pixels> {
 
 /// The image at `path`, rotated per its orientation, at most `pixels` on its long side, in sRGB.
 /// The core decodes it with WIC (`northroom_core::ffi::picture_thumbnail`), so HEIC and AVIF
-/// work when Windows has their extensions.
+/// work when Windows has their extensions. WebP needs one too, and a theme's painting is WebP, so
+/// what WIC can't read is read as on Linux.
 pub fn image_thumbnail(path: &str, pixels: u32) -> Option<Pixels> {
-    let picture = northroom_core::ffi::picture_thumbnail(path, pixels)?;
+    let Some(picture) = northroom_core::ffi::picture_thumbnail(path, pixels) else {
+        return super::portable::image_thumbnail(path, pixels);
+    };
     Some(Pixels {
         width: picture.width,
         height: picture.height,

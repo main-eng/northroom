@@ -43,3 +43,18 @@ pub use tray::{TrayMenu, TrayRow};
 #[cfg(target_os = "windows")]
 pub use windows::*;
 pub use words::{selected_in_a_web_page, send_words, system_sends};
+
+#[cfg(test)]
+mod tests {
+    /// Windows reads a WebP file only with an extension GitHub's machines do not have.
+    #[test]
+    fn a_themes_painting_is_read_on_every_system() {
+        let painting = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../core/assets/skins/Glasshouse.nrskin/night.webp"
+        );
+        let read = super::image_thumbnail(painting, 64).expect("the painting is read");
+        assert_eq!(read.width.max(read.height), 64);
+        assert_eq!(read.bgra.len() as u32, read.width * read.height * 4);
+    }
+}

@@ -1,5 +1,6 @@
 //! Platform code shared by Windows and Linux, in plain Rust: Finder's kind names, and on Linux
-//! image thumbnails via GPUI's decoders (the `image` crate; Windows uses its own, `windows.rs`).
+//! image thumbnails via GPUI's decoders (the `image` crate; Windows uses its own first,
+//! `windows.rs`).
 //! macOS uses its frameworks instead (`mac.rs`).
 //!
 //! Also the pure parts of each platform's file services, kept here so they are tested on every
@@ -9,7 +10,6 @@
 use std::ffi::{CStr, c_char};
 use std::path::{Path, PathBuf};
 
-#[cfg(not(target_os = "windows"))]
 mod colour;
 
 /// Finder's English kind name for an extension (any case), from Launch Services' type
@@ -277,7 +277,6 @@ pub struct Pixels {
 /// The image at `path`, rotated per its orientation, at most `pixels` on its long side, and
 /// converted to sRGB from its matrix-and-curve profile. Unknown or missing profiles are treated
 /// as sRGB.
-#[cfg(not(target_os = "windows"))]
 pub fn image_thumbnail(path: &str, pixels: u32) -> Option<Pixels> {
     use image::ImageDecoder;
     let mut decoder = image::ImageReader::open(path)
