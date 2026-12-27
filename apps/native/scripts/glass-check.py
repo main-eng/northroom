@@ -25,6 +25,10 @@ color: var(--nr-foreground); font: 13px system-ui } h1 { font-size: 15px; margin
 # The widget has the right half of Home.
 CELLS = {"x": 24, "y": 0, "width": 24, "height": 32}
 LOOKS = {"frosted": {}, "clear": {"glass": {"blur": 0, "spacing": 0}}}
+# How long each window is up, and how much of that is left once its picture is asked for. With no GPU
+# the theme's painting and the widget's page can come many seconds after the window does.
+SECONDS = int(os.environ.get("NR_START_SECONDS", "15"))
+LEFT = 10
 # Where nothing is written, in shares of the window: left, top, right and foot.
 PLACES = {"title bar": (0.45, 0.008, 0.97, 0.042), "widget": (0.62, 0.40, 0.97, 0.90)}
 # How much neighbouring pixels differ on average, of 255: 0.3 blurred and 1.6 to 1.9 clear, on a Mac.
@@ -116,11 +120,11 @@ def start(program, folder, changes):
         NR_TRASH=(folder / "trash").as_posix(),
         NR_SNAPSHOT_DIR=(folder / "shots").as_posix(),
         NR_SNAPSHOT_AFTER="120",
-        NR_DO=",".join(["ev:wait"] * 5 + ["ev:shot:home"]),
+        # A wait is half a second.
+        NR_DO=",".join(["ev:wait"] * 2 * (SECONDS - LEFT) + ["ev:shot:home"]),
     )
     script, log = (HERE / "native-run.sh").as_posix(), (folder / "app.log").as_posix()
-    seconds = os.environ.get("NR_START_SECONDS", "15")
-    subprocess.run(["sh", script, seconds, log], env=env, check=True)
+    subprocess.run(["sh", script, str(SECONDS), log], env=env, check=True)
     shot = folder / "shots/home.png"
     if not shot.exists():
         said = (folder / "app.log").read_text(encoding="utf-8", errors="replace")
@@ -148,6 +152,9 @@ def main():
             elif (lines > LINES) != (name == "clear"):
                 wrong.append(f"{name}: the painting is not as {name} as its glass, in the {place}")
     if wrong:
+        for name in LOOKS:
+            said = (out / name / "app.log").read_text(encoding="utf-8", errors="replace")
+            print(f"{name}: the app said:\n{said}")
         raise SystemExit("glass-check: " + "; ".join(wrong))
     print("glass-check: the painting shows through the glass, blurred and clear")
 
