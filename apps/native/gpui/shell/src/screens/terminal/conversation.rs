@@ -1574,13 +1574,21 @@ impl Shown {
 
     // MARK: Going back through what was said
 
-    /// Up in the message box: lights the choice before while what the agent asks is listed;
-    /// else, in an empty box or one holding what Up put there, puts in what the person said
+    /// Whether an arrow moves the caret, up (`-1`) or down (`1`), before it goes to what the agent
+    /// asks. The agent may ask as the person is in the middle of their words: an arrow that lit a
+    /// choice there would have the Return that sends them give leave. Once at a choice, the
+    /// arrows stay with the choices.
+    fn moves_in_words(&self, lines: i32, cx: &App) -> bool {
+        !self.list.chosen() && self.message.read(cx).goes(lines)
+    }
+
+    /// Up in the message box: lights the choice before while what the agent asks is listed, once
+    /// the caret can go no further up in what is typed; else, in an empty box or one holding what Up put there, puts in what the person said
     /// before; else lights the command before. False when it does none of these, and the box
     /// takes the key.
     pub fn up(&mut self, number: u64, cx: &mut App) -> bool {
         if self.asked && self.lists() {
-            return self.step(false);
+            return !self.moves_in_words(-1, cx) && self.step(false);
         }
         self.recall(number, true, cx) || self.step(false)
     }
@@ -1588,7 +1596,7 @@ impl Shown {
     /// Down there: the same, forward, to an empty box after the last thing said.
     pub fn down(&mut self, number: u64, cx: &mut App) -> bool {
         if self.asked && self.lists() {
-            return self.step(true);
+            return !self.moves_in_words(1, cx) && self.step(true);
         }
         self.recall(number, false, cx) || self.step(true)
     }

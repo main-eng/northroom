@@ -108,16 +108,45 @@ pub fn reach_disk(file: &File) -> io::Result<()> {
         // SAFETY: as above.
         match unsafe { libc::fsync(file) } {
             0 => Ok(()),
-            _ => Err(io::Error::last_os_error()),
+            _ => flushed(Err(io::Error::last_os_error())),
         }
     }
     #[cfg(not(target_os = "macos"))]
-    file.sync_data()
+    flushed(file.sync_data())
+}
+
+/// How a flush went, where one that the disk does not know at all went well: a file on such a disk
+/// is saved as any other program saves it there.
+fn flushed(went: io::Result<()>) -> io::Result<()> {
+    #[cfg(unix)]
+    let unknown = [
+        libc::EINVAL,
+        libc::ENOTSUP,
+        libc::EOPNOTSUPP,
+        libc::ENOSYS,
+        libc::ENOTTY,
+    ];
+    // What Windows says of a device that has no such call: "Incorrect function", "not supported".
+    #[cfg(windows)]
+    let unknown = [1, 50];
+    went.or_else(|why| match why.raw_os_error() {
+        Some(code) if unknown.contains(&code) => Ok(()),
+        _ => Err(why),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_disk_that_knows_no_flush_takes_a_save_and_a_full_one_does_not() {
+        let said = |code| flushed(Err(io::Error::from_raw_os_error(code)));
+        let (unknown, full) = if cfg!(windows) { (1, 112) } else { (22, 28) };
+        assert!(said(unknown).is_ok());
+        assert!(said(full).is_err());
+        assert!(flushed(Ok(())).is_ok());
+    }
 
     #[test]
     fn a_file_is_replaced_whole_and_one_that_is_gone_is_made() {

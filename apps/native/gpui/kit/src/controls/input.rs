@@ -849,6 +849,11 @@ impl Field {
         }
     }
 
+    /// Whether the caret has somewhere to go a line up (`-1`) or down (`1`).
+    pub fn goes(&self, lines: i32) -> bool {
+        self.vertical(lines) != self.editing.caret()
+    }
+
     /// The start or end of the caret's line.
     fn line_end(&self, end: bool) -> usize {
         let set = self.lines();
@@ -1537,6 +1542,35 @@ mod tests {
             field.insert(&typed, window, cx);
             assert!(field.lines_in(400.0) > lines);
             assert_eq!(shaped(), before + 2);
+        });
+    }
+
+    #[gpui::test]
+    fn the_caret_goes_up_and_down_only_where_there_is_somewhere_to_go(cx: &mut TestAppContext) {
+        start(cx);
+        let (field, cx) = cx.add_window_view(|window, cx| {
+            let mut field = Field::new("message", "", window, cx);
+            field.shape = Shape::Wrapped { line_height: 20.0 };
+            let words = Bounds {
+                origin: point(px(0.0), px(0.0)),
+                size: size(px(200.0), px(80.0)),
+            };
+            field.place(words, words, cx);
+            field
+        });
+        field.update_in(cx, |field, window, cx| {
+            assert!(!field.goes(-1) && !field.goes(1), "nothing is typed");
+            field.insert("one\ntwo", window, cx);
+            assert!(
+                field.goes(-1) && !field.goes(1),
+                "at the end of the last line"
+            );
+            field.up(&Up, window, cx);
+            assert!(field.goes(1), "on the first of two lines");
+            field.down(&Down, window, cx);
+            assert!(!field.goes(1), "back at the end");
+            field.move_to(0, window, cx);
+            assert!(!field.goes(-1) && field.goes(1), "at the start");
         });
     }
 

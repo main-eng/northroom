@@ -497,8 +497,8 @@ fn placed(apart: &Path, home: &Path, program: &Path) -> Result<(), String> {
 /// How long a folder that can't be moved yet is tried for on Windows.
 const MOVES_WITHIN: Duration = Duration::from_secs(10);
 
-/// Moves the folder `from` to `to`. Windows moves none while a program has a file of it open, as
-/// its virus scanner has each that was just unpacked, so there it is tried for a while.
+/// Moves the file or folder `from` to `to`. Windows moves none while a program has it, or a file
+/// of it, open, as its virus scanner has each that is new, so there it is tried for a while.
 fn moved(from: &Path, to: &Path) -> std::io::Result<()> {
     let until = Instant::now() + MOVES_WITHIN;
     loop {
@@ -581,7 +581,7 @@ fn put(from: &Path, to: &Path) -> std::io::Result<()> {
     if let Some(folder) = to.parent() {
         fs::create_dir_all(folder)?;
     }
-    fs::rename(from, to)?;
+    moved(from, to)?;
     #[cfg(unix)]
     fs::set_permissions(to, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
     Ok(())
