@@ -18,7 +18,14 @@ all-features = true
 [advisories]
 # RustSec's database. Unmaintained, unsound and vulnerable crates fail by default.
 yanked = "deny"
-ignore = []
+# An advisory here is a decision with its reason, and goes once a fixed version can be had.
+ignore = [
+    # One message with an unknown header field cuts a program off from D-Bus. The fix is in zbus 6.9.0,
+    # which notify-rust has. GPUI's zbus is 5 (AccessKit, ashpd, oo7), which has no fix, and so has
+    # GPUI's newest code (2026-12-27). Linux only, and only a program already running there can send
+    # it: Northroom would lose notices, file dialogs and screen readers until it is started again.
+    { id = "RUSTSEC-2026-0724", reason = "GPUI's zbus 5 has no fixed version" },
+]
 
 [licenses]
 # Licences that let a crate be compiled into an Apache-2.0 app and shipped as a binary with its
