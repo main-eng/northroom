@@ -674,6 +674,15 @@ pub(crate) fn start_kept_sessions() {
     crate::sessions::bridge::tidy(paths.bridge(), named);
 }
 
+/// The `command` a session kept, with the bridge of the app that runs now
+/// (`resume::with_bridge`).
+fn by_the_bridge_there_now(command: String) -> String {
+    match crate::sessions::bridge::program() {
+        Some(bridge) => crate::terminal::resume::with_bridge(HOST_SHELL, &command, &bridge),
+        None => command,
+    }
+}
+
 /// Starts `session`, fitted to `view`: its shell, in its folder.
 fn start_session(session: &Session, view: crate::terminal::ViewSize) -> Terminal {
     if let Some(far) = far_session(session, view) {
@@ -703,7 +712,8 @@ fn start_session(session: &Session, view: crate::terminal::ViewSize) -> Terminal
     // one known to, has it typed once it waits at its prompt.
     let resume = metadata
         .as_deref()
-        .and_then(|metadata| crate::terminal::transcript::take_resume(metadata, id));
+        .and_then(|metadata| crate::terminal::transcript::take_resume(metadata, id))
+        .map(by_the_bridge_there_now);
     // A known agent asked for by its plain command, or with flags that only choose what its
     // conversation has options for, is run by the app's bridge (ADR-0021).
     let asked = app().run_at_start.relock().remove(id);

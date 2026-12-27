@@ -9,6 +9,7 @@
 
 use crate::terminal::agent::Agent;
 use crate::terminal::launch::{ShellKind, HOST_SHELL};
+use std::path::Path;
 
 /// A flag that carries over to the resumed agent.
 #[derive(Clone, Copy)]
@@ -256,6 +257,25 @@ fn bridged(
     })
 }
 
+/// `command`, a resume command kept until the app started again, with the app's bridge in it, if it
+/// starts one, as the one at `program` now. The one it names may be gone since: an AppImage is
+/// somewhere else at every launch, and on Windows each version has a copy of its own.
+pub fn with_bridge(shell: ShellKind, command: &str, program: &Path) -> String {
+    // Its word is the one that ends with its name and has another in quotes after it, which no
+    // folder the command goes to first has.
+    let ending = format!(
+        "{}{}' '",
+        northroom_bridge::PROGRAM,
+        std::env::consts::EXE_SUFFIX
+    );
+    let Some(ends) = command.find(&ending).map(|at| at + ending.len() - 2) else {
+        return command.to_owned();
+    };
+    let begins = command[..ends].rfind("& '").map_or(0, |at| at + 2);
+    let program = shell.quoted(&program.to_string_lossy());
+    format!("{}{program}{}", &command[..begins], &command[ends..])
+}
+
 /// The conversation a resume `command` (`command`) names by its id, if it names one.
 pub fn conversation_of(command: &str) -> Option<&str> {
     let words: Vec<&str> = command.split_whitespace().collect();
@@ -448,6 +468,31 @@ mod tests {
             .command;
         assert_eq!(conversation_of(&latest), None);
         assert_eq!(conversation_of("claude --resume"), None);
+    }
+
+    #[test]
+    fn a_kept_command_starts_the_bridge_that_is_there_now() {
+        let suffix = std::env::consts::EXE_SUFFIX;
+        let before = format!("/tmp/.mount_a's & 1/northroom-bridge{suffix}");
+        let launched = words(&[&before, "claude-acp", "--keeps-in", "/a/northroom-bridge's"]);
+        let now = format!("/tmp/.mount_b's 2/northroom-bridge{suffix}");
+        for shell in [ShellKind::Posix, ShellKind::PowerShell] {
+            for folder in [None, Some("/p & q/It's/northroom-bridge")] {
+                let kept = |launched: &[String]| {
+                    let resume = command_in(shell, Agent::Claude, Some("3f2a"), folder, launched);
+                    resume.expect("resume").command
+                };
+                let mut moved = launched.clone();
+                moved[0].clone_from(&now);
+                assert_eq!(
+                    with_bridge(shell, &kept(&launched), Path::new(&now)),
+                    kept(&moved)
+                );
+            }
+        }
+        // One that starts no bridge is as it was.
+        let plain = "cd '/p' && claude --resume 3f2a";
+        assert_eq!(with_bridge(ShellKind::Posix, plain, Path::new(&now)), plain);
     }
 
     #[test]
