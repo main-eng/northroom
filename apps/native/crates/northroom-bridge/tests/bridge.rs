@@ -1334,6 +1334,45 @@ fn a_program_a_folder_holds_is_not_run_as_the_agent_s_runner() {
     assert!(!ran.exists());
 }
 
+/// npm's shell becomes the agent, in the session's folder: Debian's would wait on it instead, and be
+/// all that npm's end reaches. Every npm's way of asking is heard, and what is no agent stays in
+/// the folder npm runs it in.
+#[cfg(unix)]
+#[test]
+fn npm_s_shell_becomes_the_agent_however_npm_asks() {
+    let kept = tempfile::tempdir().expect("folder");
+    let [project, session] = ["no-project", "session"].map(|name| {
+        let folder = kept.path().join(name);
+        fs::create_dir(&folder).expect("a folder");
+        folder.canonicalize().expect("its whole path")
+    });
+    let runs = |event: &str, arguments: &[&str]| {
+        let started = Command::new(env!("CARGO_BIN_EXE_northroom-bridge"))
+            .args(arguments)
+            .current_dir(&project)
+            .env("NORTHROOM_BACK_IN", &session)
+            .env("npm_lifecycle_event", event)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("the shell");
+        let number = started.id();
+        let ended = started.wait_with_output().expect("ended");
+        let said = String::from_utf8(ended.stdout).expect("text");
+        let (at, by) = said.trim().split_once('\n').expect("two lines");
+        (PathBuf::from(at), by == number.to_string())
+    };
+    // `sh` stands for the agent: it says where it runs, and which process it is.
+    let agent = r#""sh" -c 'pwd -P; echo $$'"#;
+    // npm 8.18 to 9.0, and those since.
+    for arguments in [&["-c", "--", agent][..], &["-c", agent]] {
+        assert_eq!(runs("npx", arguments), (session.clone(), true));
+    }
+    let script = format!("{agent}; true");
+    for arguments in [&["-c", "--", &*script][..], &["-c", &script]] {
+        assert_eq!(runs("postinstall", arguments), (project.clone(), false));
+    }
+}
+
 /// A search path with no whole path in it leaves the system's own programs, and never the folder's.
 #[cfg(unix)]
 #[test]

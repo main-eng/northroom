@@ -326,18 +326,23 @@ fn back_in(command: &mut Command, folder: &Path) {
 pub fn as_npm_shell(arguments: &[String]) -> Option<std::io::Error> {
     use std::os::unix::process::CommandExt;
     let folder = std::env::var_os(BACK_IN)?;
-    if arguments.first().map(String::as_str) != Some("-c") {
+    // npm 8.18 to 9.0 write `--` before the command.
+    let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
+    let (["-c", "--", command, rest @ ..] | ["-c", command, rest @ ..]) = &*arguments else {
         return None;
-    }
+    };
     let mut shell = Command::new("/bin/sh");
-    shell.args(arguments);
-    shell.env_remove(BACK_IN).env_remove(NPM_SHELL);
+    shell.env_remove(BACK_IN).env_remove(NPM_SHELL).arg("-c");
     let (event, runs) = NPM_STARTS;
     let is_agent = || std::env::current_dir().is_ok_and(|at| at.ends_with(NO_PROJECT));
     if std::env::var_os(event).is_some_and(|event| event == runs) && is_agent() {
-        shell.current_dir(folder);
+        // The shell becomes the agent. Debian's and Ubuntu's would wait on it instead, and be all
+        // that ends when npm is asked to end.
+        shell.current_dir(folder).arg(format!("exec {command}"));
+    } else {
+        shell.arg(command);
     }
-    Some(shell.exec())
+    Some(shell.args(rest).exec())
 }
 
 /// The command that has `runner` fetch and run the package named after it: the person's own, else
