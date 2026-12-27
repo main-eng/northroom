@@ -1474,7 +1474,9 @@ mod tests {
     }
 
     /// Runs a shell session at 800 by 240 px, types `command` once the prompt is drawn, and
-    /// returns the text once `answer` appears on its own line, plus the session.
+    /// returns the text once `answer` appears on its own line, plus the session. Windows' console
+    /// sometimes fills the row above with spaces up to its end, and the two are then read as one
+    /// line: what follows the spaces is a line of its own too.
     fn session_answering(command: &[u8], answer: &str) -> (Terminal, String) {
         use crate::terminal::launch::{build_launch, choose_shell};
         let folder = std::env::temp_dir();
@@ -1502,7 +1504,8 @@ mod tests {
                 terminal.input(command);
                 typed = true;
             }
-            if text.lines().any(|line| line.trim() == answer) {
+            let ends_line = |line: &str| line.trim().rsplit("  ").next() == Some(answer);
+            if text.lines().any(ends_line) {
                 return (terminal, text);
             }
             assert!(
