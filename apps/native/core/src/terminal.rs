@@ -2091,16 +2091,52 @@ done
     #[cfg(unix)]
     #[test]
     fn a_bridge_that_says_one_thing_and_waits_is_seen() {
+        for works_first in ["0.05", "3.5"] {
+            let (_kept, terminal, _folder) = quiet_bridge(works_first, "read -r line");
+            assert_eq!(terminal.logged().as_deref(), Some("one"), "{works_first}");
+            assert!(terminal.bridged());
+            terminal.stop();
+        }
+    }
+
+    /// A program the agent runs holds the terminal for a while and gives it back, as a job of a
+    /// shell does: the agent runs on, and its conversation is known all along.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_the_agent_runs_that_holds_the_terminal_does_not_end_the_agent() {
+        let runs = "until [ -e go ]; do sleep 0.05; done; bash -c 'set -m; bash job'; read -r line";
+        let (_kept, terminal, folder) = quiet_bridge("0.05", runs);
+        assert!(terminal.bridged());
+        let exists = |name: &str| folder.path().join(name).exists();
+        let holds = "[ $(ps -o tpgid= -p $$) = $$ ] && : > held; sleep 1.5; : > done";
+        for (name, says) in [("job", holds), ("go", "")] {
+            std::fs::write(folder.path().join(name), says).expect("a file");
+        }
+        let until = Instant::now() + Duration::from_secs(10);
+        while !exists("done") && Instant::now() < until {
+            assert_eq!(terminal.logged().as_deref(), Some("one"));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(exists("held"), "nothing held the terminal");
+        assert!(terminal.bridged());
+        terminal.stop();
+    }
+
+    /// A session with a stand-in for the bridge, started by a script that works for
+    /// `works_first` seconds before it becomes the bridge. It says which conversation it is in,
+    /// then runs `then`. Returns once it is known, or after ten seconds.
+    #[cfg(unix)]
+    fn quiet_bridge(works_first: &str, then: &str) -> (KeptSession, Terminal, tempfile::TempDir) {
         let folder = tempfile::tempdir().expect("folder");
         let at = |name: &str| folder.path().join(name);
         std::os::unix::fs::symlink("/bin/bash", at("northroom-bridge")).expect("a program");
-        let script = "printf '\\033]6973;northroom;session=one\\007'; read -r line";
+        let script = format!("printf '\\033]6973;northroom;session=one\\007'; {then}");
         std::fs::write(at("claude-acp"), script).expect("a script");
         let kept = KeptSession::new();
         let terminal = kept.start();
-        let folder = folder.path().display();
         let run = format!(
-            "cd '{folder}' && bash -c 'echo is-ready; sleep 0.05; exec ./northroom-bridge claude-acp'\r"
+            "cd '{}' && bash -c 'echo is-ready; sleep {works_first}; exec ./northroom-bridge claude-acp'\r",
+            folder.path().display()
         );
         terminal.input(run.as_bytes());
         wait_until(&terminal, |text| has_line(text, "is-ready"));
@@ -2108,9 +2144,7 @@ done
         while terminal.logged().is_none() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(terminal.bridged());
-        assert_eq!(terminal.logged().as_deref(), Some("one"));
-        terminal.stop();
+        (kept, terminal, folder)
     }
 
     /// The bridge's program, built from its crate once, with the stand-in agent its own tests

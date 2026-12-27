@@ -1285,8 +1285,8 @@ fn follow_foreground(
 /// that changed. The reader looks before it takes in what it `reads`, and the thread that watches
 /// the foreground each second: an agent seen before it had become itself, that then waits for the
 /// person, writes nothing more to be found by. They take turns, so neither tells what the other has
-/// seen the end of. That an agent has gone is for the reader to say, once it has read the last it
-/// wrote.
+/// seen the end of. That an agent has gone is for the reader alone to say, once it has read the
+/// last it wrote: a program the agent runs can hold the terminal for a moment.
 fn look_for_agent(
     watch: &Mutex<crate::terminal::agent::Watch>,
     shared: &Shared,
@@ -1297,9 +1297,13 @@ fn look_for_agent(
     let mut watch = watch.relock();
     let group = foreground_group(terminal)?;
     let busy = !watch.is_shell(group);
-    let agent = (busy || reads)
-        .then(|| watch.look(group, Instant::now(), arguments_of))
-        .flatten();
+    let agent = if reads {
+        watch.look(group, Instant::now(), arguments_of)
+    } else if busy {
+        watch.find(group, arguments_of).map(Some)
+    } else {
+        None
+    };
     // The folder a newly found agent works in, which its latest conversation is kept for.
     let launched = crate::terminal::activity::Launched {
         arguments: watch.arguments().to_vec(),

@@ -245,6 +245,26 @@ impl Watch {
             agent
         })
     }
+
+    /// Finds an agent that runs in process group `group`, not the shell's, while none is known,
+    /// however long the program was something else first. It never says that one has gone, and
+    /// what it doesn't find is as if it had not looked. Returns the agent it found.
+    pub fn find(
+        &mut self,
+        group: i32,
+        arguments_of: impl Fn(i32) -> Option<Vec<String>>,
+    ) -> Option<Agent> {
+        if self.agent.is_some() {
+            return None;
+        }
+        let arguments = arguments_of(group)?;
+        let agent = Agent::running(&arguments)?;
+        self.group = Some(group);
+        self.settled = true;
+        self.agent = Some(agent);
+        self.arguments = arguments;
+        Some(agent)
+    }
 }
 
 /// The program the person started in a terminal, by the name it was started under, while it
@@ -572,6 +592,19 @@ mod tests {
         );
         let later = |_: i32| -> Option<Vec<String>> { panic!("a settled program is not asked") };
         assert_eq!(watch.look(20, started + SETTLE * 2, later), None);
+        // Unless it becomes one: a script that worked for a while first.
+        assert_eq!(watch.find(20, |_| Some(words(&["vim"]))), None);
+        assert_eq!(watch.find(20, |_| None), None);
+        assert_eq!(
+            watch.find(20, |_| Some(words(&["claude", "--resume"]))),
+            Some(Agent::Claude)
+        );
+        assert_eq!(watch.arguments(), words(&["claude", "--resume"]));
+        // A program it runs that holds the terminal for a moment doesn't end it, and what was
+        // found isn't found twice.
+        assert_eq!(watch.find(30, later), None);
+        assert_eq!(watch.look(20, started + SETTLE * 3, later), None);
+        assert_eq!(watch.look(10, started + SETTLE * 3, later), Some(None));
     }
 
     #[test]
