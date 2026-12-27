@@ -850,6 +850,8 @@ const TITLE_BAR_VEIL: f64 = 0.35;
 pub struct Veil {
     pub alpha: f64,
     pub ground: Oklch,
+    /// The light of the picture where it is worst for text, as contrast is measured.
+    pub worst_light: f64,
     pub scene: f64,
     /// The veil is the tint of the window's glass, which the scene lays itself: the shell lays
     /// no ground of its own over it.
@@ -871,6 +873,7 @@ impl Veil {
             MAX_BEHIND_TEXT
         };
         let under_text = shown * most;
+        let worst_light = relative_luminance(picture.worst);
         // Glass stands over the picture itself, all of it in sight at what a skin asks when it
         // does not say. Less than that fades it, and none leaves the ground alone.
         let open = if picture.glass {
@@ -883,6 +886,7 @@ impl Veil {
             .map(|alpha| Self {
                 alpha,
                 ground: veiled(background, picture.worst, alpha),
+                worst_light,
                 scene: 1.0 - open,
                 glass: picture.glass,
             })
@@ -890,6 +894,7 @@ impl Veil {
             .unwrap_or(Self {
                 alpha: 1.0,
                 ground: background,
+                worst_light,
                 scene: 1.0 - open,
                 glass: picture.glass,
             })
@@ -1095,6 +1100,19 @@ impl Theme {
             .map(|step| f64::from(step) / f64::from(VEIL_STEPS))
             .find(|alpha| reads(veiled(color, under, *alpha)))
             .unwrap_or(1.0)
+    }
+
+    /// The least and the most light the picture may have behind the window's glass, as contrast is
+    /// measured: its worst spot, which this theme's text was checked over. What a scene adds to
+    /// the picture, a lamp's glow or mist, is held to it (`scene.wgsl`, `as_glass`).
+    pub fn glass_holds(&self) -> [f32; 2] {
+        // A most of 0 would hold nothing.
+        const DIMMEST: f64 = 0.002;
+        match (self.veil, self.mode) {
+            (Some(veil), Mode::Dark) => [0.0, veil.worst_light.max(DIMMEST) as f32],
+            (Some(veil), Mode::Light) => [veil.worst_light as f32, 1.0],
+            (None, _) => [0.0; 2],
+        }
     }
 
     /// `color`, opaque, or at the opacity `alpha` gives over the skin's picture.
@@ -1386,6 +1404,11 @@ mod token_tests {
         let clear = behind([40, 30, 60], 100.0, true, Mode::Dark);
         let veil = clear.veil.expect("glass");
         assert!((veil.alpha - (1.0 - super::MAX_BEHIND_GLASS)).abs() < 1e-9);
+        // The scene holds what it adds to the picture to the spot the text was checked over.
+        let worst = super::relative_luminance([40, 30, 60]) as f32;
+        assert_eq!(clear.glass_holds(), [0.0, worst]);
+        let paper = behind([40, 30, 60], 100.0, true, Mode::Light);
+        assert_eq!(paper.glass_holds(), [worst, 1.0]);
         // The scene lays the glass's tint; nothing of the shell's lies over it.
         for token in [
             Token::TitleBar,

@@ -417,6 +417,7 @@ pub fn lay(window: &mut Window) {
         tint: [tint.r, tint.g, tint.b, tint.a],
         edge,
         veil: color(Token::Scene).a,
+        holds: northroom_core::ffi::glass_holds(),
         moves,
     };
     let view = SHOWN.with_borrow_mut(|shown| {

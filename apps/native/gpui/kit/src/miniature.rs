@@ -414,7 +414,8 @@ impl Shot {
                     seen
                 };
                 if veil.glass {
-                    let frost = Frost::of(&sharp, width, height);
+                    let holds = theme.glass_holds();
+                    let frost = Frost::of(&sharp, width, height, holds);
                     let glass = |x: f32, y: f32| veiled(frost.at(x, y));
                     self.lay_glass(&mut canvas, width, &paints, glass);
                 } else {
@@ -611,7 +612,7 @@ struct Frost {
 }
 
 impl Frost {
-    fn of(canvas: &[Colour], width: usize, height: usize) -> Self {
+    fn of(canvas: &[Colour], width: usize, height: usize, holds: [f32; 2]) -> Self {
         let across = FROST.min(width);
         let down = (across * height).div_ceil(width).max(1);
         let bytes: Vec<u8> = (canvas.iter().flatten())
@@ -633,7 +634,7 @@ impl Frost {
                         }
                     }
                 }
-                sum
+                northroom_core::scene::as_glass(sum, holds)
             })
             .collect();
         Self {

@@ -43,6 +43,9 @@ struct Scene {
     // rain and flakes falls in a pane at work.
     counts: vec4f,
     panes: array<Pane, 16>,
+    // The least and the most light the frosted picture keeps, which the text on it was checked
+    // against (none held while the most is 0), and nothing.
+    holds: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> scene: Scene;
@@ -61,6 +64,15 @@ fn cover(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
 // The frosted copy is this many times smaller than the window, and this blurred.
 const FROST_SHRINKS: f32 = 8.0;
 const FROST_LEVEL: f32 = 5.2;
+// How much colour the frosted picture gains where it is nearly grey, and less the more it has: the
+// tint over it takes most of that away again, and grey glass reads as fog. Measured beside Apple's
+// glass over the same paintings.
+const VIVID: f32 = 1.35;
+// Beyond this share of the light it may have, the frosted picture nears the most of it slowly, so
+// a lamp still has a middle.
+const KNEE: f32 = 0.6;
+// How much more the glass takes of a lamp's weaker colours than of its strongest.
+const DENSE: f32 = 0.9;
 // How strongly rain and flakes show in a pane at work.
 const AT_WORK: f32 = 0.6;
 
@@ -233,6 +245,64 @@ fn drifted(colour: vec3f, pixel: vec2f, near: f32) -> vec3f {
     return mix(colour, tone, amount * scene.drift_colour.a);
 }
 
+// How much light a colour gives, 0 to 1, as contrast is measured (`theme::contrast_ratio`).
+const WEIGHTS: vec3f = vec3f(0.2126, 0.7152, 0.0722);
+fn light_of(colour: vec3f) -> f32 {
+    let low = colour / 12.92;
+    let high = pow((max(colour, vec3f(0.0)) + 0.055) / 1.055, vec3f(2.4));
+    return dot(select(high, low, colour <= vec3f(0.04045)), WEIGHTS);
+}
+
+// A share of the most there may be: as it is up to the knee, and never past 1.
+fn eased_in(share: f32) -> f32 {
+    let over = max(share - KNEE, 0.0);
+    return min(share, KNEE) + (1.0 - KNEE) * over / (over + 1.0 - KNEE);
+}
+
+// The frosted picture in fuller colour, and no lighter or darker than the text on it was checked
+// against: a lamp's glow and the mist are not in the painting that was measured. `scene::as_glass`
+// is the same for what draws glass without this shader.
+fn as_glass(colour: vec3f) -> vec3f {
+    let least = scene.holds.x;
+    let most = scene.holds.y;
+    let strongest = max(max(colour.r, colour.g), max(colour.b, 0.001));
+    let grey = vec3f(dot(colour, WEIGHTS));
+    let full = 1.0 - min(min(colour.r, colour.g), colour.b) / strongest;
+    // How far past it a lamp's middle is.
+    let glare = smoothstep(1.0, 4.0, light_of(colour) / max(most, 0.001)) * step(0.0001, most);
+    let gain = 1.0 + VIVID * (1.0 - full) * (1.0 - glare);
+    // Past 1 until it is darkened below: cut there, a flame's orange turns yellow. Dark glass takes
+    // most of what a light has least of, so a flame darkens to amber; only made less, to olive.
+    let full_colour = max(mix(grey, colour, gain), vec3f(0.0));
+    let brightest = max(max(full_colour.r, full_colour.g), max(full_colour.b, 0.001));
+    let vivid = brightest * pow(full_colour / brightest, vec3f(1.0 + DENSE * glare));
+    let light = light_of(vivid);
+    if most <= 0.0 {
+        return vivid;
+    }
+    var wanted = light;
+    var toward = vec3f(0.0);
+    if light > most * KNEE {
+        wanted = most * eased_in(light / most);
+    }
+    if light * KNEE < least {
+        wanted = least / eased_in(least / max(light, 0.0001));
+        toward = vec3f(1.0);
+    }
+    // Halving finds how far toward black or white it has that light.
+    var share = vec2f(0.0, 1.0);
+    for (var i = 0; i < 8; i++) {
+        let middle = (share.x + share.y) * 0.5;
+        let beyond = light_of(mix(vivid, toward, middle)) > wanted;
+        if beyond == (toward.x > 0.5) {
+            share.y = middle;
+        } else {
+            share.x = middle;
+        }
+    }
+    return mix(vivid, toward, select(share.y, 0.0, wanted == light));
+}
+
 // The scene behind the glass: a ring of eight round the middle hides the small copy's squares.
 @fragment
 fn frost(@builtin(position) place: vec4f) -> @location(0) vec4f {
@@ -245,7 +315,7 @@ fn frost(@builtin(position) place: vec4f) -> @location(0) vec4f {
         let at = uv + vec2f(cos(turn), sin(turn)) * spread;
         colour += painted(at, level);
     }
-    return vec4f(misted(lit(colour / 9.0, uv), uv, 0.2), 1.0);
+    return vec4f(as_glass(misted(lit(colour / 9.0, uv), uv, 0.2)), 1.0);
 }
 
 // How far a pixel is from a pane's edge: below nothing inside.
@@ -296,9 +366,9 @@ fn glazed(behind: vec3f, pixel: vec2f, shown: f32) -> vec3f {
             let fallen = drifted(rained(glass, pixel, 0.0), pixel, 0.0);
             glass = mix(glass, fallen, works * AT_WORK);
         }
-        // Light catches the top edge and fades down the sides.
+        // Light catches the top edge and fades down the sides, a hair wide.
         let down = clamp((pixel.y - pane.rect.y) / pane.rect.w, 0.0, 1.0);
-        let rim = smoothstep(1.3, 0.2, abs(away + 0.6));
+        let rim = smoothstep(0.9, 0.1, abs(away + 0.5));
         glass += scene.edge.rgb * scene.edge.a * rim * mix(1.0, 0.28, down);
         colour = mix(colour, glass, inside * shows);
     }

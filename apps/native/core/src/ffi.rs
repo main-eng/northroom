@@ -5153,6 +5153,11 @@ pub unsafe extern "C" fn nr_theme_color(name: *const c_char, out: *mut NrColor) 
     true
 }
 
+/// The light the glass of the theme in effect holds the picture to (`Theme::glass_holds`).
+pub fn glass_holds() -> [f32; 2] {
+    app().theme.relock().glass_holds()
+}
+
 /// The terminal's view changed size or cell. The grid, and the process, change only when a
 /// whole cell is gained or lost; the shell calls this at most once a frame.
 #[no_mangle]

@@ -7,7 +7,7 @@
 //! one keeps it, and asks for nothing twice.
 
 use super::protocol::{Dress, Look, Looks, Pictured, Piece, Stamp};
-use crate::scene::{Air, Pixels};
+use crate::scene::{Air, Pixels, Stage};
 use crate::settings::appearance::{Choice, Settings};
 use crate::skin::{FaceRole, ShownScene, Skin};
 use crate::theme::{derive, oklch_to_srgb8, Mode, OnGlass, Theme, Token};
@@ -323,13 +323,18 @@ fn pictured(picture: String, scene: &ShownScene, theme: &Theme, art: &mut Shelf)
     let ground = rgb(Token::Ground);
     let edge = crate::scene::rim(ground, rgb(Token::Foreground), rgb(Token::Popover));
     let [r, g, b] = ground;
-    let tint = [r, g, b, theme.token(Token::Ground).1 as f32];
-    let veil = theme.token(Token::Scene).1 as f32;
+    let glass = Stage {
+        tint: [r, g, b, theme.token(Token::Ground).1 as f32],
+        edge,
+        veil: theme.token(Token::Scene).1 as f32,
+        holds: theme.glass_holds(),
+        ..Stage::default()
+    };
     let worst = theme.veil.map_or(theme.background, |veil| veil.ground);
     Pictured {
         worst: hex(oklch_to_srgb8(worst)),
         depth: painted.depth.as_deref().and_then(|depth| art.depth(depth)),
-        scene: crate::scene::sent::at_rest(&air, night.is_some(), tint, edge, veil),
+        scene: crate::scene::sent::at_rest(&air, night.is_some(), glass),
         picture,
         night,
     }

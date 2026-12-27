@@ -229,9 +229,11 @@ reduced motion and when **Motion** is off in **Customize**. On Linux and Windows
 same picture shows still, behind a plain veil. A paired iPhone shows the scene on its Home, and the
 skin's glass, colours and heading face everywhere.
 
-The glass thickens until body text keeps 7:1 against the brightest and the darkest thing the
-picture holds. A picture without blown-out whites in the light theme, or deep blacks in it, keeps
-the glass clearer.
+The glass gives the picture behind it fuller colour, most where it is nearly grey, since its tint
+takes colour away again. It thickens until body text keeps 7:1 against the brightest or the darkest
+fiftieth of the picture, and grey text 4.5:1. What `scene` adds to the picture, a lamp's glow or
+mist, is never brighter or darker than that behind a pane. A picture without blown-out whites in
+the dark theme, or deep blacks in the light one, keeps the glass clearer.
 
 ### Its name in the painting
 

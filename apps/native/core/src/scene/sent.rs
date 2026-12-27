@@ -50,15 +50,11 @@ pub fn shader() -> Option<&'static Shader> {
 }
 
 /// The numbers of a scene with `air` in it, `both` pictures of a day that passes into its night
-/// showing, over which glass of `tint` stands with its light on `edge` and as much of the tint
-/// where there is none as `veil` says (`Stage`).
-pub fn at_rest(air: &Air, both: bool, tint: [f32; 4], edge: [f32; 4], veil: f32) -> Vec<f32> {
+/// showing, under the glass that `glass` says: its tint, its edge, its veil and what it holds.
+pub fn at_rest(air: &Air, both: bool, glass: Stage) -> Vec<f32> {
     let stage = Stage {
         scale: 1.0,
-        tint,
-        edge,
-        veil,
-        ..Stage::default()
+        ..glass
     };
     numbered((0, 0), air, both, &stage, Moment::default()).to_vec()
 }
@@ -97,12 +93,20 @@ mod tests {
             },
             ..Air::default()
         };
-        let numbers = at_rest(&air, false, [0.1, 0.2, 0.3, 0.8], [1.0, 1.0, 1.0, 0.2], 0.1);
+        let glass = Stage {
+            tint: [0.1, 0.2, 0.3, 0.8],
+            edge: [1.0, 1.0, 1.0, 0.2],
+            veil: 0.1,
+            holds: [0.0, 0.3],
+            ..Stage::default()
+        };
+        let numbers = at_rest(&air, false, glass);
         assert_eq!(numbers.len(), super::super::FLOATS);
         assert_eq!(numbers[8..12], [1.0, 0.1, 1.0, 1.1]);
         assert_eq!(numbers[32..40], [0.1, 0.2, 0.3, 0.1, 1.0, 1.0, 1.0, 0.2]);
         // No panes and no lights, and how opaque the glass's tint is.
         assert_eq!(numbers[72..75], [0.0, 0.0, 0.8]);
+        assert_eq!(numbers[numbers.len() - 4..], [0.0, 0.3, 0.0, 0.0]);
     }
 
     #[test]

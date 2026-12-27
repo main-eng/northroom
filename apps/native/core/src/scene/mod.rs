@@ -23,7 +23,7 @@ const FROST_SHRINKS: u32 = 8;
 /// The layer's format on a Mac.
 const SURFACE: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 /// The numbers of the shader's `Scene`.
-const FLOATS: usize = 40 + MOST_LIGHTS * 8 + 4 + MOST_PANES * 8;
+const FLOATS: usize = 40 + MOST_LIGHTS * 8 + 4 + MOST_PANES * 8 + 4;
 
 /// A depth needs no more pixels on its long side than this.
 pub const DEPTH_DETAIL: u32 = 960;
@@ -69,9 +69,10 @@ pub struct Air {
     pub light: Light,
 }
 
-/// The light on a pane's rim, over a dark ground and over a light one.
-const RIM_DARK: f32 = 0.20;
-const RIM_LIGHT: f32 = 0.70;
+/// The light on a pane's rim, over a dark ground and over a light one: enough to say where the
+/// glass ends, and too little to read as a line drawn round it.
+const RIM_DARK: f32 = 0.12;
+const RIM_LIGHT: f32 = 0.22;
 
 /// The light a pane's rim catches and how bright it is, over glass tinted `ground`: the theme's
 /// lightest colour, which is its `ink` on a dark ground and what it `raised` on a light one.
@@ -83,6 +84,75 @@ pub fn rim(ground: [f32; 3], ink: [f32; 3], raised: [f32; 3]) -> [f32; 4] {
         (raised, RIM_LIGHT)
     };
     [r, g, b, strength]
+}
+
+/// `VIVID`, `KNEE` and `DENSE` of the shader.
+const VIVID: f32 = 1.35;
+const KNEE: f32 = 0.6;
+const DENSE: f32 = 0.9;
+
+/// The shader's `light_of`: how much light a colour gives, as contrast is measured.
+fn light_of([r, g, b]: [f32; 3]) -> f32 {
+    let linear = |part: f32| match part {
+        low if low <= 0.040_45 => low / 12.92,
+        high => ((high + 0.055) / 1.055).powf(2.4),
+    };
+    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+}
+
+fn between(from: f32, to: f32, share: f32) -> f32 {
+    from + (to - from) * share
+}
+
+/// `colour` in the fuller colour glass gives it, a lamp's middle as dark glass would have it.
+fn vivid(colour: [f32; 3], most: f32) -> [f32; 3] {
+    let [r, g, b] = colour;
+    let full = 1.0 - r.min(g).min(b) / r.max(g).max(b).max(0.001);
+    let grey = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let glare = if most > 0.0 {
+        let past = ((light_of(colour) / most.max(0.001) - 1.0) / 3.0).clamp(0.0, 1.0);
+        past * past * (3.0 - 2.0 * past)
+    } else {
+        0.0
+    };
+    let gain = 1.0 + VIVID * (1.0 - full) * (1.0 - glare);
+    let fuller = colour.map(|part| between(grey, part, gain).max(0.0));
+    let brightest = fuller.into_iter().fold(0.001, f32::max);
+    fuller.map(|part| brightest * (part / brightest).powf(1.0 + DENSE * glare))
+}
+
+/// `colour` as far toward black (0) or white (1) as gives it the light `wanted`.
+fn lit_to(colour: [f32; 3], wanted: f32, toward: f32) -> [f32; 3] {
+    let at = |share| colour.map(|part| between(part, toward, share));
+    let (mut under, mut over) = (0.0, 1.0);
+    for _ in 0..8 {
+        let middle = (under + over) * 0.5;
+        if (light_of(at(middle)) > wanted) == (toward > 0.5) {
+            over = middle;
+        } else {
+            under = middle;
+        }
+    }
+    at(over)
+}
+
+/// `colour` of the frosted picture as the glass shows it, for a pane that is drawn without the
+/// shader: its `as_glass`, step by step.
+pub fn as_glass(colour: [f32; 3], [least, most]: [f32; 2]) -> [f32; 3] {
+    let eased_in = |share: f32| {
+        let over = (share - KNEE).max(0.0);
+        share.min(KNEE) + (1.0 - KNEE) * over / (over + 1.0 - KNEE)
+    };
+    let vivid = vivid(colour, most);
+    let light = light_of(vivid);
+    let held = if most > 0.0 && light * KNEE < least {
+        lit_to(vivid, least / eased_in(least / light.max(0.0001)), 1.0)
+    } else if most > 0.0 && light > most * KNEE {
+        lit_to(vivid, most * eased_in(light / most), 0.0)
+    } else {
+        vivid
+    };
+    held.map(|part| part.min(1.0))
 }
 
 /// A pane of glass, in pixels of the window.
@@ -116,6 +186,9 @@ pub struct Stage {
     pub edge: [f32; 4],
     /// How much of the tint's colour lies over the picture where there is no pane, 0 to 1.
     pub veil: f32,
+    /// The least and the most light the frosted picture keeps (`Theme::glass_holds`); nothing is
+    /// held while the most is 0.
+    pub holds: [f32; 2],
     /// Whether it moves: the window is the one in use and the person lets themes move.
     pub moves: bool,
 }
@@ -546,6 +619,8 @@ fn numbered(
         let most = pane.width.min(pane.height) / 2.0;
         put(&[pane.radius.min(most), pane.works, pane.shows, pane.tilt]);
     }
+    // After the panes there may be, whatever there are.
+    numbers[FLOATS - 4..FLOATS - 2].copy_from_slice(&stage.holds);
     numbers
 }
 
@@ -743,6 +818,7 @@ mod tests {
             tint: [0.0, 0.5, 0.0, 1.0],
             edge: [1.0, 1.0, 1.0, 0.2],
             veil: 0.0,
+            holds: [0.0; 2],
             moves: false,
         };
         let frame = view::Drawing::with(renderer)
@@ -760,6 +836,79 @@ mod tests {
         );
         assert!(pixel(260, 300)[1] > 245);
         assert!(pixel(600, 160)[1] < 10);
+    }
+
+    /// The middle of a window that is one pane of clear glass over a picture of one `colour`.
+    fn through_glass(colour: [u8; 3], moves: Moves, holds: [f32; 2]) -> Option<[f32; 3]> {
+        // A machine without a GPU has no scene.
+        let renderer = Renderer::new().ok()?;
+        let [r, g, b] = colour;
+        let laid = renderer.lay(&Art {
+            picture: Pixels {
+                width: 64,
+                height: 32,
+                bgra: [b, g, r, 255].repeat(64 * 32),
+            },
+            air: Air {
+                moves,
+                ..Default::default()
+            },
+            ..Default::default()
+        })?;
+        let stage = Stage {
+            width: 640,
+            height: 320,
+            scale: 1.0,
+            panes: vec![Pane {
+                width: 640.0,
+                height: 320.0,
+                shows: 1.0,
+                ..Default::default()
+            }],
+            holds,
+            ..Default::default()
+        };
+        let frame = view::Drawing::with(renderer)
+            .frame(&laid, &stage, Moment::default())
+            .expect("a frame");
+        let middle = (160 * 640 + 320) * 4;
+        Some([2, 1, 0].map(|part| f32::from(frame.bgra[middle + part]) / 255.0))
+    }
+
+    #[test]
+    fn glass_drawn_without_the_shader_is_the_shader_s() {
+        for colour in [
+            [40, 70, 120],
+            [250, 220, 140],
+            [128, 128, 128],
+            [20, 30, 24],
+        ] {
+            for holds in [[0.0; 2], [0.0, 0.06], [0.4, 1.0]] {
+                let Some(seen) = through_glass(colour, Moves::default(), holds) else {
+                    return;
+                };
+                let told = as_glass(colour.map(|part| f32::from(part) / 255.0), holds);
+                let close = seen.iter().zip(told).all(|(a, b)| (a - b).abs() < 0.012);
+                assert!(close, "{colour:?} {holds:?}: {seen:?} for {told:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_lamp_s_glow_never_takes_the_glass_past_the_light_its_text_was_checked_over() {
+        let lamp = Moves {
+            lights: vec![([0.5, 0.5, 0.9, 1.0], [1.0, 0.7, 0.3, 0.0])],
+            ..Default::default()
+        };
+        let light = |seen: [f32; 3]| {
+            crate::theme::relative_luminance(seen.map(|part| (part * 255.0).round() as u8))
+        };
+        let glow = |holds| through_glass([90, 80, 70], lamp.clone(), holds).map(light);
+        let (Some(free), Some(held)) = (glow([0.0; 2]), glow([0.0, 0.1])) else {
+            return;
+        };
+        assert!(free > 0.15, "the lamp lights it: {free}");
+        assert!((0.06..=0.1).contains(&held), "{held}");
     }
 
     #[test]
