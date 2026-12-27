@@ -396,6 +396,23 @@ jobs:
             || { echo "::error::the AppImage drew no window"; exit 1; }
           echo "The AppImage started and drew its window." >> "$GITHUB_STEP_SUMMARY"
 
+      # The oldest driver the app is made for, and with no GPU: one that drew every window black.
+      - name: Check that a theme's painting shows through the glass
+        run: |
+          export GPUI_X11_SCALE_FACTOR=2 TMPDIR="$RUNNER_TEMP"
+          NR_START_SECONDS=30 xvfb-run -a -s "-screen 0 2880x1800x24" \
+            python3 scripts/glass-check.py "$RUNNER_TEMP/installed/squashfs-root/AppRun" "$RUNNER_TEMP/glass" \
+            || { echo "::error::a theme's painting does not show through the glass"; exit 1; }
+
+      - name: Keep the pictures of the window
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: northroom-linux-glass-22.04
+          path: ${{ runner.temp }}/glass/*.png
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Upload the build for the update check
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -450,8 +467,7 @@ jobs:
           name: northroom-linux-appimage
           path: ${{ runner.temp }}/appimage
 
-      # Not where the AppImage is first started: with no GPU, a picture of any window of the app is
-      # black on Ubuntu 22.04.
+      # Here too: what a window looks like with no GPU goes by the version of its driver.
       - name: Check that a theme's painting shows through the glass
         run: |
           appimage=$(ls "$RUNNER_TEMP"/appimage/Northroom-*-x86_64.AppImage.NOT-FOR-RELEASE)

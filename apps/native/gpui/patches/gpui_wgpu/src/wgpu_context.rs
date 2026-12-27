@@ -643,9 +643,13 @@ impl WgpuContext {
                 wgpu::DeviceType::VirtualGpu => 3,
                 wgpu::DeviceType::Cpu => 4,
             };
+            // Northroom's: with no GPU, OpenGL goes first (`UPSTREAM.md`).
+            let on_cpu = info.device_type == wgpu::DeviceType::Cpu;
             let backend_priority: u8 = match info.backend {
-                wgpu::Backend::Vulkan | wgpu::Backend::Metal | wgpu::Backend::Dx12 => 0,
-                _ => 1,
+                wgpu::Backend::Vulkan | wgpu::Backend::Metal | wgpu::Backend::Dx12 => {
+                    u8::from(on_cpu)
+                }
+                _ => u8::from(!on_cpu),
             };
 
             (

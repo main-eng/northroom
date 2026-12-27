@@ -13,7 +13,7 @@ exclude = ["gpui/patches"]
 [workspace.dependencies]
 # Pinned to a Zed main commit. GPUI and every Zed crate it pulls in (gpui_*, collections,
 # sum_tree, refineable, scheduler, http_client, ztracing) are Apache-2.0; no GPL editor crate is
-# used. GPUI is used as published at this commit but for one bug fix (`gpui/patches/gpui_wgpu`,
+# used. GPUI is used as published at this commit but for two bug fixes (`gpui/patches/gpui_wgpu`,
 # ADR-0001). Move the pin deliberately, never with a bare `cargo update`.
 gpui = { git = "https://github.com/zed-industries/zed", rev = "125ca8672e928b19a62c2e4b761fb29fe2a34ae3" }
 # `font-kit` is the Mac text system (Core Text). `runtime_shaders` compiles shaders at launch,
@@ -32,9 +32,10 @@ khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42
 # Windows screen capture (GPUI through zed-scap).
 windows-capture = { git = "https://github.com/zed-industries/windows-capture.git", rev = "f0d6c1b6691db75461b732f6d5ff56eed002eeb9" }
 
-# `gpui_wgpu` (Linux renderer and text) copied from the pinned rev with a two-line fix: glyphs
-# drawn at the subpixel offset GPUI asks for at 2x (`gpui/patches/gpui_wgpu/UPSTREAM.md`). Moving the
-# pin means checking whether Zed has fixed it, and copying the crate again if not.
+# `gpui_wgpu` (Linux renderer and text) copied from the pinned rev with two fixes of a few lines:
+# glyphs drawn at the subpixel offset GPUI asks for at 2x, and a window that is not black on a
+# computer with no GPU (`gpui/patches/gpui_wgpu/UPSTREAM.md`). Moving the pin means checking whether
+# Zed has fixed them, and copying the crate again if not.
 [patch."https://github.com/zed-industries/zed"]
 gpui_wgpu = { path = "gpui/patches/gpui_wgpu" }
 
