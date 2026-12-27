@@ -415,9 +415,11 @@ jobs:
         run: |
           appimage=$(ls "$RUNNER_TEMP"/appimage/Northroom-*-x86_64.AppImage.NOT-FOR-RELEASE)
           install -m 755 "$appimage" "$RUNNER_TEMP/Northroom.AppImage"
-          export APPIMAGE_EXTRACT_AND_RUN=1 GPUI_X11_SCALE_FACTOR=2 TMPDIR="$RUNNER_TEMP"
+          # The check has two windows at once, and two AppImages unpack themselves into one folder.
+          (cd "$RUNNER_TEMP" && ./Northroom.AppImage --appimage-extract >/dev/null)
+          export GPUI_X11_SCALE_FACTOR=2 TMPDIR="$RUNNER_TEMP"
           NR_START_SECONDS=30 xvfb-run -a -s "-screen 0 2880x1800x24" \
-            python3 scripts/glass-check.py "$RUNNER_TEMP/Northroom.AppImage" "$RUNNER_TEMP/glass" \
+            python3 scripts/glass-check.py "$RUNNER_TEMP/squashfs-root/AppRun" "$RUNNER_TEMP/glass" \
             || { echo "::error::a theme's painting does not show through the glass"; exit 1; }
 
       - name: Keep the pictures of the window
