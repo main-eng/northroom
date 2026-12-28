@@ -551,6 +551,26 @@ pub fn sidebar_words(hidden: bool) -> Key {
     }
 }
 
+/// What the app's own menu has on a Mac alone. Elsewhere no system does it, and its keys are free.
+fn only_on_a_mac(state: &BarState) -> Vec<Entry> {
+    if state.desktop != Desktop::Mac {
+        return Vec::new();
+    }
+    let say = |key: Key| strings::text(state.language, key);
+    vec![
+        Entry::separator(),
+        Entry {
+            submenu: Some(Menu::new(say(key::MENU_SERVICES), Vec::new())),
+            ..Entry::system(Role::Services, say(key::MENU_SERVICES))
+        },
+        Entry::separator(),
+        Entry::system(Role::Hide, say(key::MENU_HIDE)).keys(Shortcut::command('h')),
+        Entry::system(Role::HideOthers, say(key::MENU_HIDE_OTHERS))
+            .keys(Shortcut::with('h', COMMAND | OPTION)),
+        Entry::system(Role::ShowAll, say(key::MENU_SHOW_ALL)),
+    ]
+}
+
 /// The menu bar. The sidebar item says what it does next, and is enabled while a folder shows.
 /// The update item shows the update's status and is disabled while one is in progress.
 pub fn menu_bar(state: BarState) -> Vec<Menu> {
@@ -610,17 +630,8 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                 state.phones,
                 say(key::MENU_FORGET_PHONE),
             ))
+            .chain(only_on_a_mac(&state))
             .chain([
-                Entry::separator(),
-                Entry {
-                    submenu: Some(Menu::new(say(key::MENU_SERVICES), Vec::new())),
-                    ..Entry::system(Role::Services, say(key::MENU_SERVICES))
-                },
-                Entry::separator(),
-                Entry::system(Role::Hide, say(key::MENU_HIDE)).keys(Shortcut::command('h')),
-                Entry::system(Role::HideOthers, say(key::MENU_HIDE_OTHERS))
-                    .keys(Shortcut::with('h', COMMAND | OPTION)),
-                Entry::system(Role::ShowAll, say(key::MENU_SHOW_ALL)),
                 Entry::separator(),
                 Entry::item("quit", say(key::MENU_QUIT)).keys(Shortcut::command('q')),
             ])

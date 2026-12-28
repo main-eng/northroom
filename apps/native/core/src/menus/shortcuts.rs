@@ -386,7 +386,8 @@ pub fn load(file: &Path) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::menus::{bar_command, menu_bar, tests::STATE, Role};
+    use crate::menus::tests::{separators_are_tidy, STATE};
+    use crate::menus::{bar_command, menu_bar, BarState, Desktop, Role};
     use serde_json::json;
 
     fn keys(said: Value) -> Keys {
@@ -404,6 +405,24 @@ mod tests {
     fn shown(bar: &[Menu], id: &str) -> String {
         let entry = bar.iter().find_map(|menu| menu.find(id)).expect(id);
         entry.shortcut.clone()
+    }
+
+    #[test]
+    fn what_only_a_mac_does_keeps_its_keys_there_alone() {
+        let hides = if cfg!(target_os = "macos") {
+            "cmd+alt+h"
+        } else {
+            "ctrl+alt+h"
+        };
+        let refused = |desktop| {
+            let mut bar = menu_bar(BarState { desktop, ..STATE });
+            assert!(bar.iter().all(separators_are_tidy));
+            keys(json!({ "home": hides })).give(&mut bar)
+        };
+        assert_eq!(refused(Desktop::Mac).len(), 1);
+        for desktop in [Desktop::Windows, Desktop::Linux] {
+            assert_eq!(refused(desktop), []);
+        }
     }
 
     #[test]
