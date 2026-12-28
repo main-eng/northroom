@@ -151,8 +151,7 @@ impl Keeper {
                     std::thread::sleep(ACCEPT_AGAIN);
                     continue;
                 };
-                let keeper = Arc::clone(&keeper);
-                std::thread::spawn(move || keeper.meet(&joined));
+                keeper.meet(joined);
             }
         });
         let status = self.shell.wait();
@@ -201,27 +200,40 @@ impl Keeper {
         self.changed.notify_all();
     }
 
-    /// Takes a new connection and what it says it is.
-    fn meet(&self, joined: &Stream) {
+    /// Takes a new connection and what it says it is. They are taken one after the other as they
+    /// come: a data connection does not say whose it is, so it goes to the app that joined last.
+    fn meet(self: &Arc<Self>, joined: Stream) {
         let mut role = [0u8; 1];
         let _ = joined.set_read_timeout(Some(ROLE_WAIT));
-        if (&**joined).read_exact(&mut role).is_err() || joined.set_read_timeout(None).is_err() {
+        if (&*joined).read_exact(&mut role).is_err() || joined.set_read_timeout(None).is_err() {
             return;
         }
+        let keeper = Arc::clone(self);
         match role[0] {
-            said::CONTROL => self.greet(joined),
-            said::DATA => self.give_data(joined),
+            said::CONTROL => {
+                if let Some(number) = self.greet(&joined) {
+                    std::thread::spawn(move || {
+                        keeper.hear(&joined, number);
+                        keeper.let_go(number);
+                    });
+                }
+            }
+            said::DATA => {
+                if let Some(number) = self.give_data(&joined) {
+                    std::thread::spawn(move || keeper.pass(&joined, number));
+                }
+            }
             _ => {}
         }
     }
 
-    /// Greets an app's control connection with what it needs to show the session, has it take the
-    /// place of any app joined before, and does what it says until it goes.
-    fn greet(&self, control: &Stream) {
+    /// Greets an app's control connection with what it needs to show the session, and has it take
+    /// the place of any app joined before. Returns which app it is.
+    fn greet(&self, control: &Stream) -> Option<u64> {
         let number = {
             let mut held = self.held();
             if held.silent || held.console.is_none() {
-                return;
+                return None;
             }
             let owed = held.kept.all();
             let hello = Hello {
@@ -232,7 +244,7 @@ impl Keeper {
             };
             let _ = control.set_write_timeout(Some(ROLE_WAIT));
             if (&**control).write_all(hello.line().as_bytes()).is_err() {
-                return;
+                return None;
             }
             held.let_go();
             held.joined += 1;
@@ -247,8 +259,7 @@ impl Keeper {
             held.joined
         };
         self.changed.notify_all();
-        self.hear(control, number);
-        self.let_go(number);
+        Some(number)
     }
 
     /// Lets the app `number` go, if it is still the one joined.
@@ -307,17 +318,18 @@ impl Keeper {
         }
     }
 
-    /// Takes the joined app's data connection: sends it what it is owed on a thread of its own, and
-    /// passes on what it types on this one.
-    fn give_data(&self, data: &Stream) {
-        let number = {
-            let mut held = self.held();
-            let Some(client) = held.client.as_mut().filter(|client| client.data.is_none()) else {
-                return;
-            };
-            client.data = Some(Arc::clone(data));
-            client.number
-        };
+    /// Takes the joined app's data connection. Returns which app that is.
+    fn give_data(&self, data: &Stream) -> Option<u64> {
+        let mut held = self.held();
+        let client = held.client.as_mut();
+        let client = client.filter(|client| client.data.is_none())?;
+        client.data = Some(Arc::clone(data));
+        Some(client.number)
+    }
+
+    /// Sends the app `number` what it is owed on its `data` connection, on a thread of its own, and
+    /// passes on what it types there on this one, until that closes.
+    fn pass(&self, data: &TcpStream, number: u64) {
         std::thread::scope(|threads| {
             threads.spawn(|| self.send(data, number));
             self.take_typed(data);

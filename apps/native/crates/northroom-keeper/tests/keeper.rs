@@ -3,7 +3,7 @@
 use northroom_keeper::link::{self, Ended, Link};
 use northroom_keeper::order::Order;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -36,7 +36,7 @@ impl Kept {
     }
 }
 
-fn order(socket: &std::path::Path) -> Order {
+fn order(socket: &Path) -> Order {
     Order {
         socket: socket.to_owned(),
         columns: 80,
@@ -66,6 +66,7 @@ fn type_in(link: &mut Link, commands: &[&str]) {
 #[cfg(unix)]
 mod shell {
     use super::*;
+    pub use std::os::unix::net::UnixStream as Stream;
 
     pub const PROGRAM: &[&str] = &["/usr/bin/env", "-i", "PS1=ready> ", "/bin/sh"];
     pub const ENTER: &str = "\n";
@@ -86,6 +87,10 @@ mod shell {
         link::start(KEEPER.as_ref(), order)
     }
 
+    pub fn connect(socket: &Path) -> Stream {
+        Stream::connect(socket).expect("connected")
+    }
+
     pub fn runs(process: i32) -> bool {
         // SAFETY: signal 0 only checks that the process exists.
         unsafe { libc::kill(process, 0) == 0 }
@@ -95,6 +100,8 @@ mod shell {
 #[cfg(windows)]
 mod shell {
     use super::*;
+    use socket2::{Domain, SockAddr, Socket, Type};
+    pub use std::net::TcpStream as Stream;
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use windows::Win32::Foundation::WAIT_TIMEOUT;
     use windows::Win32::System::Threading::{
@@ -121,6 +128,13 @@ mod shell {
         link::start(KEEPER.as_ref(), order, &sets)
     }
 
+    pub fn connect(socket: &Path) -> Stream {
+        let connection = Socket::new(Domain::UNIX, Type::STREAM, None).expect("a socket");
+        let place = SockAddr::unix(socket).expect("its place");
+        connection.connect(&place).expect("connected");
+        connection.into()
+    }
+
     pub fn runs(process: i32) -> bool {
         // SAFETY: looks at a process by its number, waiting for nothing, and closes it.
         unsafe {
@@ -136,11 +150,14 @@ mod shell {
 
 /// Reads the shell's output until it has shown `wanted`, and returns all that was read.
 fn read_until(link: &mut Link, wanted: &str) -> String {
+    read_from(link.connections().0, wanted)
+}
+
+fn read_from(mut data: &shell::Stream, wanted: &str) -> String {
     let started = Instant::now();
     let mut shown = Vec::new();
     let mut buffer = [0u8; 4096];
     loop {
-        let (mut data, _) = link.connections();
         match data.read(&mut buffer) {
             Ok(count) if count > 0 => shown.extend_from_slice(&buffer[..count]),
             _ => std::thread::sleep(Duration::from_millis(10)),
@@ -354,6 +371,35 @@ fn a_second_app_takes_the_firsts_place() {
     assert_eq!(ended_in_time(&mut first), Ended::Lost);
     type_in(&mut second, &[&shell::says("mine")]);
     read_until(&mut second, "mine-1");
+}
+
+#[test]
+fn an_apps_connection_is_never_given_to_the_next_app() {
+    let kept = Kept::start();
+    let connect = || shell::connect(&kept.socket);
+    let say = |mut to: &shell::Stream, what: &[u8]| to.write_all(what).expect("said");
+    let is_greeted = |mut app: &shell::Stream| {
+        let count = app.read(&mut [0; 256]).expect("greeted");
+        assert_ne!(count, 0);
+    };
+    let first = connect();
+    say(&first, b"C");
+    is_greeted(&first);
+    // Its data connection is slow to say what it is, and a second app joins meanwhile.
+    let firsts_data = connect();
+    let second = connect();
+    say(&second, b"C");
+    std::thread::sleep(Duration::from_millis(100));
+    say(&firsts_data, b"D");
+    is_greeted(&second);
+    std::thread::sleep(Duration::from_millis(100));
+    let seconds_data = connect();
+    say(&seconds_data, b"D");
+    say(
+        &seconds_data,
+        (shell::says("mine") + shell::ENTER).as_bytes(),
+    );
+    read_from(&seconds_data, "mine-1");
 }
 
 #[test]
