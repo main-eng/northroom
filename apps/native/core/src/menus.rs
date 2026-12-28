@@ -2068,6 +2068,66 @@ mod tests {
     }
 
     #[test]
+    fn search_finds_what_the_menu_bar_alone_offers_and_nothing_that_is_off_or_found_already() {
+        let phones = [crate::remote::app::Paired {
+            key: [7; 32],
+            name: "Kitchen iPhone".to_owned(),
+            connected: false,
+            shown: false,
+            seen: None,
+        }];
+        let found = |state| crate::commands::menu_commands(&menu_bar(state));
+        let titles = |state| -> Vec<String> {
+            let found = found(state).into_iter();
+            found.map(|command| command.title).collect()
+        };
+        let state = BarState {
+            phones: &phones,
+            stays: Some(true),
+            ..STATE
+        };
+        // Only a Mac draws the bar: pairing, and all that goes with it, has to be here.
+        assert_eq!(
+            titles(state)[..6],
+            [
+                "Check for Updates…",
+                "Settings…",
+                "Connect Device…",
+                "Connect Over SSH…",
+                "Stay Reachable When Closed",
+                "Forget Device: Kitchen iPhone",
+            ]
+        );
+        for command in found(state) {
+            let item = crate::commands::menu_item_of(&command.id).expect("a menu item");
+            assert!(
+                bar_command(item).is_some(),
+                "{} runs nothing",
+                command.title
+            );
+            assert_ne!(palette_command(&command.id), bar_command(item));
+        }
+        let glyph = |stays| {
+            let mut found = found(BarState { stays, ..state }).into_iter();
+            let stay = found.find(|command| command.title == "Stay Reachable When Closed");
+            stay.map(|command| command.glyph)
+        };
+        assert_eq!(glyph(Some(true)), Some(Glyph::Check), "it says it is on");
+        assert_eq!(glyph(Some(false)), Some(Glyph::Monitor));
+        assert_eq!(glyph(None), None);
+
+        // Off in the menu, not in search. Search has the folder, a new session and itself.
+        let busy = titles(BarState {
+            update_enabled: false,
+            ..STATE
+        });
+        assert!(!busy.iter().any(|title| title == "Check for Updates…"));
+        for twice in ["Change Folder…", "New session", "Search…", "Rotate Left"] {
+            assert!(!busy.iter().any(|title| title == twice), "{twice}");
+        }
+    }
+
+    #[test]
     fn a_shortcut_reads_as_its_system_writes_it() {
         for (shortcut, on_a_mac, elsewhere) in [
             (HIDDEN_FILES_KEYS, "⌘⇧.", "Ctrl+Shift+."),

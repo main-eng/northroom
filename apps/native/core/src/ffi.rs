@@ -2311,11 +2311,13 @@ fn palette_files() -> Option<crate::commands::Files> {
     })
 }
 
-/// Opens the command palette (⌘K): every command offered now, the first lit, and the drive's
-/// files as they are walked. The commands stay as they are read here until it closes.
+/// Opens the command palette (⌘K): every command offered now, the first lit, the menus' items and
+/// the drive's files as they are walked. The commands stay as they are read here until it closes.
 #[no_mangle]
 pub extern "C" fn nr_palette_open() {
     let mut palette = crate::commands::Palette::open(palette_commands());
+    let bar = crate::menus::ffi::menu_bar();
+    palette.find_menus(crate::commands::menu_commands(&bar));
     if let Some(files) = palette_files() {
         palette.find_files(files);
     }

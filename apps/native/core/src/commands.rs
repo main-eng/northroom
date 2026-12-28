@@ -1,11 +1,12 @@
 //! The command palette (⌘K): finds anything by name. It ranks the commands the current screen
 //! offers by `score`: the drive's from `drive_commands` and one for each running session from
-//! `session_commands`. Once something is typed it also finds the drive's files and folders
-//! (`files`), walked afresh each time it opens.
+//! `session_commands`. Once something is typed it also finds the items of the app's own menus
+//! (`menu_commands`) and the drive's files and folders (`files`), walked afresh each time it opens.
 
 pub mod files;
 
 use crate::glyph::Glyph;
+use crate::menus::{self, BarCommand};
 use crate::strings::{self, key};
 use std::path::{Path, PathBuf};
 
@@ -108,8 +109,82 @@ pub fn session_commands(running: &[crate::sessions::Running], language: &str) ->
         .collect()
 }
 
+/// The start of the command id of a menu bar item, before the item's own id.
+const MENU_ID: &str = "menu:";
+
+/// The menu bar item a command id runs, by the item's own id.
+pub fn menu_item_of(id: &str) -> Option<&str> {
+    id.strip_prefix(MENU_ID)
+}
+
+/// What the menus of `bar` offer now that nothing else in the window does, each under its menu's
+/// name. Only a Mac draws the menu bar, so elsewhere this is the way to them. An item that is off,
+/// hidden or the system's own is left out, and so is one the palette has a command for already.
+pub fn menu_commands(bar: &[menus::Menu]) -> Vec<Command> {
+    bar.iter()
+        .flat_map(|menu| {
+            menu.entries.iter().flat_map(|entry| match &entry.submenu {
+                Some(more) => (more.entries.iter())
+                    .filter_map(|under| menu_command(under, &menu.title, Some(&entry.title)))
+                    .collect(),
+                None => Vec::from_iter(menu_command(entry, &menu.title, None)),
+            })
+        })
+        .collect()
+}
+
+/// The command of the menu item `entry`, or none (`menu_commands`). One of a submenu is titled with
+/// what the submenu is called first: "Forget Device: iPhone".
+fn menu_command(entry: &menus::Entry, menu: &str, submenu: Option<&str>) -> Option<Command> {
+    if entry.hidden || !entry.enabled {
+        return None;
+    }
+    let (glyph, keywords): (Glyph, &[&str]) = match menus::bar_command(&entry.id)? {
+        BarCommand::ShowSettings => (Glyph::Gear, &["preferences", "theme", "appearance"]),
+        BarCommand::CheckForUpdates => (Glyph::ArrowCircleUp, &["version", "upgrade"]),
+        BarCommand::ConnectPhone => (Glyph::Monitor, &["pair", "phone", "computer", "code"]),
+        BarCommand::ConnectMachine => (Glyph::Monitor, &["server", "remote"]),
+        BarCommand::ForgetPhone(_) => (Glyph::Monitor, &["unpair", "phone", "computer"]),
+        // On, it has the menu's own mark.
+        BarCommand::ToggleStay if entry.check == menus::Check::On => (Glyph::Check, &["remote"]),
+        BarCommand::ToggleStay => (Glyph::Monitor, &["remote"]),
+        BarCommand::ToggleSidebar => (Glyph::Sidebar, &[]),
+        BarCommand::ToggleWidgets | BarCommand::EditWidgets | BarCommand::Widget(_) => {
+            (Glyph::SquaresFour, &[])
+        }
+        BarCommand::ToggleSource => (Glyph::Code, &[]),
+        BarCommand::Turn { .. } => (Glyph::Image, &[]),
+        BarCommand::Reload => (Glyph::Reload, &["refresh"]),
+        BarCommand::OpenLocation => (Glyph::Globe, &["web", "address"]),
+        BarCommand::OpenInBrowser => (Glyph::ArrowSquareOut, &[]),
+        BarCommand::Zoom(_) => (Glyph::MagnifyingGlass, &["size"]),
+        BarCommand::OpenDiagnosticLogs | BarCommand::OpenAcknowledgements => (Glyph::FileText, &[]),
+        BarCommand::OpenHelp => (Glyph::Globe, &["website"]),
+        BarCommand::Quit => (Glyph::Close, &["exit"]),
+        // Search itself, what is a command of its own, and what acts on the files or the words
+        // selected, which their own menus offer.
+        _ => return None,
+    };
+    let title = match submenu {
+        Some(of) => format!("{of}: {}", entry.title),
+        None => entry.title.clone(),
+    };
+    let id = format!("{MENU_ID}{}", entry.id);
+    Some(Command::new(
+        &id,
+        &title,
+        menu,
+        keywords,
+        &entry.shortcut,
+        glyph,
+    ))
+}
+
 /// Score for a substring match. Every stronger kind of match scores higher.
 const SUBSTRING_SCORE: u32 = 400;
+/// The least score for a word or a part of one, in the title or a keyword. Letters only in order
+/// score less.
+const KEYWORD_SCORE: u32 = 200;
 
 /// Scores the needle's letters appearing in order. Fewer gaps score higher; 0 if any is missing.
 /// Reads the haystack once and keeps nothing, since the palette scores every file's name with it
@@ -167,14 +242,14 @@ pub fn score(command: &Command, query: &str) -> u32 {
         .iter()
         .any(|keyword| keyword.to_lowercase().starts_with(&needle))
     {
-        return 300;
+        return KEYWORD_SCORE + 100;
     }
     if command
         .keywords
         .iter()
         .any(|keyword| keyword.to_lowercase().contains(&needle))
     {
-        return 200;
+        return KEYWORD_SCORE;
     }
     title
 }
@@ -354,6 +429,8 @@ pub type Rect = crate::board::Frame;
 /// list scrolls, keeping the selected row in view.
 pub struct Palette {
     offered: Vec<Command>,
+    /// Found once something is typed, by a word or a part of one (`menu_commands`).
+    menus: Vec<Command>,
     files: Option<Files>,
     query: String,
     rows: Vec<Command>,
@@ -375,6 +452,7 @@ impl Palette {
     pub fn open(offered: Vec<Command>) -> Self {
         let mut palette = Self {
             offered,
+            menus: Vec::new(),
             files: None,
             query: String::new(),
             rows: Vec::new(),
@@ -395,6 +473,13 @@ impl Palette {
         palette
     }
 
+    /// Finds the menus' items too, from now on (`menu_commands`). They aren't listed before
+    /// something is typed, and not for letters that are only in order: they would fill every list.
+    pub fn find_menus(&mut self, items: Vec<Command>) {
+        self.menus = items;
+        self.search(&self.query.clone());
+    }
+
     /// Finds the drive's files too, from now on.
     pub fn find_files(&mut self, files: Files) {
         self.files = Some(files);
@@ -412,10 +497,13 @@ impl Palette {
     }
 
     fn ranked(&mut self) -> Vec<Command> {
+        let items = scored(&self.menus, &self.query).into_iter();
         let mut scored = scored(&self.offered, &self.query);
         if let Some(files) = &mut self.files {
             scored.extend(files.scored(&self.query));
         }
+        // Last, so that on a tie what is the person's own comes first.
+        scored.extend(items.filter(|(score, _)| *score >= KEYWORD_SCORE));
         let mut rows = grouped(scored);
         if let Some(web) = web_row(&self.query, crate::ffi::interface_language()) {
             rows.insert(0, web);
@@ -1034,6 +1122,39 @@ mod tests {
             palette.key(PaletteKey::Return),
             PaletteAnswer::Run("session:o".to_owned())
         );
+    }
+
+    #[test]
+    fn a_menus_items_are_found_by_a_word_once_something_is_typed() {
+        let bar = [menus::Menu::new(
+            "Northroom",
+            vec![
+                menus::Entry::item("settings", "Settings…"),
+                menus::Entry::item("connect-phone", "Connect Device…"),
+            ],
+        )];
+        let mut palette = Palette::open(drive_commands("en"));
+        palette.find_menus(menu_commands(&bar));
+        assert_eq!(
+            palette.rows().len(),
+            3,
+            "the list it opens with stays short"
+        );
+        for typed in ["connect", "device", "pair", "phone"] {
+            palette.search(typed);
+            assert_eq!(palette.rows()[0].title, "Connect Device…", "{typed}");
+            assert_eq!(palette.rows()[0].heading(), "NORTHROOM");
+        }
+        assert_eq!(
+            palette.key(PaletteKey::Return),
+            PaletteAnswer::Run("menu:connect-phone".to_owned())
+        );
+        palette.search("cdv");
+        assert!(palette.rows().is_empty(), "letters in order are no word");
+        palette.find_files(files(&["Connections"]));
+        palette.search("connect");
+        let first = &palette.rows()[0].title;
+        assert_eq!(first, "Connections", "the person's own is first");
     }
 
     #[test]

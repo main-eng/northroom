@@ -795,8 +795,8 @@ fn show_next_session() -> Effect {
 }
 
 /// Runs a command palette command (`nr_palette_key`'s `run`), with the same effect as its menu
-/// item. A running session's command shows that session, as its row in the sessions list does,
-/// and a file's or folder's opens it (`open_found`).
+/// item, which it may be itself (`commands::menu_commands`). A running session's command shows that
+/// session, as its row in the sessions list does, and a file's or folder's opens it (`open_found`).
 ///
 /// # Safety
 /// `id` must point to a NUL-terminated string.
@@ -811,9 +811,21 @@ pub unsafe extern "C" fn nr_palette_run(id: *const c_char) -> NrMenuEffect {
     } else if let Some(address) = crate::commands::web_of(&id) {
         crate::web::ffi::web_open(address, crate::columns::Opening::Front);
         Effect::Changed
+    } else if let Some(item) = crate::commands::menu_item_of(&id) {
+        run_menu_item(&id, item)
     } else {
         menus::palette_command(&id).map_or(Effect::Nothing, run_bar)
     })
+}
+
+/// Runs the menu bar's `item` for the palette's command `id`, unless the menu would not take it by
+/// now: a session may have ended, or a device gone, while the palette was open.
+fn run_menu_item(id: &str, item: &str) -> Effect {
+    let offered = crate::commands::menu_commands(&menu_bar());
+    match menus::bar_command(item) {
+        Some(command) if offered.iter().any(|now| now.id == id) => run_bar(command),
+        _ => Effect::Nothing,
+    }
 }
 
 /// Opens a file or folder the palette found (`commands::Files`) as a path another program asks
