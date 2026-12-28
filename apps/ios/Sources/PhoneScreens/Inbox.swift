@@ -102,30 +102,30 @@ struct InboxScreen: View {
     /// The notes, newest first. A session listed above has no second row here.
     private var notes: [Note] {
         let above = Set((needing + working).map(\.id))
-        return phone.notes.filter { !above.contains($0.session) }.sorted { $0.at > $1.at }
+        return phone.news.filter { !above.contains($0.session) }.sorted { $0.at > $1.at }
     }
 
     /// The sessions at rest that no note tells of.
     private var remaining: [Session] {
-        let listed = cleared.union(phone.notes.map(\.session))
+        let listed = cleared.union(phone.news.map(\.session))
         return phone.sessions.filter {
             ($0.activity == .idle || $0.activity == .finished) && !listed.contains($0.id)
         }
     }
 
-    /// The session a row is for, while it runs.
+    /// The session a row is for, once the computer has said it.
     private func running(_ note: Note) -> Session? {
         phone.sessions.first { $0.id == note.session }
     }
 
     private func clear(_ note: Note) {
-        if running(note) != nil { cleared.insert(note.session) }
+        cleared.insert(note.session)
         phone.clear(note.id)
     }
 
     private func open(_ note: Note) {
         phone.read(note.id)
-        if running(note) != nil { path.append(note.session) }
+        path.append(note.session)
     }
 }
 
@@ -214,7 +214,7 @@ private struct WorkingRow: View {
 private struct InboxRow: View {
     @Environment(\.skin) private var skin
     let note: Note
-    /// The session the row is for, while it runs.
+    /// The session the row is for, once the computer has said it.
     let running: Session?
 
     var body: some View {
@@ -231,7 +231,7 @@ private struct InboxRow: View {
         return note.read ? .clear : skin.accent ?? .accentColor
     }
 
-    /// Its task as it is now, or as it was when the session ended.
+    /// Its task as it is now, or as it was when the computer last said.
     private var title: String { running.map(Phone.title) ?? note.name }
 
     /// Where it works and what it said last, or what it came to.
@@ -244,8 +244,7 @@ private struct InboxRow: View {
     }
 
     private var state: String {
-        guard let running else { return "Ended" }
-        switch running.activity {
+        switch running?.activity ?? note.activity {
         case .needsYou: return "Needs you"
         case .finished: return "Finished"
         case .working: return "Working"

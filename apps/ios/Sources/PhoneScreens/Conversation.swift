@@ -38,7 +38,8 @@ struct SessionScreen: View {
         .onChange(of: found, initial: true) { _, found in
             if showing == nil { showing = found }
         }
-        .onChange(of: running) { _, running in if !running { dismiss() } }
+        // It may have ended before the computer was reached, too.
+        .onChange(of: ended) { _, ended in if ended { dismiss() } }
         // What it comes to while it is on screen is not news in the inbox.
         .onChange(of: phone.notes.last { $0.session == session }, initial: true) { _, note in
             if let note { phone.read(note.id) }
@@ -50,7 +51,7 @@ struct SessionScreen: View {
 
     private var runningBridge: Bool { phone.sessions.first { $0.id == session }?.bridge != nil }
 
-    private var running: Bool { phone.sessions.contains { $0.id == session } }
+    private var ended: Bool { phone.toldSessions && !phone.sessions.contains { $0.id == session } }
 
     /// What to show, as far as is known: the conversation once it has come, the terminal once
     /// the computer says there is none or can't say.

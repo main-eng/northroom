@@ -95,6 +95,9 @@ public final class Phone {
     /// a word that comes and goes in a blink is only in the way.
     public internal(set) var lags = false
     public private(set) var sessions: [Session] = []
+    /// Whether the computer has said on this link which sessions run. Before that `sessions` is what it
+    /// said last, or nothing, and tells of none that it ended.
+    private(set) var toldSessions = false
     /// The computer's skin for the phone's light and dark looks, once it has said (`Skin`).
     public internal(set) var looks: Looks?
     /// The skin it said last, whose files may still be on their way.
@@ -414,6 +417,7 @@ public final class Phone {
 
     private func drop() async {
         asking = nil
+        toldSessions = false
         let waiting = receipts
         receipts.removeAll()
         for reply in waiting.values { reply.finish(nil) }
@@ -617,6 +621,8 @@ public final class Phone {
             receipts.removeValue(forKey: token)?.finish(ok ? (value ?? "") : nil)
         case .sessions(let running):
             sessions = running
+            toldSessions = true
+            forgetEnded()
             noteChanges(in: running)
         case .look(let said): tookLooks(said)
         case .art(let name, let from, let size, let piece): tookArt(name, from: from, size: size, piece)
@@ -1064,6 +1070,21 @@ public final class Phone {
         keep.notes = notes
     }
 
+    /// The rows to show: a session that ended has none, as in the computer's own list. Until the
+    /// computer has said which run, they stand as they were.
+    var news: [Note] {
+        toldSessions ? notes.filter { note in sessions.contains { $0.id == note.session } } : notes
+    }
+
+    /// Lets go of the rows of sessions that ended. A computer whose app is quitting says for a moment
+    /// that none run, and its sessions are back with the next app: their rows are kept, or each would
+    /// come back as news.
+    private func forgetEnded() {
+        guard !sessions.isEmpty, news.count < notes.count else { return }
+        notes = news
+        keep.notes = notes
+    }
+
     /// The person opened a row.
     public func read(_ note: UUID) {
         guard let index = notes.firstIndex(where: { $0.id == note }), !notes[index].read else { return }
@@ -1124,7 +1145,7 @@ public final class Phone {
     /// How many rows wait on the person: unopened ones, and sessions that need an answer.
     public var waiting: Int {
         let needing = Set(sessions.filter { $0.activity == .needsYou }.map(\.id))
-        return notes.count { !$0.read && !needing.contains($0.session) } + needing.count
+        return news.count { !$0.read && !needing.contains($0.session) } + needing.count
     }
 
     // MARK: The drive's folders

@@ -76,6 +76,7 @@ instead.
 
 The inbox holds sessions and nothing else. Swipe a row to clear it, which leaves the session running,
 and pull the list down to bring cleared ones back.
+A session that ended on the computer has no row, as in the computer's own list.
 
 Tap Attach to reference drive files or pick photos and local files. The camera appears on
 supported devices. Use keyboard dictation for voice input. On send, the computer copies phone
