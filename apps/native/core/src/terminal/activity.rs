@@ -551,8 +551,6 @@ fn read_hook(text: &str, changes: &mut Changes) {
         changes.asked = Some(asked);
     } else if let Some(said) = text.strip_prefix(SAID_PREFIX) {
         changes.said = hook_text(said);
-    } else if let Some(name) = text.strip_prefix(NAME_PREFIX) {
-        changes.name = Some(name.chars().take(TITLE_MAX_CHARS).collect());
     } else if let Some(jobs) = text.strip_prefix(JOBS_PREFIX) {
         changes.jobs = Some(read_jobs(jobs));
     } else if let Some(asks) = text.strip_prefix(TOOL_PREFIX) {
@@ -561,6 +559,16 @@ fn read_hook(text: &str, changes: &mut Changes) {
         changes
             .tools
             .retain(|asks| crate::sessions::tools::request_of(asks).as_deref() != Some(answered));
+    } else {
+        read_conversation(text, changes);
+    }
+}
+
+/// What the hook reported of the agent's conversation: what it is called, its id, whether it was
+/// just opened, or its folder.
+fn read_conversation(text: &str, changes: &mut Changes) {
+    if let Some(name) = text.strip_prefix(NAME_PREFIX) {
+        changes.name = Some(name.chars().take(TITLE_MAX_CHARS).collect());
     } else if let Some(id) = text
         .strip_prefix(SESSION_PREFIX)
         .filter(|id| crate::terminal::resume::is_conversation_id(id))
