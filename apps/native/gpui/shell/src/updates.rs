@@ -224,7 +224,8 @@ fn install(update: &str, _: Then) -> (NrSignature, i32, String) {
 
 /// Starts the checked setup silently over the install folder (Inno Setup per-user install,
 /// `scripts/windows/northroom.iss`). It waits for this app to exit, installs, and relaunches with
-/// the core's environment when asked. A failed start returns the system's error.
+/// the core's environment when asked. It closes nobody else's program: nobody would be asked. A
+/// failed start returns the system's error.
 #[cfg(target_os = "windows")]
 fn install(update: &str, then: Then) -> (NrSignature, i32, String) {
     let found = signature(update);
@@ -236,6 +237,7 @@ fn install(update: &str, then: Then) -> (NrSignature, i32, String) {
         "/VERYSILENT".to_owned(),
         "/SUPPRESSMSGBOXES".to_owned(),
         "/NORESTART".to_owned(),
+        "/NOCLOSEAPPLICATIONS".to_owned(),
         "/CURRENTUSER".to_owned(),
         format!("/DIR={}", bundle().display()),
         format!("/WAITPID={}", std::process::id()),

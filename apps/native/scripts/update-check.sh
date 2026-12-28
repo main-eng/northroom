@@ -16,7 +16,8 @@
 #
 # Cases:
 #   update          Check for Updates…, Download Update, Restart and Install: 0.0.2 is installed
-#                   and running from the same place
+#                   and running from the same place. On Windows another program has the app's open
+#                   for a while, as a virus checker does: it is waited for, and not closed
 #   later           Download Update, Later, quit: the update installs at quit and nothing opens
 #   background      no action: the first scheduled check (set to 2 s) offers the update, and the
 #                   feed request carries the rollout id
@@ -294,6 +295,19 @@ wait_installed() {
   # The setup writes its uninstaller after the files.
   sleep 2
 }
+# Windows: has <program> open for <seconds> from when it is there, then writes <file>. A program
+# with a console of its own, which the system could close when asked to.
+hold_open() {
+  cat > "$scratch/hold.ps1" <<'PS'
+param($program, $seconds, $file)
+while (-not (Test-Path $program)) { Start-Sleep -Milliseconds 100 }
+$held = [IO.File]::Open($program, 'Open', 'Read', 'ReadWrite')
+Start-Sleep $seconds
+$held.Close()
+'done' | Out-File $file
+PS
+  powershell.exe -NoProfile -Command "Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File \"$(cygpath -w "$scratch/hold.ps1")\" \"$(cygpath -w "$1")\" $2 \"$(cygpath -w "$3")\"'"
+}
 cleanup() {
   if [ "$platform" = windows ]; then windows_end "$server"; else kill "$server" 2>/dev/null || true; fi
   [ -n "$relaunched" ] && kill "$relaunched" 2>/dev/null || true
@@ -344,6 +358,10 @@ fi
 for name in $cases; do
   case "$name" in
     update)
+      if [ "$platform" = windows ]; then
+        rm -rf "$scratch/cases/update" "$scratch/held.txt"
+        hold_open "$(program "$scratch/cases/update")" 40 "$scratch/held.txt"
+      fi
       run update current 20 NR_DO=update:check NR_UPDATE_ANSWERS=0,0 NR_UPDATE_REQUIREMENT="$requirement"
       log="$scratch/cases/update/stderr.txt"
       app=$(installed "$scratch/cases/update")
@@ -354,6 +372,7 @@ for name in $cases; do
         wait_installed "$scratch/cases/update" 0.0.2 90
         new=$(running_at "$(program "$scratch/cases/update")")
         [ "$(installed_version "$scratch/cases/update")" = 0.0.2 ] && [ -n "$new" ] || ok=1
+        [ -f "$scratch/held.txt" ] || { echo "the program that had the app's open did not end by itself" >&2; ok=1; }
         [ -n "$new" ] && windows_run taskkill /PID "$new" /F >/dev/null 2>&1
         opened="process $new"
       else

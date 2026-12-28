@@ -5,8 +5,11 @@
 ; Installs per user into %LOCALAPPDATA%\Programs\Northroom with no administrator rights. Each
 ; identifier has one AppId, so the same setup updates in place. The updater runs it silently
 ; (gpui/shell/src/updates.rs):
-;   /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=<install folder> /WAITPID=<app> [/RELAUNCH=1]
-; It waits for the app to exit, installs, and opens the new app when /RELAUNCH=1.
+;   /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /DIR=<install folder>
+;   /WAITPID=<app> [/RELAUNCH=1]
+; It waits for the app to exit and for others to be done with its files, installs, and opens the new
+; app when /RELAUNCH=1. A person who runs the setup is asked about what it would close; an update
+; asks nobody, so it closes nothing (it ended a program that had only looked at the app's files).
 ;
 ; Windows replaces no program that runs. The sessions' keepers and their agents' bridges run from
 ; copies of their own (core/src/sessions/kept.rs) and run on through an update. A host with no
@@ -76,6 +79,9 @@ const
   SYNCHRONIZE = $00100000;
   WAIT_SECONDS = 60;
 
+var
+  Installed: Boolean;
+
 function OpenProcess(Access: Cardinal; Inherit: Integer; Id: Cardinal): Cardinal;
   external 'OpenProcess@kernel32.dll stdcall';
 function WaitForSingleObject(Handle: Cardinal; Milliseconds: Cardinal): Cardinal;
@@ -113,10 +119,56 @@ begin
     Exec(Host, 'stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
+function IsFree(Name: String): Boolean;
+var
+  Opened: TFileStream;
+begin
+  Result := True;
+  try
+    Opened := TFileStream.Create(Name, fmOpenReadWrite or fmShareExclusive);
+    Opened.Free;
+  except
+    Result := False;
+  end;
+end;
+
+{ Whether nobody has one of the app's programs open, which can't be replaced then. }
+function AreFree(): Boolean;
+var
+  Found: TFindRec;
+begin
+  Result := True;
+  if FindFirst(ExpandConstant('{app}\*.exe'), Found) then
+  try
+    repeat
+      Result := IsFree(ExpandConstant('{app}\') + Found.Name);
+    until not Result or not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+{ Nothing is changed yet here. In an update, others are waited for: one that gave up halfway would
+  leave the app in pieces. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Left: Integer;
 begin
   StopHost();
   Result := '';
+  if not WizardSilent() then
+    Exit;
+  Left := WAIT_SECONDS * 4;
+  while not AreFree() do
+  begin
+    if Left = 0 then
+    begin
+      Result := 'Another program has Northroom''s files open.';
+      Exit;
+    end;
+    Left := Left - 1;
+    Sleep(250);
+  end;
 end;
 
 { Whether the person has this computer stay reachable while the app is closed, and has not switched
@@ -145,4 +197,19 @@ end;
 function Relaunching(): Boolean;
 begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
+procedure CurStepChanged(Step: TSetupStep);
+begin
+  if Step = ssPostInstall then
+    Installed := True;
+end;
+
+{ An update that was not made opens the app it left as it was. }
+procedure DeinitializeSetup();
+var
+  Code: Integer;
+begin
+  if Relaunching() and not Installed then
+    Exec(ExpandConstant('{param:DIR}\Northroom.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
 end;

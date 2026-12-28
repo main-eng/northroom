@@ -234,7 +234,8 @@ jobs:
           }
           "$installed/northroom-host.exe" stay &
           first=$(served none)
-          "$RUNNER_TEMP/setup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/DIR=$(cygpath -w "$installed")"
+          # As the app starts it, or it may close the runner's agent, which looks at new programs.
+          "$RUNNER_TEMP/setup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS "/DIR=$(cygpath -w "$installed")"
           second=$(served "$first")
           echo "The host $first made way for an update, and $second serves after it." >> "$GITHUB_STEP_SUMMARY"
           "$installed/unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
