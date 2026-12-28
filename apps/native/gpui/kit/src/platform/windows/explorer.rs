@@ -65,8 +65,14 @@ fn place_on_clipboard(format: CLIPBOARD_FORMAT, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Selects `paths` in Explorer, one window per parent folder.
+/// Selects `paths` in Explorer, one window per parent folder. Explorer may take a while to open,
+/// and nothing here waits for it.
 pub fn reveal(paths: &[PathBuf]) {
+    let paths = paths.to_vec();
+    std::thread::spawn(move || super::with_the_shell(|| select(&paths)));
+}
+
+fn select(paths: &[PathBuf]) {
     for (folder, items) in group_by_folder(paths) {
         if let Err(error) = select_in_folder(folder, &items) {
             eprintln!("reveal\t{} was not shown: {error}", folder.display());
@@ -82,7 +88,7 @@ fn select_in_folder(folder: &Path, items: &[&Path]) -> Result<()> {
         .map(|item| ItemIdList::of(item))
         .collect::<Result<Vec<_>>>()?;
     let selected: Vec<*const ITEMIDLIST> = items.iter().map(|item| item.0.cast_const()).collect();
-    // SAFETY: the lists outlive the call; GPUI has initialised COM on this thread.
+    // SAFETY: the lists outlive the call; COM is this thread's (`with_the_shell`).
     unsafe { SHOpenFolderAndSelectItems(folder.0, Some(&selected), 0) }
 }
 

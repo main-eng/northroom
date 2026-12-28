@@ -35,6 +35,22 @@ pub fn file_system() -> northroom_core::ffi::NrFileSystem {
     }
 }
 
+/// Does `asks`, which asks Windows' shell for something, with COM as the shell wants it. Call it on
+/// a thread with no window. While it works, the shell gives the windows of the thread it is called
+/// on their messages, and GPUI, in the middle of the press that asked, takes none: the app ends.
+fn with_the_shell<T>(asks: impl FnOnce() -> T) -> T {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    // SAFETY: COM is let go on the thread it was asked for on, after all that came of it, and only
+    // when it was given.
+    let given = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let done = asks();
+    if given {
+        // SAFETY: as above.
+        unsafe { CoUninitialize() };
+    }
+    done
+}
+
 /// Moves a file or folder to the Recycle Bin without confirmation, like Explorer's Delete.
 /// Items the Recycle Bin can't take (network shares, oversized files) would otherwise be
 /// deleted silently, so `FOF_WANTNUKEWARNING` makes Windows ask first; "no" leaves the file.
@@ -44,21 +60,31 @@ pub fn file_system() -> northroom_core::ffi::NrFileSystem {
 /// reports neither. Moving the file back alone would orphan the record; Explorer's Restore is
 /// the way back.
 extern "C" fn trash(path: *const std::ffi::c_char, _landed: *mut u8, _capacity: usize) -> i64 {
-    use super::portable::{TRASH_LANDED_UNKNOWN, TRASH_REFUSED};
-    use windows::Win32::UI::Shell::{
-        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
-        FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW, SHFileOperationW,
-    };
+    use super::portable::{TRASH_LANDED_UNKNOWN, TRASH_REFUSED, windows_path_text};
     if path.is_null() {
         return TRASH_REFUSED;
     }
     // SAFETY: the core passes a NUL-terminated path.
     let path = unsafe { std::ffi::CStr::from_ptr(path) }.to_string_lossy();
+    let path = windows_path_text(std::path::Path::new(path.as_ref()));
+    let recycled = std::thread::scope(|threads| {
+        let asked = threads.spawn(|| with_the_shell(|| recycle(&path)));
+        asked.join().unwrap_or(false)
+    });
+    match recycled {
+        true => TRASH_LANDED_UNKNOWN,
+        false => TRASH_REFUSED,
+    }
+}
+
+/// Whether the shell moved what is at `path` to the Recycle Bin.
+fn recycle(path: &str) -> bool {
+    use windows::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+        FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW, SHFileOperationW,
+    };
     // Each path is NUL-terminated, and the list ends with another NUL.
-    let from: Vec<u16> = super::portable::windows_path_text(std::path::Path::new(path.as_ref()))
-        .encode_utf16()
-        .chain([0, 0])
-        .collect();
+    let from: Vec<u16> = path.encode_utf16().chain([0, 0]).collect();
     let flags = FOF_ALLOWUNDO.0
         | FOF_NOCONFIRMATION.0
         | FOF_WANTNUKEWARNING.0
@@ -72,11 +98,7 @@ extern "C" fn trash(path: *const std::ffi::c_char, _landed: *mut u8, _capacity: 
     };
     // SAFETY: `operation` and the path list it points to outlive the call.
     let result = unsafe { SHFileOperationW(&mut operation) };
-    if result == 0 && !operation.fAnyOperationsAborted.as_bool() {
-        TRASH_LANDED_UNKNOWN
-    } else {
-        TRASH_REFUSED
-    }
+    result == 0 && !operation.fAnyOperationsAborted.as_bool()
 }
 
 /// The Win32 window behind `window`.

@@ -10,7 +10,6 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
     DeleteObject, GetDIBits, GetObjectW, HBITMAP,
 };
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::Shell::{
     IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_THUMBNAILONLY,
 };
@@ -20,15 +19,7 @@ use windows::core::HSTRING;
 /// alpha; none when there is no content thumbnail. Handlers can be slow, so call it off the
 /// main thread.
 pub fn system_thumbnail(path: &str, pixels: u32) -> Option<Pixels> {
-    // SAFETY: initialises COM in a single-threaded apartment, which thumbnail handlers expect,
-    // and uninitialises it afterwards if this call started it.
-    let started = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-    let read = shell_thumbnail(path, pixels);
-    if started {
-        // SAFETY: balances the start above on the same thread.
-        unsafe { CoUninitialize() };
-    }
-    read
+    super::with_the_shell(|| shell_thumbnail(path, pixels))
 }
 
 fn shell_thumbnail(path: &str, pixels: u32) -> Option<Pixels> {

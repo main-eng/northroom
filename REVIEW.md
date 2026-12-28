@@ -104,6 +104,11 @@ The Mac a review runs on never runs this code.
 - Windows' read-only mark on a folder says that it has an icon of its own, not that nothing can be
   written there: Documents, Desktop and Downloads have it on every PC (1.22.0: none of them could be
   the drive).
+- A call to Windows' shell on the window's thread (Explorer, the Recycle Bin). While it works it
+  gives the window its messages, and GPUI, in the middle of the press that asked, ends the app. Ask
+  on a thread of its own (`platform::windows::with_the_shell`), or once the event is over, as a drag
+  out does. It shows only when the call succeeds (1.22.0: it always failed, by its path, and hid
+  this).
 - A function of GPUI's that does nothing on a system and says so nowhere but in its default in
   `platform.rs`: read the body for each system (1.22.0: no window could be moved on Windows).
 - A view that reads Control or `platform` as the keyboard has them. In the app `platform` is ⌘, and
