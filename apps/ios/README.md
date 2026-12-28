@@ -153,6 +153,7 @@ with charts, such as `core/tests/fixtures/charts/xlsxwriter.xlsx`), and last tur
 `TEST_RUNNER_NR_PROGRAM=http://127.0.0.1:<port>/`, where
 `bun scripts/program-notice.ts <that Northroom's data folder> --serve <port>` runs: it sends
 notices of each level through Apple's test service and rings an alarm with the app closed.
+`BarTests` touches each tab, slides from one to another and touches the lit one again.
 `TabsTests` needs a Home of two pages. `TEST_RUNNER_NR_TAB` is the title of the second page's tab, and
 `TEST_RUNNER_NR_TAB_FILE=<folder>|<file>` is a page to give a tab, and `TEST_RUNNER_NR_DRIVE` the path
 of its drive. It renames, moves, removes and adds tabs, then writes `Phone tabs.json` there as an

@@ -188,9 +188,9 @@ private struct CoversBar: ViewModifier {
     }
 #endif
 
-/// The app's tabs in a thin bar of glass over the foot of the screen, as wide as they need: a symbol
-/// over its word for each, the one in sight lit, and on the inbox's how many wait on the person. The
-/// system draws its own a quarter taller, and no app can make that one lower.
+/// The app's tabs in a thin bar over the foot of the screen, as wide as they need: a symbol over its
+/// word for each, the one in sight lit, and on the inbox's how many wait on the person. The system
+/// draws its own a quarter taller, and no app can make that one lower. From iOS 26 it is `GlassTabs`.
 struct TabsBar: View {
     let tabs: [BarTab]
     /// The tab in sight, by its id.
@@ -206,6 +206,19 @@ struct TabsBar: View {
     static let height: CGFloat = 48
 
     var body: some View {
+        #if os(iOS)
+            if #available(iOS 26, *) {
+                GlassTabs(tabs: tabs, tab: $tab, waiting: waiting, again: again).padding(.horizontal, 12)
+            } else {
+                plain
+            }
+        #else
+            plain
+        #endif
+    }
+
+    /// The bar before the system had glass.
+    private var plain: some View {
         HStack(spacing: 0) {
             ForEach(tabs) { one in
                 Button {
@@ -222,7 +235,9 @@ struct TabsBar: View {
         }
         .padding(3)
         .frame(height: TabsBar.height)
-        .modifier(BarGlass())
+        .background(.bar, in: Capsule())
+        .overlay { Capsule().strokeBorder(.primary.opacity(0.1), lineWidth: 0.5) }
+        .shadow(color: .black.opacity(0.15), radius: 10, y: 2)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
         .accessibilityIdentifier("Tabs")
@@ -270,23 +285,6 @@ struct TabsBar: View {
                 // At its corner, not over it.
                 .offset(x: 9, y: -4)
         }
-    }
-}
-
-/// What the bar is made of: the system's glass, or its bars' ground before there was any.
-private struct BarGlass: ViewModifier {
-    func body(content: Content) -> some View {
-        #if os(iOS)
-            if #available(iOS 26, *) {
-                content.glassEffect(.regular, in: Capsule())
-            } else {
-                content.background(.bar, in: Capsule())
-                    .overlay { Capsule().strokeBorder(.primary.opacity(0.1), lineWidth: 0.5) }
-                    .shadow(color: .black.opacity(0.15), radius: 10, y: 2)
-            }
-        #else
-            content.background(.bar, in: Capsule())
-        #endif
     }
 }
 
