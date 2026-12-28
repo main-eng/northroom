@@ -3,17 +3,41 @@
 use std::path::{Path, PathBuf};
 
 /// The folder of the person's documents under `home`, where there is one. A Linux desktop may name
-/// another in its own settings.
+/// another in its own settings, and Windows has it elsewhere once OneDrive keeps it.
 pub fn documents(home: &Path) -> Option<PathBuf> {
     let named = if cfg!(target_os = "linux") {
         std::fs::read_to_string(home.join(".config/user-dirs.dirs"))
             .ok()
             .and_then(|dirs| named_documents(&dirs, home))
     } else {
-        None
+        known_documents(home)
     };
     let documents = named.unwrap_or_else(|| home.join("Documents"));
     (documents != home && documents.is_dir()).then_some(documents)
+}
+
+/// Where Windows says the documents of the person whose home is `home` are.
+#[cfg(windows)]
+fn known_documents(home: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    if crate::paths::home()? != home {
+        return None;
+    }
+    // SAFETY: the system hands over a NUL-terminated path in memory of its own, which is read
+    // whole and then freed once.
+    unsafe {
+        let named = SHGetKnownFolderPath(&FOLDERID_Documents, KF_FLAG_DEFAULT, None).ok()?;
+        let path = std::ffi::OsString::from_wide(named.as_wide());
+        CoTaskMemFree(Some(named.0.cast_const().cast()));
+        Some(path.into())
+    }
+}
+
+#[cfg(not(windows))]
+fn known_documents(_: &Path) -> Option<PathBuf> {
+    None
 }
 
 /// The documents folder a desktop's `user-dirs.dirs` names: `XDG_DOCUMENTS_DIR="$HOME/Dokumente"`.

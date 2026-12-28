@@ -315,6 +315,34 @@ pub(crate) fn is_name_listed(directory: &Path, name: &str, hidden_shown: bool) -
             || !(name.starts_with('.') || crate::sheets::database::is_companion(directory, name)))
 }
 
+/// Whether `directory` lists `name`, which has `details`: `is_name_listed`, unless the system
+/// hides it (`is_marked_hidden`) and hidden files are not shown.
+pub(crate) fn is_listed(
+    directory: &Path,
+    name: &str,
+    details: impl FnOnce() -> io::Result<fs::Metadata>,
+    hidden_shown: bool,
+) -> bool {
+    is_name_listed(directory, name, hidden_shown) && (hidden_shown || !is_marked_hidden(details))
+}
+
+/// Whether the system hides what has `details`, as its own file manager does. Windows does by a
+/// mark, which it puts on what it keeps in the person's own folders: Documents holds a
+/// `desktop.ini` and links to Music and Pictures that nobody may open. It gives the details with
+/// a folder's names, so asking there reads nothing more. The other systems hide by the name
+/// (`is_name_listed`), and are not asked.
+#[cfg(windows)]
+fn is_marked_hidden(details: impl FnOnce() -> io::Result<fs::Metadata>) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+    details().is_ok_and(|details| details.file_attributes() & FILE_ATTRIBUTE_HIDDEN.0 != 0)
+}
+
+#[cfg(not(windows))]
+fn is_marked_hidden(_: impl FnOnce() -> io::Result<fs::Metadata>) -> bool {
+    false
+}
+
 /// Where `path` really is, when that can be found: by its name in `folder`, where its folder
 /// really is, for a file that is no link, since only a link leads out of its folder. The system
 /// takes longer to resolve a path than for all else a listing reads of a file, and a folder that
@@ -2267,7 +2295,8 @@ impl Workspace {
                     .file_name()
                     .unwrap_or_default()
                     .to_string_lossy();
-                if !is_name_listed(&directory, &name, self.hidden_shown) {
+                let details = || fs::symlink_metadata(&record.path);
+                if !is_listed(&directory, &name, details, self.hidden_shown) {
                     return Ok(None);
                 }
                 return match self.read_entry(&record, None) {
@@ -2288,8 +2317,11 @@ impl Workspace {
         let mut names: Vec<String> = fs::read_dir(&directory)
             .map_err(|cause| io_error("list", &directory, &cause))?
             .filter_map(Result::ok)
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| is_name_listed(&directory, name, self.hidden_shown))
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let details = || entry.metadata();
+                is_listed(&directory, &name, details, self.hidden_shown).then_some(name)
+            })
             .collect();
         names.sort_by_cached_key(|name| name_key(name));
         // Assign records first, in order, since only this changes known ids. Then read each
@@ -2584,6 +2616,26 @@ mod tests {
             .collect();
         assert!(titles.contains(&".hidden".to_owned()));
         assert!(!titles.contains(&".DS_Store".to_owned()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_windows_marks_hidden_shows_only_when_asked() {
+        let (root, _metadata, mut workspace) = drive();
+        let kept = root.path().join("desktop.ini");
+        fs::write(&kept, "[.ShellClassInfo]").expect("a file");
+        let marked = std::process::Command::new("attrib")
+            .args(["+h", "+s"])
+            .arg(&kept)
+            .status()
+            .expect("attrib");
+        assert!(marked.success(), "the mark");
+        let mut lists = |shown| {
+            workspace.set_hidden_shown(shown);
+            let entries = workspace.all_contents(&Location::ROOT).expect("contents");
+            entries.iter().any(|entry| entry.title == "desktop.ini")
+        };
+        assert_eq!((lists(false), lists(true)), (false, true));
     }
 
     /// A database at `file` with one table and one row, as an agent makes one.

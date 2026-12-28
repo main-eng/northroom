@@ -44,6 +44,7 @@ pub mod title_bar;
 #[cfg(target_os = "macos")]
 pub mod web;
 pub mod widgets;
+pub mod window_frame;
 
 use crate::script::probe::Probe;
 use crate::workspace::Workspace;

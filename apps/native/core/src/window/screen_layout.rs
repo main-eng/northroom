@@ -51,8 +51,9 @@ pub fn drag_chip(label: &str, measure: &mut Measure) -> DragChip {
 // MARK: The window's own buttons
 
 /// Close, minimise and zoom: 14 pt tall in the middle of the title bar, the first as far in as it
-/// is down, each 20 pt after the last. The system draws them, at one size and in its own points.
-const WINDOW_BUTTON: f64 = 14.0;
+/// is down, each 20 pt after the last. A Mac draws them, at one size and in its own points, and
+/// the app does the same elsewhere (`own_frame`).
+pub(super) const WINDOW_BUTTON: f64 = 14.0;
 const WINDOW_BUTTON_PITCH: f64 = 20.0;
 
 /// Where the top-left of the window's button `index` (0 close, 1 minimise, 2 zoom) sits, from the

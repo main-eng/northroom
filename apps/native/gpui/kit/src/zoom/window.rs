@@ -165,6 +165,34 @@ impl PlatformWindow for Zoomed {
             .set_client_corner_radii(radii.map(|radius| *radius * now()));
     }
 
+    /// Fills the screen with the window, or gives it back the size it had. On Windows GPUI's own
+    /// only fills it.
+    fn zoom(&self) {
+        #[cfg(target_os = "windows")]
+        if self.0.is_maximized() {
+            return crate::platform::give_back_size(self.0.get_raw_handle());
+        }
+        self.0.zoom();
+    }
+
+    /// Does what the system's setting says on a Mac. GPUI does nothing elsewhere, where a title
+    /// bar pressed twice zooms the window.
+    fn titlebar_double_click(&self, is_resizable: bool, is_minimizable: bool) {
+        if cfg!(target_os = "macos") {
+            self.0.titlebar_double_click(is_resizable, is_minimizable);
+        } else {
+            self.zoom();
+        }
+    }
+
+    /// Has the window follow the pointer until it is let go. GPUI does nothing on Windows.
+    fn start_window_move(&self) {
+        #[cfg(target_os = "windows")]
+        crate::platform::move_with_pointer(self.0.get_raw_handle());
+        #[cfg(not(target_os = "windows"))]
+        self.0.start_window_move();
+    }
+
     passed_on! {
         fn bounds(&self) -> Bounds<Pixels>;
         fn is_maximized(&self) -> bool;
@@ -191,7 +219,6 @@ impl PlatformWindow for Zoomed {
         fn background_appearance(&self) -> WindowBackgroundAppearance;
         fn set_background_appearance(&self, background: WindowBackgroundAppearance);
         fn minimize(&self);
-        fn zoom(&self);
         fn toggle_fullscreen(&self);
         fn is_fullscreen(&self) -> bool;
         fn debug_state(&self) -> serde_json::Value;
@@ -226,7 +253,6 @@ impl PlatformWindow for Zoomed {
         #[cfg(target_os = "macos")]
         fn set_native_titlebar_visibility(&self, visible: bool);
         fn show_character_palette(&self);
-        fn titlebar_double_click(&self, is_resizable: bool, is_minimizable: bool);
         fn on_move_tab_to_new_window(&self, callback: Box<dyn FnMut()>);
         fn on_merge_all_windows(&self, callback: Box<dyn FnMut()>);
         fn on_select_previous_tab(&self, callback: Box<dyn FnMut()>);
@@ -241,7 +267,6 @@ impl PlatformWindow for Zoomed {
         #[cfg(target_os = "windows")]
         fn get_raw_handle(&self) -> windows::Win32::Foundation::HWND;
         fn request_decorations(&self, decorations: WindowDecorations);
-        fn start_window_move(&self);
         fn can_start_external_drag(&self) -> bool;
         fn start_external_drag(&self, payload: &ExternalDragPayload) -> bool;
         fn start_window_resize(&self, edge: ResizeEdge);

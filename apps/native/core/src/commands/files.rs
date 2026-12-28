@@ -336,9 +336,9 @@ pub fn walk(drive: &Path, dot_names: DotNames, mut take: impl FnMut(Vec<Found>) 
 /// repositories' exclude files leave, read even where a folder is no git repository (a
 /// dataset's folder names its own data). Ignore files above the drive and git's global one are
 /// not read: only what is in the drive decides what is found in it. Git's own folder is not
-/// walked, the names the tree hides are hidden here too (`is_name_listed`), and what is inside
-/// an `.app` or a document package is not walked, since the tree lists it as one file. The
-/// walk's own hiding is off: on Windows it would also hide what the tree lists.
+/// walked, what the tree hides is hidden here too (`is_listed`), and
+/// what is inside an `.app` or a document package is not walked, since the tree lists it as one
+/// file. The walk's own hiding is off, so that the tree's rule is the only one.
 fn walker(drive: &Path, dot_names: DotNames) -> ignore::WalkBuilder {
     let mut builder = ignore::WalkBuilder::new(drive);
     builder
@@ -356,8 +356,9 @@ fn listed(entry: &ignore::DirEntry, dot_names: DotNames) -> bool {
         return true;
     };
     let name = entry.file_name().to_string_lossy();
+    let details = || entry.metadata().map_err(std::io::Error::other);
     name != GIT_FOLDER
-        && crate::workspace::is_name_listed(parent, &name, dot_names.shown())
+        && crate::workspace::is_listed(parent, &name, details, dot_names.shown())
         && !crate::workspace::is_package_folder(parent)
 }
 

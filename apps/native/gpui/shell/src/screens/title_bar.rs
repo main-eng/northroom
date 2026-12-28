@@ -499,9 +499,9 @@ fn paint(
         y: f64::from(at.y - frame.origin.y),
     });
     // In full screen the window buttons are hidden and the bar reclaims their space.
-    let window_buttons = match window.is_fullscreen() {
-        true => WindowButtons::Hidden,
-        false => WindowButtons::Shown,
+    let window_buttons = match super::window_frame::has_buttons(window) {
+        true => WindowButtons::Shown,
+        false => WindowButtons::Hidden,
     };
     // SAFETY: `measured` and `shared` hold one width per tab, and `pointed` one point or none.
     let bar = unsafe {

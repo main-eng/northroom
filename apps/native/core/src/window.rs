@@ -3,6 +3,7 @@
 //! places them as this says.
 
 pub mod ffi;
+pub mod own_frame;
 pub mod screen_layout;
 pub mod text_size;
 pub mod tiles;
@@ -33,9 +34,9 @@ pub const SESSION_ROW_HEIGHT: f64 = crate::list::ROW;
 /// How tall a heading of the sessions list is: its words alone, close over the rows they name.
 pub const SESSION_HEADING_HEIGHT: f64 = 20.0;
 pub const SESSIONS_INSET: f64 = 6.0;
-/// The share of the sidebar's height its sessions list takes at most until the person drags
-/// the line above it; past it the list scrolls.
-pub const SESSIONS_SHARE: f64 = 0.4;
+/// The share of the sidebar's height its sessions list has until the person drags the line above
+/// it: half for the files, and half for the sessions.
+pub const SESSIONS_SHARE: f64 = 0.5;
 /// The height a dragged line always leaves the tree above the list.
 const FILES_FEWEST: f64 = 120.0;
 
@@ -59,25 +60,18 @@ pub fn sidebar_width(asked: f64, window_width: f64) -> f64 {
 
 /// How tall the sessions list at the bottom of a sidebar `sidebar_height` tall is when its
 /// rows with the insets around them are `rows` tall (`sessions::list::height`; the list always
-/// has the row that starts a session). Until the person drags the line above it (`dragged` is
-/// `None`) it is as tall as its rows up to `SESSIONS_SHARE` of the sidebar. Once dragged it
-/// takes that share of the sidebar whatever its rows, taller than them or shorter, so the line
-/// stays where it was put. Never less than one row, never leaving the tree less than
-/// `FILES_FEWEST`, and nothing with no rows.
+/// has the row that starts a session). It takes the share of the sidebar the person `dragged` the
+/// line above it to, or `SESSIONS_SHARE` until they do, whatever its rows, taller than them or
+/// shorter: the line stays where it is as sessions come and go. Never less than one row, never
+/// leaving the tree less than `FILES_FEWEST`, and nothing with no rows.
 pub fn sessions_list_height(rows: f64, sidebar_height: f64, dragged: Option<f64>) -> f64 {
     if rows <= 0.0 {
         return 0.0;
     }
-    let within = |height: f64| {
-        height
-            .round()
-            .min(sidebar_height - FILES_FEWEST)
-            .max(SESSION_ROW_HEIGHT + 2.0 * SESSIONS_INSET)
-    };
-    match dragged {
-        Some(share) => within(sidebar_height * share),
-        None => rows.min(within(sidebar_height * SESSIONS_SHARE)),
-    }
+    (sidebar_height * dragged.unwrap_or(SESSIONS_SHARE))
+        .round()
+        .min(sidebar_height - FILES_FEWEST)
+        .max(SESSION_ROW_HEIGHT + 2.0 * SESSIONS_INSET)
 }
 
 /// The share a drag sets when it puts the line above the list `height` above the sidebar's
@@ -328,18 +322,18 @@ mod tests {
     }
 
     #[test]
-    fn the_sessions_list_is_as_tall_as_its_rows_up_to_a_limit() {
+    fn the_sessions_list_has_half_the_sidebar_until_its_line_is_dragged() {
         assert_eq!(sessions_list_height(0.0, 758.0, None), 0.0);
-        assert_eq!(sessions_list_height(rows(3), 758.0, None), rows(3));
-        // Past two fifths of the sidebar it scrolls.
-        assert_eq!(sessions_list_height(rows(40), 758.0, None), 303.0);
+        // The row that starts a session alone, and more sessions than show.
+        assert_eq!(sessions_list_height(rows(1), 758.0, None), 379.0);
+        assert_eq!(sessions_list_height(rows(40), 758.0, None), 379.0);
     }
 
     #[test]
     fn a_dragged_sessions_list_keeps_its_share_whatever_its_rows() {
         // Taller than its three rows, and shorter than its forty.
-        assert_eq!(sessions_list_height(rows(3), 758.0, Some(0.5)), 379.0);
-        assert_eq!(sessions_list_height(rows(40), 758.0, Some(0.5)), 379.0);
+        assert_eq!(sessions_list_height(rows(3), 758.0, Some(0.25)), 190.0);
+        assert_eq!(sessions_list_height(rows(40), 758.0, Some(0.25)), 190.0);
         // It holds at least one row and leaves the files room.
         assert_eq!(sessions_list_height(rows(40), 758.0, Some(0.0)), rows(1));
         assert_eq!(sessions_list_height(rows(1), 758.0, Some(1.0)), 638.0);

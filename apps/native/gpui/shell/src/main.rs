@@ -26,8 +26,8 @@ mod workspace;
 use futures::StreamExt;
 use futures::channel::mpsc::Receiver;
 use gpui::{
-    App, AppContext, Bounds, TitlebarOptions, WindowAppearance, WindowBounds, WindowHandle,
-    WindowOptions, point, px, size,
+    App, AppContext, Bounds, TitlebarOptions, WindowAppearance, WindowBounds, WindowDecorations,
+    WindowHandle, WindowOptions, point, px, size,
 };
 use kit::core::{c, text};
 use kit::nr::*;
@@ -342,6 +342,9 @@ fn window_options(attendance: Attendance, size_wanted: &NrWindowSize, cx: &App) 
         // window (`TitleBar::mouse_down`). Otherwise AppKit would move the window when a drag
         // starts on a tab.
         app_owns_titlebar_drag: true,
+        // A Linux desktop that lets the app leaves the frame to it, so there is one title bar and
+        // it is ours (`screens::window_frame`).
+        window_decorations: Some(WindowDecorations::Client),
         ..Default::default()
     }
 }

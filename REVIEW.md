@@ -92,6 +92,14 @@ The Mac a review runs on never runs this code.
 - A file name with a quote, a colon or a trailing dot, which Windows can't have. Make one in a
   test only where it can exist (1.6.1).
 - Windows' hidden mark and dot-names are different rules (1.10.0: AppData).
+- Windows' read-only mark on a folder says that it has an icon of its own, not that nothing can be
+  written there: Documents, Desktop and Downloads have it on every PC (1.22.0: none of them could be
+  the drive).
+- A function of GPUI's that does nothing on a system and says so nowhere but in its default in
+  `platform.rs`: read the body for each system (1.22.0: no window could be moved on Windows).
+- What only a real person's computer shows, since a check runs in folders of its own on a machine
+  that has Git, Node and PowerShell 7. Walk through it with `windows-by-hand.yml` (1.22.0: no window
+  buttons, and a first run that stopped at its folder).
 - `cfg(target_os = …)` code the Mac never compiles, and features CI never builds
   (`northroom-scribe --features program`: run its Clippy and tests locally).
 - A feature offered on one system may add the only search result. Check for an empty list

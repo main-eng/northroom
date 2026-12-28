@@ -15,6 +15,7 @@ use crate::screens::settings::Settings;
 use crate::screens::sidebar::Sidebar;
 use crate::screens::title_bar::TitleBar;
 use crate::screens::widgets::{PageAfter, PageBefore, Widgets};
+use crate::screens::window_frame::WindowFrame;
 use crate::screens::{self, Ask, Hosted, Screen};
 use crate::script::probe::Probe;
 use crate::{effects, keys, news};
@@ -85,6 +86,8 @@ pub struct Workspace {
     pictured: Rc<Cell<bool>>,
     pub opened: Option<Opened>,
     pub overlay: Overlay,
+    /// The window's own buttons and edges, where the system draws none.
+    frame: Entity<WindowFrame>,
     /// The core revision the screens were last synced to.
     drawn_revision: u64,
     /// Identity of the shown file (`nr_opened_identity`).
@@ -107,6 +110,7 @@ impl Workspace {
         let tree = sidebar.read(cx).keys(cx);
         let widgets = cx.new(|_| Widgets::new(pictured.clone(), tree));
         let begin = cx.new(|cx| Begin::new(window, cx));
+        let frame = cx.new(|_| WindowFrame::default());
         let mut workspace = Self {
             focus,
             bar: bar.clone(),
@@ -120,6 +124,7 @@ impl Workspace {
             pictured,
             opened: None,
             overlay: Overlay::new(cx),
+            frame: frame.clone(),
             drawn_revision: 0,
             opened_key: String::new(),
             picture_whole: true,
@@ -128,6 +133,7 @@ impl Workspace {
             subscriptions: Vec::new(),
         };
         workspace.listen(&bar, window, cx);
+        workspace.listen(&frame, window, cx);
         workspace.listen(&sidebar, window, cx);
         workspace.listen(&widgets, window, cx);
         workspace.listen(&begin, window, cx);
@@ -938,5 +944,7 @@ impl Render for Workspace {
                 .size_full(),
             )
             .children(self.overlay.views(whole))
+            // Over all of it, as the system's are: its listeners are asked first.
+            .child(self.frame.clone())
     }
 }

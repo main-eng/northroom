@@ -394,7 +394,7 @@ pub fn renamed_title<'a>(current: &str, typed: &'a str) -> Option<&'a str> {
 struct ViewChoices {
     hidden_shown: bool,
     /// The share of the sidebar its sessions list takes, once the person drags the line above
-    /// it; absent until then, and the list is as tall as its rows
+    /// it; absent until then, and the list has half
     /// (`window::sessions_list_height`).
     sessions_dragged: Option<f64>,
     /// How wide the person dragged the sidebar; absent means `window::SIDEBAR_WIDTH`.
@@ -3721,7 +3721,7 @@ mod tests {
         drop(columns);
         let mut columns = reopen(&root, &metadata);
         assert_eq!(columns.sessions_share(), Some(0.6));
-        // A double click forgets it, so the list is as tall as its rows again.
+        // A double click forgets it, so the list has half the sidebar again.
         columns.set_sessions_share(None, true);
         drop(columns);
         assert_eq!(reopen(&root, &metadata).sessions_share(), None);

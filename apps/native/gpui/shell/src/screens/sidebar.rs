@@ -4,7 +4,7 @@
 //! paired computers. A folder opens in place under its row, and the file
 //! selected shows beside the sidebar. The tree ends where the sessions list starts. Dragging
 //! the line between them moves it (`window::sessions_share_dragged`), so the list takes more of
-//! the sidebar than its rows or less; a double click makes it as tall as its rows again.
+//! the sidebar than half or less; a double click puts the line back in the middle.
 //! Dragging the sidebar's right edge makes it wider or narrower (`window::sidebar_width`); a
 //! double click puts it back. Both are kept for the drive.
 //!
@@ -159,8 +159,8 @@ impl Sidebar {
         cx.notify();
     }
 
-    /// A press on the line: takes hold of it, or with a double click makes the list as tall
-    /// as its rows again.
+    /// A press on the line: takes hold of it, or with a double click puts it back in the
+    /// sidebar's middle.
     fn press_line(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         if event.click_count == 2 {
             self.dragging = None;

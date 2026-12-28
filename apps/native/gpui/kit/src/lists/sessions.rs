@@ -19,9 +19,8 @@
 //! Such a row runs its sessions menu entry.
 //!
 //! The core decides the rows, their order, how tall each is and how tall the list is
-//! (`window::sessions_list_height`): as tall as its rows, until the line above the list is
-//! dragged in the sidebar screen, which sets how much of the sidebar the list takes, more than
-//! its rows or less.
+//! (`window::sessions_list_height`): half the sidebar, until the line above the list is dragged
+//! in the sidebar screen, which sets how much of the sidebar the list takes.
 
 use super::rename::Said;
 use super::scroll::Scroller;

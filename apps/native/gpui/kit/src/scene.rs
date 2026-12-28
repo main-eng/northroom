@@ -250,8 +250,13 @@ impl Shown {
             return;
         };
         let image = Arc::new(RenderImage::new([image::Frame::new(pixels)]));
-        if let Some(was) = last.replace(image) {
-            let _ = window.drop_image(was);
+        match last.replace(image) {
+            Some(was) => {
+                let _ = window.drop_image(was);
+            }
+            // This frame was laid out before there was glass to stand clear of (`live`), and a
+            // scene that keeps still draws no other.
+            None => crate::wake::wake(),
         }
     }
 

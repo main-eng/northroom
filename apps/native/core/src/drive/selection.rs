@@ -19,9 +19,29 @@ pub enum Selection {
 /// Whether `directory` is a real folder, at its own path, that can be read and written.
 fn is_usable(directory: &Path) -> bool {
     let at_own_path = fs::canonicalize(directory).is_ok_and(|resolved| resolved == directory);
-    let writable =
-        fs::metadata(directory).is_ok_and(|stat| stat.is_dir() && !stat.permissions().readonly());
-    at_own_path && writable && fs::read_dir(directory).is_ok()
+    at_own_path && takes_files(directory) && fs::read_dir(directory).is_ok()
+}
+
+/// Whether `directory` is a folder that files can be added to.
+#[cfg(not(windows))]
+fn takes_files(directory: &Path) -> bool {
+    fs::metadata(directory).is_ok_and(|stat| stat.is_dir() && !stat.permissions().readonly())
+}
+
+/// Whether `directory` is a folder that files can be added to. Windows marks a folder read-only to
+/// say that it has an icon or a name of its own, as Documents, Desktop and Downloads have on every
+/// computer, and files are added to it all the same. So the system is asked for leave to add one,
+/// which adds none.
+#[cfg(windows)]
+fn takes_files(directory: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::{FILE_ADD_FILE, FILE_FLAG_BACKUP_SEMANTICS};
+    let asked = fs::OpenOptions::new()
+        .access_mode(FILE_ADD_FILE.0)
+        // A folder is opened with this alone.
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(directory);
+    asked.is_ok_and(|opened| opened.metadata().is_ok_and(|stat| stat.is_dir()))
 }
 
 /// The folder chosen on this device, as the settings file `file` records it. A leading `~`
@@ -140,6 +160,26 @@ mod tests {
         );
         assert_eq!(expand_home("/a/~b"), PathBuf::from("/a/~b"));
         assert_eq!(expand_home("~other/x"), PathBuf::from("~other/x"));
+    }
+
+    /// Documents, Desktop and Downloads are, on every computer with Windows.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_windows_marks_read_only_is_a_drive() {
+        let support = tempfile::tempdir().expect("support");
+        let settings = support.path().join("settings.json");
+        let documents = tempfile::tempdir().expect("documents");
+        let mark = |marked: bool| {
+            let mut kept = fs::metadata(documents.path()).expect("it").permissions();
+            kept.set_readonly(marked);
+            fs::set_permissions(documents.path(), kept).expect("marked");
+        };
+        mark(true);
+        let chosen = choose(&settings, documents.path(), "en");
+        let kept = read(&settings);
+        // One that is marked is not removed after the test.
+        mark(false);
+        assert_eq!(kept, Selection::Ready(chosen.expect("chosen")));
     }
 
     #[test]
