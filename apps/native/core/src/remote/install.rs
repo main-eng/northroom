@@ -482,10 +482,11 @@ pub(crate) mod tests {
     }
 
     /// A stand-in for `ssh` that runs the line on this computer with `home` as its home
-    /// folder, as a sign-in there would.
+    /// folder, as a sign-in there would. Another program puts it there: Linux starts no file
+    /// that is open to be written, and what another test starts meanwhile would hold open what
+    /// is written here.
     #[cfg(unix)]
     pub(crate) fn local_ssh(folder: &Path, home: &Path) -> Ssh {
-        use std::os::unix::fs::PermissionsExt;
         let program = folder.join("ssh-stand-in");
         // The simulated machine has its own /Applications too. Never run a host
         // installed on the Mac running these tests.
@@ -495,8 +496,13 @@ pub(crate) mod tests {
              HOME='{}' exec sh -c \"$line\"\n",
             home.display()
         );
-        std::fs::write(&program, script).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let written = folder.join("ssh-stand-in.sh");
+        std::fs::write(&written, script).unwrap();
+        let put = Command::new("install")
+            .args(["-m", "755"])
+            .args([&written, &program])
+            .status();
+        assert!(put.expect("install runs").success());
         Ssh::stand_in(&program)
     }
 
