@@ -278,7 +278,7 @@ impl Details {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.secondary(cx) && event.keystroke.key == "c" {
+        if event.keystroke.modifiers.platform && event.keystroke.key == "c" {
             self.copy(&Copy, window, cx);
             cx.stop_propagation();
         }

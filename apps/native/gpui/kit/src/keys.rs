@@ -1,10 +1,114 @@
 //! Maps GPUI keystrokes to the core's `NrKeyPress`: the key, what it types and the modifiers
 //! held.
+//!
+//! The app is written in a Mac's keys: `platform` is ⌘, and `cmd-c` copies. On Windows and Linux
+//! Control does what ⌘ does on a Mac, so the two change places as input comes into the window
+//! (`taken_in`), and every view, binding and menu hears the same on each system. What has to
+//! hear the keyboard itself, a terminal's program and a live page, puts them back (`as_is`).
+//! The keys that move by words and to a line's ends differ by more than that (`ELSEWHERE`).
 
-use gpui::{Keystroke, Modifiers};
+use gpui::{Action, KeyBinding, Keystroke, Modifiers, PlatformInput};
 use northroom_core::ffi::{
     NR_HELD_COMMAND, NR_HELD_CONTROL, NR_HELD_OPTION, NR_HELD_SHIFT, NrKey, NrKeyPress,
 };
+
+const MAC: bool = cfg!(target_os = "macos");
+
+/// Control and ⌘, or the Windows key, in each other's place off a Mac.
+fn turned(held: Modifiers) -> Modifiers {
+    if MAC {
+        return held;
+    }
+    Modifiers {
+        platform: held.control,
+        control: held.platform,
+        ..held
+    }
+}
+
+/// The keys the app says are `held`, as they are on the keyboard.
+pub fn as_is(held: &Modifiers) -> Modifiers {
+    turned(*held)
+}
+
+/// `input` from the system, in a Mac's keys.
+pub(crate) fn taken_in(mut input: PlatformInput) -> PlatformInput {
+    let held = match &mut input {
+        PlatformInput::KeyDown(event) => {
+            let held = &mut event.keystroke.modifiers;
+            // AltGr is Control with Alt on Windows, and what it types is typed, not a shortcut.
+            if event.prefer_character_input && held.control && held.alt {
+                (held.control, held.alt) = (false, false);
+            }
+            held
+        }
+        PlatformInput::KeyUp(event) => &mut event.keystroke.modifiers,
+        PlatformInput::ModifiersChanged(event) => &mut event.modifiers,
+        PlatformInput::MouseDown(event) => &mut event.modifiers,
+        PlatformInput::MouseUp(event) => &mut event.modifiers,
+        PlatformInput::MousePressure(event) => &mut event.modifiers,
+        PlatformInput::MouseMove(event) => &mut event.modifiers,
+        PlatformInput::MouseExited(event) => &mut event.modifiers,
+        PlatformInput::Scroll(event) => &mut event.modifiers,
+        PlatformInput::Pinch(event) => &mut event.modifiers,
+        PlatformInput::FileDrop(_)
+        | PlatformInput::Touch(_)
+        | PlatformInput::LongPress(_)
+        | PlatformInput::TouchDrag(_)
+        | PlatformInput::BackGesture(_) => return input,
+    };
+    *held = turned(*held);
+    input
+}
+
+/// The keys that move and delete in text on a Mac, and those that do the same on Windows and
+/// Linux, where `cmd` is Control as everywhere here. Of two for one, a press is the first.
+const ELSEWHERE: [(&str, &str); 14] = [
+    ("alt-left", "cmd-left"),
+    ("alt-right", "cmd-right"),
+    ("alt-shift-left", "cmd-shift-left"),
+    ("alt-shift-right", "cmd-shift-right"),
+    ("alt-backspace", "cmd-backspace"),
+    ("alt-delete", "cmd-delete"),
+    ("cmd-left", "home"),
+    ("cmd-right", "end"),
+    ("cmd-shift-left", "shift-home"),
+    ("cmd-shift-right", "shift-end"),
+    ("cmd-up", "cmd-home"),
+    ("cmd-down", "cmd-end"),
+    ("home", "cmd-home"),
+    ("end", "cmd-end"),
+];
+
+/// Binds a text field's `keys`, a Mac's, to `action`, or the keys that do the same here.
+pub fn bind<A: Action>(keys: &'static str, action: A, context: Option<&str>) -> KeyBinding {
+    KeyBinding::new(here(MAC, keys), action, context)
+}
+
+fn here(mac: bool, keys: &'static str) -> &'static str {
+    ELSEWHERE
+        .iter()
+        .find(|(on_a_mac, _)| !mac && *on_a_mac == keys)
+        .map_or(keys, |(_, elsewhere)| elsewhere)
+}
+
+/// `keystroke` as a Mac's text field would be given it, for a view that edits text and reads its
+/// keys itself.
+pub fn editing(keystroke: &Keystroke) -> Keystroke {
+    edits(MAC, keystroke)
+}
+
+fn edits(mac: bool, keystroke: &Keystroke) -> Keystroke {
+    let read = |keys| Keystroke::parse(keys).expect("the table's keys are keystrokes");
+    ELSEWHERE
+        .iter()
+        .filter(|_| !mac)
+        .find(|(_, elsewhere)| {
+            let elsewhere = read(elsewhere);
+            (elsewhere.key, elsewhere.modifiers) == (keystroke.key.clone(), keystroke.modifiers)
+        })
+        .map_or_else(|| keystroke.clone(), |(on_a_mac, _)| read(on_a_mac))
+}
 
 /// The keys held, as the core numbers them (`NR_HELD_*`).
 pub fn held(modifiers: &Modifiers) -> u32 {
@@ -96,6 +200,83 @@ pub fn characters(keystroke: &Keystroke) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{KeyDownEvent, MouseDownEvent};
+
+    fn key(mut keystroke: Keystroke, types: bool) -> Keystroke {
+        keystroke.key_char = types.then(|| "@".to_owned());
+        let input = taken_in(PlatformInput::KeyDown(KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: types,
+        }));
+        match input {
+            PlatformInput::KeyDown(event) => event.keystroke,
+            _ => unreachable!("a key stays a key"),
+        }
+    }
+
+    /// The key this system's shortcuts are held with.
+    fn shortcut(keys: &str) -> Keystroke {
+        let mut keystroke = Keystroke::parse(match keys {
+            "c" => "c",
+            _ => "q",
+        })
+        .expect("a letter is a keystroke");
+        keystroke.modifiers.platform = MAC;
+        keystroke.modifiers.control = !MAC;
+        keystroke
+    }
+
+    #[test]
+    fn a_shortcut_is_held_with_control_off_a_mac_and_a_program_still_hears_control() {
+        let copied = key(shortcut("c"), false);
+        assert_eq!(copied, Keystroke::parse("cmd-c").expect("a keystroke"));
+        assert_eq!(press(&copied).held, NR_HELD_COMMAND);
+        // A terminal's program is told the key that was pressed.
+        assert_eq!(as_is(&copied.modifiers), shortcut("c").modifiers);
+        // A press with it adds to a selection, as with ⌘ on a Mac, and opens no menu.
+        let pressed = taken_in(PlatformInput::MouseDown(MouseDownEvent {
+            modifiers: shortcut("c").modifiers,
+            ..MouseDownEvent::default()
+        }));
+        let PlatformInput::MouseDown(pressed) = pressed else {
+            unreachable!("a press stays a press");
+        };
+        assert!(pressed.modifiers.platform && !pressed.modifiers.control);
+    }
+
+    #[test]
+    fn what_alt_gr_types_is_typed_and_no_shortcut() {
+        let mut at = Keystroke::parse("q").expect("a keystroke");
+        at.modifiers.control = true;
+        at.modifiers.alt = true;
+        let typed = press(&key(at.clone(), true));
+        assert_eq!((typed.character, typed.held), (u32::from('@'), 0));
+        // With Control and Alt and nothing typed it is one.
+        assert!(press(&key(at, false)).held != 0);
+    }
+
+    #[test]
+    fn words_and_a_line_s_ends_have_the_keys_text_has_on_each_system() {
+        for (keys, elsewhere) in [
+            ("alt-left", "cmd-left"),
+            ("cmd-left", "home"),
+            ("cmd-shift-right", "shift-end"),
+            ("cmd-down", "cmd-end"),
+            ("alt-backspace", "cmd-backspace"),
+            ("cmd-c", "cmd-c"),
+            ("left", "left"),
+        ] {
+            assert_eq!(here(true, keys), keys);
+            assert_eq!(here(false, keys), elsewhere);
+            let pressed = Keystroke::parse(elsewhere).expect("a keystroke");
+            assert_eq!(edits(true, &pressed), pressed);
+            assert_eq!(
+                edits(false, &pressed),
+                Keystroke::parse(keys).expect("a keystroke")
+            );
+        }
+    }
 
     fn stroke(key: &str, typed: Option<&str>, modifiers: Modifiers) -> Keystroke {
         Keystroke {

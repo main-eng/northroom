@@ -8,6 +8,7 @@
 # The variable STEPS says what to do, parted by ";", with places from the window's top left:
 #   wait <seconds>          shot <name>            click|double|right <x> <y>
 #   drag <x> <y> <x> <y>    type <words>           key <as SendKeys writes it: {ENTER}, ^n>
+#   hold <x> <y> <x> <y>    is a drag held still for a moment first, as a widget is picked up
 #   place                   says where the window is and how it is shown
 #   start                   starts the app again, when it was closed
 #   run <command>           runs a line of PowerShell
@@ -30,11 +31,14 @@ public static class Hand {
     [DllImport("user32.dll")] public static extern void mouse_event(uint what, int x, int y, int data, IntPtr extra);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Box box);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint what, uint one, int[] values, uint keeps);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr window);
 }
 '@
 [void][Hand]::SetProcessDPIAware()
+# A quick hand goes further than it is moved, unless the system is told not to (SPI_SETMOUSE).
+[void][Hand]::SystemParametersInfo(4, 0, [int[]](0, 0, 0), 0)
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 $folder = Join-Path $env:LOCALAPPDATA 'Programs\Northroom'
@@ -109,10 +113,10 @@ function Invoke-Step([string]$step) {
         'place' { }
         'run' { Invoke-Expression $rest | Out-String }
         'start' { if ($app.HasExited) { Start-App } }
-        'drag' {
+        { $_ -in 'drag', 'hold' } {
             Move-Hand $at[0] $at[1]
             [Hand]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
-            Start-Sleep -Milliseconds 700
+            Start-Sleep -Milliseconds $(if ($verb -eq 'hold') { 700 } else { 60 })
             # In steps, as a hand moves: by how far, since what is dragged may be the window.
             foreach ($part in 1..20) {
                 [Hand]::mouse_event(1, ([int]$at[2] - [int]$at[0]) / 20, ([int]$at[3] - [int]$at[1]) / 20, 0, [IntPtr]::Zero)

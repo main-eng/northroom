@@ -101,6 +101,9 @@ The Mac a review runs on never runs this code.
   the drive).
 - A function of GPUI's that does nothing on a system and says so nowhere but in its default in
   `platform.rs`: read the body for each system (1.22.0: no window could be moved on Windows).
+- A view that reads Control or `platform` as the keyboard has them. In the app `platform` is ⌘, and
+  Control off a Mac (`kit::keys`); only a terminal's program and a live page have the keys `as_is`
+  (1.22.0: Ctrl+C, Ctrl+V and Ctrl+K did nothing on Windows and Linux).
 - What only a real person's computer shows, since a check runs in folders of its own on a machine
   that has Git, Node and PowerShell 7. Walk through it with `windows-by-hand.yml` (1.22.0: no window
   buttons, and a first run that stopped at its folder).

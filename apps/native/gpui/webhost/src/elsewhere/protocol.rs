@@ -32,6 +32,8 @@ pub struct Pointer {
     waiting: VecDeque<Input>,
     /// When the call that is not done yet was made.
     asked: Option<Instant>,
+    /// How many calls were made: the number of the last.
+    made: u64,
     at: (f64, f64),
     held: Option<Button>,
     clicks: u32,
@@ -77,20 +79,24 @@ impl Pointer {
         }
     }
 
-    /// The call to make now, if there is one: `None` while the one before is not done.
-    pub fn next(&mut self) -> Option<Call> {
+    /// The call to make now, if there is one, and its number: `None` while the one before is not
+    /// done.
+    pub fn next(&mut self) -> Option<(Call, u64)> {
         let busy = |asked: Instant| asked.elapsed() < ANSWERS_WITHIN;
         if self.asked.is_some_and(busy) {
             return None;
         }
         let input = self.waiting.pop_front()?;
         self.asked = Some(Instant::now());
-        Some(self.call(&input))
+        self.made += 1;
+        Some((self.call(&input), self.made))
     }
 
-    /// The call made last is done.
-    pub fn answered(&mut self) {
-        self.asked = None;
+    /// Call `number` is done. One that was waited for no longer says nothing of the one after it.
+    pub fn answered(&mut self, number: u64) {
+        if number == self.made {
+            self.asked = None;
+        }
     }
 
     /// The browser handed over what is dragged, as `said` has it. Had it been let go already, it
@@ -327,8 +333,8 @@ mod tests {
     /// The kind and the place of each call made until nothing waits, each answered at once.
     fn told(pointer: &mut Pointer) -> Vec<(String, f64)> {
         std::iter::from_fn(|| {
-            let (_, event) = pointer.next()?;
-            pointer.answered();
+            let ((_, event), number) = pointer.next()?;
+            pointer.answered(number);
             let what = event["type"].as_str().expect("a kind").to_owned();
             Some((what, event["x"].as_f64().expect("a place")))
         })
@@ -350,7 +356,9 @@ mod tests {
         }
         pointer.add(&release(4.0));
         assert!(pointer.next().is_none(), "the press is not done");
-        pointer.answered();
+        pointer.answered(0);
+        assert!(pointer.next().is_none(), "an older call is no word of it");
+        pointer.answered(1);
         let calls = all(&[("mouseMoved", 4.0), ("mouseReleased", 4.0)]);
         assert_eq!(told(&mut pointer), calls);
     }

@@ -426,6 +426,10 @@ fn system_action(role: Role) -> Box<dyn Action> {
 
 fn run_system(role: Role, window: &mut Window, cx: &mut App) {
     match role {
+        // A Mac's own. On Windows GPUI stops the app that asks for them.
+        Role::Hide | Role::HideOthers | Role::ShowAll if !cfg!(target_os = "macos") => {
+            not_carried_out(role);
+        }
         Role::Hide => cx.hide(),
         Role::HideOthers => cx.hide_other_apps(),
         Role::ShowAll => cx.unhide_other_apps(),
@@ -560,7 +564,7 @@ pub fn tray_outline() -> String {
             if entry.key.is_empty() {
                 entry.title.clone()
             } else {
-                format!("{} ⌘{}", entry.title, entry.key.to_uppercase())
+                format!("{} {}", entry.title, entry.shortcut)
             }
         })
         .collect::<Vec<_>>()

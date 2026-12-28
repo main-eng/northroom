@@ -37,6 +37,22 @@ pub struct Shortcut {
     pub held: u32,
 }
 
+/// What the keys held are called, in the order they are written.
+const ON_A_MAC: [(u32, &str); 4] = [(COMMAND, "⌘"), (OPTION, "⌥"), (SHIFT, "⇧"), (CONTROL, "⌃")];
+const ELSEWHERE: [(u32, &str); 4] = [
+    (COMMAND, "Ctrl+"),
+    (
+        CONTROL,
+        if cfg!(target_os = "windows") {
+            "Win+"
+        } else {
+            "Super+"
+        },
+    ),
+    (OPTION, "Alt+"),
+    (SHIFT, "Shift+"),
+];
+
 impl Shortcut {
     pub const fn command(key: char) -> Self {
         Self { key, held: COMMAND }
@@ -46,20 +62,27 @@ impl Shortcut {
         Self { key, held }
     }
 
-    /// The shortcut as displayed: ⌘, ⌥, ⇧, ⌃, then the key in capitals (`⌘⇧.`). The delete key
+    /// The shortcut as this system writes it, the key in capitals: `⌘⇧.` on a Mac, and
+    /// `Ctrl+Shift+.` on Windows and Linux, where Control is what ⌘ is on a Mac. The delete key
     /// reads "Del".
     pub fn text(self) -> String {
+        self.written(if cfg!(target_os = "macos") {
+            &ON_A_MAC
+        } else {
+            &ELSEWHERE
+        })
+    }
+
+    fn written(self, names: &[(u32, &str)]) -> String {
         if self.key == DELETE_KEY {
             return "Del".to_owned();
         }
-        let mut text = String::new();
-        for (bit, glyph) in [(COMMAND, '⌘'), (OPTION, '⌥'), (SHIFT, '⇧'), (CONTROL, '⌃')] {
-            if self.held & bit != 0 {
-                text.push(glyph);
-            }
-        }
-        text.extend(self.key.to_uppercase());
-        text
+        names
+            .iter()
+            .filter(|(bit, _)| self.held & bit != 0)
+            .map(|(_, name)| (*name).to_owned())
+            .chain([self.key.to_uppercase().to_string()])
+            .collect()
     }
 }
 
@@ -2045,13 +2068,22 @@ mod tests {
     }
 
     #[test]
-    fn shortcuts_read_command_option_shift_control_then_the_key() {
-        assert_eq!(HIDDEN_FILES_KEYS.text(), "⌘⇧.");
-        assert_eq!(Shortcut::command('1').text(), "⌘1");
-        assert_eq!(Shortcut::with('v', COMMAND | OPTION | SHIFT).text(), "⌘⌥⇧V");
-        assert_eq!(Shortcut::with('f', COMMAND | CONTROL).text(), "⌘⌃F");
-        assert_eq!(Shortcut::with(DELETE_KEY, 0).text(), "Del");
-        assert_eq!(Shortcut::command('d').text(), "⌘D");
+    fn a_shortcut_reads_as_its_system_writes_it() {
+        for (shortcut, on_a_mac, elsewhere) in [
+            (HIDDEN_FILES_KEYS, "⌘⇧.", "Ctrl+Shift+."),
+            (Shortcut::command('1'), "⌘1", "Ctrl+1"),
+            (
+                Shortcut::with('v', COMMAND | OPTION | SHIFT),
+                "⌘⌥⇧V",
+                "Ctrl+Alt+Shift+V",
+            ),
+            (Shortcut::with(DELETE_KEY, 0), "Del", "Del"),
+        ] {
+            assert_eq!(shortcut.written(&ON_A_MAC), on_a_mac);
+            assert_eq!(shortcut.written(&ELSEWHERE), elsewhere);
+        }
+        let full = Shortcut::with('f', COMMAND | CONTROL);
+        assert_eq!(full.written(&ON_A_MAC), "⌘⌃F");
     }
 
     #[test]
@@ -2409,7 +2441,7 @@ mod tests {
                 "Quit Northroom"
             ]
         );
-        assert_eq!(tray.entries[3].shortcut, "⌘Q");
+        assert_eq!(tray.entries[3].shortcut, Shortcut::command('q').text());
         assert!(
             !self::tray("Checking for Updates…", false, &[], "en")
                 .find("updates")
@@ -2783,11 +2815,16 @@ mod tests {
         assert_eq!(
             (
                 duplicate.icon,
-                duplicate.shortcut.as_str(),
+                duplicate.shortcut.clone(),
                 duplicate.key.as_str(),
                 duplicate.held
             ),
-            (Some(Glyph::CopyPlus), "⌘D", "d", COMMAND)
+            (
+                Some(Glyph::CopyPlus),
+                Shortcut::command('d').text(),
+                "d",
+                COMMAND
+            )
         );
         assert_eq!(
             (delete.icon, delete.shortcut.as_str(), delete.held),
@@ -3024,7 +3061,7 @@ mod tests {
         let menu = tab_menu(true, false, None, "en");
         assert_eq!(titles(&menu), ["Close tab", "Reopen closed tab"]);
         assert!(!menu.entries[1].enabled, "nothing closed yet");
-        assert_eq!(menu.entries[1].shortcut, "⌘⇧T");
+        assert_eq!(menu.entries[1].shortcut, REOPEN_CLOSED_TAB_KEYS.text());
         assert!(tab_menu(true, true, None, "en").entries[1].enabled);
         assert_eq!(menu.min_width, 160.0);
         assert_eq!(

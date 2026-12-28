@@ -51,15 +51,25 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-/// The key context of a terminal and the conversation shown in its place, where ⌘F finds.
+/// The key contexts of a terminal and of the conversation shown in its place, where ⌘F finds.
 const KEYS: &str = "Terminal";
+const CONVERSATION_KEYS: &str = "TerminalConversation";
 /// How far a terminal's grid is inside its frame when that is a pane of glass.
 const GRID_IN_GLASS: f32 = 14.0;
 
 gpui::actions!(terminal_view, [Find]);
 
 pub fn bindings() -> Vec<gpui::KeyBinding> {
-    vec![gpui::KeyBinding::new("cmd-f", Find, Some(KEYS))]
+    // Off a Mac a terminal's program has Control with F, as in every terminal there.
+    let grid = if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "cmd-shift-f"
+    };
+    vec![
+        gpui::KeyBinding::new(grid, Find, Some(KEYS)),
+        gpui::KeyBinding::new("cmd-f", Find, Some(CONVERSATION_KEYS)),
+    ]
 }
 
 pub struct Terminal {
@@ -727,7 +737,11 @@ impl Terminal {
         if !self.takes_keys(window) {
             return;
         }
-        let keystroke = &event.keystroke;
+        // Its program has the keyboard as it is.
+        let keystroke = &Keystroke {
+            modifiers: kit::keys::as_is(&event.keystroke.modifiers),
+            ..event.keystroke.clone()
+        };
         let held = keystroke.modifiers;
         // The terminal handles clipboard commands: ⌘C, ⌘V and ⌘A on macOS; Control-Shift-C,
         // -V and -A elsewhere, as Windows and Linux terminals do (Control-C goes to the
@@ -892,7 +906,7 @@ impl Terminal {
             x,
             y,
             clicks.max(1) as u32,
-            kit::keys::held(held),
+            held_there(held),
         );
     }
 
@@ -1035,7 +1049,7 @@ impl Terminal {
         cx: &mut Context<Self>,
     ) -> bool {
         let pixel = self.pixel(event.position, window);
-        let held = kit::keys::held(&event.modifiers);
+        let held = held_there(&event.modifiers);
         if event.button != MouseButton::Right || !terminal_press_for_menu(self.shown, pixel, held) {
             return false;
         }
@@ -1063,7 +1077,7 @@ impl Terminal {
         if event.button != MouseButton::Left || event.click_count != 1 {
             return false;
         }
-        let held = kit::keys::held(&event.modifiers);
+        let held = held_there(&event.modifiers);
         match terminal_open_link(self.shown, self.pixel(event.position, window), held) {
             Opened::Nothing => return false,
             Opened::File => cx.emit(Ask::Changed),
@@ -1087,7 +1101,7 @@ impl Terminal {
         cx: &mut Context<Self>,
     ) {
         let at = at.map(|at| self.pixel(at, window));
-        let over_link = terminal_point(self.shown, at, kit::keys::held(held));
+        let over_link = terminal_point(self.shown, at, held_there(held));
         if std::mem::replace(&mut self.over_link, over_link) != over_link {
             cx.notify();
         }
@@ -1179,7 +1193,7 @@ impl Terminal {
             f64::from(window.scale_factor()),
             x,
             y,
-            kit::keys::held(&event.modifiers),
+            held_there(&event.modifiers),
         );
     }
 
@@ -1253,6 +1267,12 @@ impl Drop for Terminal {
         }
         nr_terminal_detach(self.shown);
     }
+}
+
+/// The keys the app says are `held` as the core numbers them, for a program: as they are on the
+/// keyboard.
+fn held_there(held: &Modifiers) -> u32 {
+    kit::keys::held(&kit::keys::as_is(held))
 }
 
 /// Whether the clipboard-command modifiers are held: ⌘ alone on macOS, Control and Shift
@@ -1802,7 +1822,11 @@ impl Render for Terminal {
         });
         kit::controls::placed("terminal", cx.entity_id(), frame)
             .track_focus(&self.focus)
-            .key_context(KEYS)
+            .key_context(if message.is_some() {
+                CONVERSATION_KEYS
+            } else {
+                KEYS
+            })
             .on_key_down(cx.listener(Self::key_down))
             .on_drop(cx.listener(Self::drop_files))
             .on_action(cx.listener(Self::find))
@@ -1913,13 +1937,13 @@ fn typing(_: &Step, _: &mut Pointer, window: &mut Window, cx: &mut App) -> Answe
         }
         index += 1;
         let held = press.modifiers;
-        let modifiers = Modifiers {
+        let modifiers = kit::keys::as_is(&Modifiers {
             platform: held & NR_HELD_COMMAND != 0,
             control: held & NR_HELD_CONTROL != 0,
             alt: held & NR_HELD_OPTION != 0,
             shift: held & NR_HELD_SHIFT != 0,
             function: false,
-        };
+        });
         let characters = kit::core::text(&press.characters);
         let plain = kit::core::text(&press.plain);
         let named = NAMED_CODES

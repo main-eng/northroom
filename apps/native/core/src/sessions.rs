@@ -309,11 +309,12 @@ fn is_place(title: &str) -> bool {
         };
         letter.is_ascii_alphabetic()
     };
+    let is_program = |words: &str| words.to_ascii_lowercase().ends_with(".exe");
     title.starts_with(['~', '/'])
         || on_a_drive(title)
         || title
             .split_once(": ")
-            .is_some_and(|(_, words)| on_a_drive(words))
+            .is_some_and(|(_, words)| on_a_drive(words) && is_program(words))
         || (title.contains('@') && title.contains(':'))
 }
 
@@ -575,7 +576,12 @@ mod tests {
         ] {
             assert_eq!(task_said(place, "OpenCode", "OpenCode"), None, "{place}");
         }
-        for task in ["Budget: 2027", "C: or D:", "Fix the login form"] {
+        for task in [
+            "Budget: 2027",
+            "C: or D:",
+            "Fix the login form",
+            r"Review: C:\Users\me\notes.md",
+        ] {
             assert_eq!(task_said(task, "OpenCode", "OpenCode"), Some(task));
         }
     }

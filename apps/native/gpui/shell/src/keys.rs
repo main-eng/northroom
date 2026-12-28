@@ -4,6 +4,8 @@
 //! palette, ⌘T Home. While a native view has AppKit focus (a live page's web view, a PDF),
 //! the window runs nothing: AppKit sends keys to that view, and unhandled ones reach the menu
 //! bar, whose items (hidden ones too) carry every shortcut.
+//!
+//! Off a Mac Control is what ⌘ is on one (`kit::keys`), so the same shortcuts are pressed with it.
 
 use crate::menu_bar::{self, BarEntry, BarMenu};
 use crate::workspace::Workspace;
@@ -36,17 +38,23 @@ fn shortcut_of(keystroke: &Keystroke) -> Option<String> {
     let (Some(key), None) = (characters.next(), characters.next()) else {
         return None;
     };
-    let held = sizes_keys(key, press.held);
+    let (key, held) = if cfg!(target_os = "macos") {
+        (key, press.held)
+    } else {
+        in_the_menu_bar(key, press.held)
+    };
     Some(text(&nr_shortcut_text(u32::from(key), held)))
 }
 
-/// Off a Mac the keys of the app's size are held with Control, as in every browser there, and the
-/// `+` over a `=` with Shift: gives those as the menu bar has them, with ⌘.
-fn sizes_keys(key: char, held: u32) -> u32 {
-    let sizes = !cfg!(target_os = "macos") && matches!(key, '+' | '=' | '-' | '0');
-    match held & !NR_HELD_SHIFT {
-        NR_HELD_CONTROL if sizes => NR_HELD_COMMAND,
-        _ => held,
+/// A press off a Mac as the menu bar has it. There a key with Shift is named by what it types,
+/// Shift left out for most, so the `+` over a `=` may have it and `>` is `.` with it. Control with
+/// Y makes a change again, as with Shift and Z.
+fn in_the_menu_bar(key: char, held: u32) -> (char, u32) {
+    match (key, held & !NR_HELD_SHIFT) {
+        ('+' | '=' | '-' | '0', plain) => (key, plain),
+        ('>', _) => ('.', held | NR_HELD_SHIFT),
+        ('y', NR_HELD_COMMAND) => ('z', held | NR_HELD_SHIFT),
+        _ => (key, held),
     }
 }
 
@@ -79,14 +87,9 @@ mod tests {
     use gpui::Modifiers;
 
     #[test]
-    fn the_app_s_size_has_the_keys_a_browser_has_on_this_system() {
-        let mac = cfg!(target_os = "macos");
-        let modifiers = Modifiers {
-            platform: mac,
-            control: !mac,
-            ..Modifiers::default()
-        };
-        for key in ['+', '=', '-', '0'] {
+    fn a_shortcut_pressed_reads_as_the_menu_bar_writes_it() {
+        let modifiers = Modifiers::command();
+        for key in ['+', '=', '-', '0', 'k', '['] {
             let pressed = Keystroke {
                 modifiers,
                 key: key.to_string(),
@@ -94,6 +97,16 @@ mod tests {
             };
             let shown = text(&nr_shortcut_text(u32::from(key), NR_HELD_COMMAND));
             assert_eq!(shortcut_of(&pressed), Some(shown), "{key}");
+        }
+        let (command, shift) = (NR_HELD_COMMAND, NR_HELD_SHIFT);
+        for (pressed, shown) in [
+            (('+', command | shift), ('+', command)),
+            (('>', command), ('.', command | shift)),
+            (('y', command), ('z', command | shift)),
+            (('k', command), ('k', command)),
+            (('t', command | shift), ('t', command | shift)),
+        ] {
+            assert_eq!(in_the_menu_bar(pressed.0, pressed.1), shown);
         }
     }
 }

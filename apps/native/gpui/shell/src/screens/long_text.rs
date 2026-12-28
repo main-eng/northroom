@@ -385,8 +385,8 @@ impl LongText {
             ("down", false) => at + f64::from(LINE),
             ("pageup", false) => at - page,
             ("pagedown", false) => at + page,
-            ("up", true) | ("home", false) => 0.0,
-            ("down", true) | ("end", false) => f64::MAX,
+            ("up", true) | ("home", _) => 0.0,
+            ("down", true) | ("end", _) => f64::MAX,
             _ => return None,
         })
     }

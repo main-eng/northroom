@@ -17,7 +17,7 @@ pub struct Command {
     pub group: String,
     /// Words that find the command besides its title.
     pub keywords: Vec<String>,
-    /// Mac-style shortcut text (`menus::Shortcut::text` of the menu item), or empty.
+    /// The shortcut's text (`menus::Shortcut::text` of the menu item), or empty.
     pub shortcut: String,
     /// Fainter words after the title: the folder a file or session is in. May be empty.
     pub detail: String,
@@ -61,7 +61,7 @@ pub fn drive_commands(language: &str) -> Vec<Command> {
             strings::text(language, key::MENU_HIDDEN_FILES),
             group,
             &["dot", "dotfiles", "invisible"],
-            "⌘⇧.",
+            &crate::menus::HIDDEN_FILES_KEYS.text(),
             Glyph::Eye,
         ),
         Command::new(
@@ -77,7 +77,7 @@ pub fn drive_commands(language: &str) -> Vec<Command> {
             strings::text(language, key::MENU_NEW_TERMINAL),
             group,
             &["terminal", "shell", "agent", "session", "start"],
-            "⌘N",
+            &crate::menus::START_TERMINAL_KEYS.text(),
             Glyph::TerminalPlus,
         ),
     ]

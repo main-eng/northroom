@@ -1,7 +1,7 @@
 //! A person's pointer and keys reach a live page on Windows and Linux, where the page is a web view
-//! in a window nobody sees (`HtmlPage::input`): a drag from its press to its release, typing, and
-//! something the page lets be dragged. On Windows the app's own window keeps the pointer and the
-//! keys meanwhile. Proved with the system's own web view, since what it does with them is its own.
+//! in a window nobody sees (`HtmlPage::input`): a drag from its press to its release, and typing. On
+//! Windows also something the page lets be dragged, and that the app's own window keeps the pointer
+//! and the keys meanwhile. Proved with the system's own web view, since what it does with them is its own.
 //!
 //! Web views run on the main thread, so this is a program of its own with no test harness
 //! (`harness = false`): `cargo test -p webhost --test used_page`. On Linux it needs a display.
@@ -62,7 +62,12 @@ mod used {
             let _ = std::fs::remove_dir_all(&folder);
             match result {
                 Ok(()) => {
-                    println!("used_page: a page hears a drag, a word and what is dropped on it");
+                    let dropped = if cfg!(windows) {
+                        ", and what is dropped on it"
+                    } else {
+                        ""
+                    };
+                    println!("used_page: a page hears a drag and a word{dropped}");
                     0
                 }
                 Err(why) => {

@@ -1227,7 +1227,9 @@ pub mod drawn {
         }
     }
 
+    /// The page has the keys of its own system.
     fn modifiers(held: &gpui::Modifiers) -> Modifiers {
+        let held = kit::keys::as_is(held);
         Modifiers {
             shift: held.shift,
             control: held.control,

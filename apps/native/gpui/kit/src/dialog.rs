@@ -434,7 +434,7 @@ impl Dialogs {
             .open
             .as_ref()
             .is_some_and(|open| open.placed.code.is_some());
-        if !on_code || !keystroke.modifiers.secondary(cx) {
+        if !on_code || !keystroke.modifiers.platform {
             return false;
         }
         match keystroke.key.as_str() {

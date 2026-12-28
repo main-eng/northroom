@@ -52,7 +52,7 @@ impl Look {
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "escape" | "space" => cx.emit(Closed),
-            "c" if COPIES_PICTURES && event.keystroke.modifiers.secondary(cx) => {
+            "c" if COPIES_PICTURES && event.keystroke.modifiers.platform => {
                 copy_picture(&self.looked.path, cx);
             }
             _ => {}

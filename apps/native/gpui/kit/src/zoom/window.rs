@@ -120,13 +120,17 @@ impl PlatformWindow for Zoomed {
         inside(self.0.mouse_position())
     }
 
+    fn modifiers(&self) -> Modifiers {
+        crate::keys::as_is(&self.0.modifiers())
+    }
+
     fn resize(&mut self, size: Size<Pixels>) {
         self.0.resize(size.map(|side| side * now()));
     }
 
     fn on_input(&self, mut callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
         self.0.on_input(Box::new(move |input| {
-            let input = taken_in(input);
+            let input = crate::keys::taken_in(taken_in(input));
             if let Some(moved) = moved_in(&input) {
                 callback(moved);
             }
@@ -202,7 +206,6 @@ impl PlatformWindow for Zoomed {
         fn prepare_frame(&self) -> bool;
         fn appearance(&self) -> WindowAppearance;
         fn display(&self) -> Option<Rc<dyn PlatformDisplay>>;
-        fn modifiers(&self) -> Modifiers;
         fn capslock(&self) -> Capslock;
         fn prompt(
             &self,

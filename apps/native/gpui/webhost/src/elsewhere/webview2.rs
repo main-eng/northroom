@@ -817,19 +817,19 @@ impl Engine {
 
     /// Makes the next call there is for the page's input, and the one after it once it is done.
     fn tell_page(self: &Rc<Self>) {
-        let Some((method, told)) = self.pointer.borrow_mut().next() else {
+        let Some(((method, told), number)) = self.pointer.borrow_mut().next() else {
             return;
         };
         let engine = Rc::downgrade(self);
         let asked = self.call(method, &told.to_string(), move || {
             if let Some(engine) = engine.upgrade() {
-                engine.pointer.borrow_mut().answered();
+                engine.pointer.borrow_mut().answered(number);
                 engine.tell_page();
             }
         });
         if let Err(error) = asked {
             eprintln!("html\t{method} was not taken: {}", error.message());
-            self.pointer.borrow_mut().answered();
+            self.pointer.borrow_mut().answered(number);
         }
     }
 

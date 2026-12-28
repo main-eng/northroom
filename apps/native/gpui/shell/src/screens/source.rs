@@ -1075,15 +1075,15 @@ impl Source {
             ("right", false, true) => Go::WordRight,
             ("left", true, false) | ("home", false, false) => Go::LineStart,
             ("right", true, false) | ("end", false, false) => Go::LineEnd,
-            ("up", true, false) => Go::Start,
-            ("down", true, false) => Go::End,
+            ("up" | "home", true, false) => Go::Start,
+            ("down" | "end", true, false) => Go::End,
             _ => return None,
         })
     }
 
     /// A key that changes the text. False when `key` is none of them.
     fn edit_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        let keys = &event.keystroke;
+        let keys = &kit::keys::editing(&event.keystroke);
         let held = keys.modifiers;
         if let Some(toward) = Self::step_of(&keys.key, held.platform, held.alt) {
             self.go(toward, held.shift, cx);

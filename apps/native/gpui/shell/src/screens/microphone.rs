@@ -29,11 +29,11 @@ pub fn placed(rect: &NrRect, frame: Bounds<Pixels>) -> Bounds<Pixels> {
 pub fn is_key(keystroke: &Keystroke) -> bool {
     let held = keystroke.modifiers;
     let chord = if cfg!(target_os = "macos") {
-        held.alt && !held.control && !held.shift
+        held.alt && !held.platform && !held.shift
     } else {
-        held.control && held.shift && !held.alt
+        held.platform && held.shift && !held.alt
     };
-    keystroke.key == "space" && chord && !held.platform
+    keystroke.key == "space" && chord && !held.control
 }
 
 /// Puts the `words` heard in `field` at the caret.

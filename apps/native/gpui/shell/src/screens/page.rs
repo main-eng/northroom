@@ -34,6 +34,7 @@ use kit::controls::edit::{
 };
 use kit::controls::input;
 use kit::core::{c, contains, inset, rect};
+use kit::keys::bind;
 use kit::lists::scroll::Scroller;
 use kit::menu::Run;
 use kit::motion::now;
@@ -85,27 +86,27 @@ const CONTEXT: &str = "PageField";
 pub fn bindings() -> Vec<KeyBinding> {
     let context = Some(CONTEXT);
     vec![
-        KeyBinding::new("left", MoveLeft, context),
-        KeyBinding::new("right", MoveRight, context),
-        KeyBinding::new("up", MoveUp, context),
-        KeyBinding::new("down", MoveDown, context),
-        KeyBinding::new("shift-left", SelectLeft, context),
-        KeyBinding::new("shift-right", SelectRight, context),
-        KeyBinding::new("shift-up", SelectUp, context),
-        KeyBinding::new("shift-down", SelectDown, context),
-        KeyBinding::new("alt-left", WordLeft, context),
-        KeyBinding::new("alt-right", WordRight, context),
-        KeyBinding::new("alt-shift-left", SelectWordLeft, context),
-        KeyBinding::new("alt-shift-right", SelectWordRight, context),
-        KeyBinding::new("backspace", DeleteBackward, context),
-        KeyBinding::new("shift-backspace", DeleteBackward, context),
-        KeyBinding::new("alt-backspace", DeleteWordBackward, context),
-        KeyBinding::new("delete", DeleteForward, context),
-        KeyBinding::new("enter", Newline, context),
-        KeyBinding::new("shift-enter", Newline, context),
-        KeyBinding::new("tab", Tab, context),
-        KeyBinding::new("shift-tab", Backtab, context),
-        KeyBinding::new("escape", Cancel, context),
+        bind("left", MoveLeft, context),
+        bind("right", MoveRight, context),
+        bind("up", MoveUp, context),
+        bind("down", MoveDown, context),
+        bind("shift-left", SelectLeft, context),
+        bind("shift-right", SelectRight, context),
+        bind("shift-up", SelectUp, context),
+        bind("shift-down", SelectDown, context),
+        bind("alt-left", WordLeft, context),
+        bind("alt-right", WordRight, context),
+        bind("alt-shift-left", SelectWordLeft, context),
+        bind("alt-shift-right", SelectWordRight, context),
+        bind("backspace", DeleteBackward, context),
+        bind("shift-backspace", DeleteBackward, context),
+        bind("alt-backspace", DeleteWordBackward, context),
+        bind("delete", DeleteForward, context),
+        bind("enter", Newline, context),
+        bind("shift-enter", Newline, context),
+        bind("tab", Tab, context),
+        bind("shift-tab", Backtab, context),
+        bind("escape", Cancel, context),
     ]
 }
 
@@ -1049,6 +1050,7 @@ impl Page {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let keystroke = &kit::keys::editing(keystroke);
         let press = kit::keys::press(keystroke);
         if press.held & (NR_HELD_COMMAND | NR_HELD_CONTROL) == 0 || self.field.is_none() {
             return false;
@@ -1257,7 +1259,7 @@ impl Page {
     /// The address of the link a press at page point `at` would open with the keys `held`, as
     /// the core says (`page_link_pressed`): a plain press, or one with ⌘ alone.
     fn link_at(&self, at: Point<Pixels>, held: Modifiers, cx: &Context<Self>) -> Option<String> {
-        let always = held.secondary(cx);
+        let always = held.platform;
         if held.shift || held.alt || (held.control || held.platform) != always {
             return None;
         }

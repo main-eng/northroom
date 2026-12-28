@@ -163,7 +163,9 @@ impl WindowFrame {
     }
 
     fn paint(&self, zoom: Option<&Hitbox>, window: &mut Window, cx: &mut App) {
-        if let Some(edge) = self.pointer.and_then(|at| edge(at, window)) {
+        // Off the window the pointer moves unseen, so its last place in it is no word of it.
+        let pointer = self.pointer.filter(|_| window.is_window_hovered());
+        if let Some(edge) = pointer.and_then(|at| edge(at, window)) {
             window.set_window_cursor_style(cursor(edge));
         }
         let Some(zoom) = zoom else {
@@ -171,9 +173,7 @@ impl WindowFrame {
         };
         window.insert_window_control_hitbox(WindowControlArea::Max, zoom.clone());
         let size = text_size::shown();
-        let among = self
-            .pointer
-            .is_some_and(|at| contains(&bounds(buttons(size)), at));
+        let among = pointer.is_some_and(|at| contains(&bounds(buttons(size)), at));
         let among = among || self.pressed.held().is_some();
         for button in Button::ALL {
             let round = bounds(button.frame(size));

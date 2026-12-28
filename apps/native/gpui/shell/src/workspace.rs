@@ -32,21 +32,15 @@ use kit::theme::Token;
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// The window's key context while ⌘Z or ⇧⌘Z, Ctrl+Z or Ctrl+Shift+Z off a Mac, changes Home's
-/// widgets (`undoes_widgets`).
+/// The window's key context while ⌘Z or ⇧⌘Z changes Home's widgets (`undoes_widgets`).
 const WIDGETS_UNDO: &str = "NorthroomWidgets";
 /// The window's key context while ← and → turn Home's pages (`turns_home`).
 const HOME_PAGES: &str = "NorthroomHome";
 
 pub fn bindings() -> Vec<KeyBinding> {
-    let [undo, redo] = if cfg!(target_os = "macos") {
-        ["cmd-z", "cmd-shift-z"]
-    } else {
-        ["ctrl-z", "ctrl-shift-z"]
-    };
     vec![
-        KeyBinding::new(undo, Undo, Some(WIDGETS_UNDO)),
-        KeyBinding::new(redo, Redo, Some(WIDGETS_UNDO)),
+        KeyBinding::new("cmd-z", Undo, Some(WIDGETS_UNDO)),
+        KeyBinding::new("cmd-shift-z", Redo, Some(WIDGETS_UNDO)),
         KeyBinding::new("left", PageBefore, Some(HOME_PAGES)),
         KeyBinding::new("right", PageAfter, Some(HOME_PAGES)),
     ]
