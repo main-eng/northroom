@@ -458,12 +458,6 @@ impl Columns {
         true
     }
 
-    pub(crate) fn tab_widget(&mut self, tab: usize) -> Option<(String, WidgetAction)> {
-        let id = self.tab_file(tab)?.id.clone();
-        let action = self.widget_action(&id)?;
-        Some((id, action))
-    }
-
     /// The menu bar is rebuilt often. Use only the open file's known kind and path here.
     /// The command checks the file on disk before opening a web view.
     pub(crate) fn open_widget_action(&self) -> Option<WidgetAction> {

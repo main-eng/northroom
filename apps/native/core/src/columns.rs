@@ -1228,6 +1228,18 @@ impl Columns {
         self.tabs.get(index)?.opened.as_ref()
     }
 
+    /// The id of the drive's file tab `index` shows, for its menu to send: `None` for a session
+    /// or a web tab, which no file is, and for a file that has gone.
+    pub(crate) fn tab_drive_file(&mut self, index: usize) -> Option<String> {
+        let opened = self.tab_file(index)?;
+        if matches!(opened.kind, EntryKind::Terminal | EntryKind::Web) {
+            return None;
+        }
+        let id = opened.id.clone();
+        self.workspace.path_of(&id).ok()?;
+        Some(id)
+    }
+
     /// What a tab holds, for its glyph: 0 nothing yet, 3 a file or a web page, 5 a terminal, 7
     /// Settings.
     pub fn tab_kind(&self, index: usize) -> u32 {
@@ -2432,10 +2444,7 @@ mod tests {
         assert_eq!(columns.open_widget_action(), None);
         press(&mut columns, "Today.HTML");
         assert_eq!(columns.open_widget_action(), Some(WidgetAction::Remove));
-        assert_eq!(
-            columns.tab_widget(0),
-            Some((id.clone(), WidgetAction::Remove))
-        );
+        assert_eq!(columns.tab_drive_file(0), Some(id.clone()));
         let mut again = reopened(&root, &metadata);
         assert_eq!(again.widgets()[0].path, fs::canonicalize(&page).unwrap());
         assert_eq!(again.widget_action(&id), Some(WidgetAction::Remove));
@@ -3467,6 +3476,23 @@ mod tests {
         assert_eq!(opened_title(&columns), Some("Claude Code"));
         columns.close_tab(0);
         assert_eq!((columns.tab_count(), columns.active_tab()), (0, None));
+    }
+
+    #[test]
+    fn a_tabs_menu_sends_the_file_it_shows_and_nothing_for_a_session_a_web_page_or_a_file_gone() {
+        let (root, _metadata, mut columns) = columns();
+        press(&mut columns, "AGENTS");
+        columns.open_home();
+        columns.start_terminal("en").expect("a session");
+        columns.open_web(Some("https://example.com/"), Opening::Behind);
+        let page = id_of(&mut columns, "AGENTS");
+        assert_eq!(columns.tab_count(), 3);
+        assert_eq!(
+            [0, 1, 2, 3].map(|tab| columns.tab_drive_file(tab)),
+            [Some(page), None, None, None]
+        );
+        fs::remove_file(root.path().join("AGENTS.md")).expect("gone");
+        assert_eq!(columns.tab_drive_file(0), None);
     }
 
     #[test]

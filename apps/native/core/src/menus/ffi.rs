@@ -847,6 +847,17 @@ struct FolderMenu {
     group: Vec<String>,
 }
 
+impl FolderMenu {
+    /// The menu of `file` alone.
+    fn of_file(file: String) -> Self {
+        Self {
+            which: NrMenu::File,
+            clicked: file.clone(),
+            group: vec![file],
+        }
+    }
+}
+
 static FOLDER_MENU: Mutex<Option<FolderMenu>> = Mutex::new(None);
 
 fn menu_file(entry: Entry) -> menus::File {
@@ -1131,7 +1142,7 @@ pub fn menu_widget(file: &str) -> menus::Menu {
 
 // MARK: A tab's menu
 
-/// The tab whose menu is open (`menu_tab`).
+/// The tab whose menu is open, and the drive's file it shows (`menu_tab`).
 static TAB_MENU: Mutex<Option<(usize, Option<String>)>> = Mutex::new(None);
 
 fn run_tab(id: &str) -> Effect {
@@ -1144,10 +1155,15 @@ fn run_tab(id: &str) -> Effect {
         }
         (menus::REOPEN_CLOSED_TAB_ENTRY, _) => crate::ffi::nr_tab_reopen_closed(),
         (_, Some(file)) => {
-            let Some(FolderCommand::Widget(action)) = menus::folder_command(id) else {
-                return Effect::Nothing;
+            return match menus::folder_command(id) {
+                Some(
+                    command @ (FolderCommand::Widget(_)
+                    | FolderCommand::Copy
+                    | FolderCommand::Share
+                    | FolderCommand::Reveal),
+                ) => run_folder(&FolderMenu::of_file(file), command),
+                _ => Effect::Nothing,
             };
-            with_columns(|columns| columns.change_widget(&file, action));
         }
         _ => return Effect::Nothing,
     }
@@ -1158,15 +1174,19 @@ fn run_tab(id: &str) -> Effect {
 /// the tab under the point; its entries run as menu 9. Empty when no tab is there.
 pub fn menu_tab(x: f64, y: f64) -> menus::Menu {
     let tab = crate::window::ffi::title_bar_tab_at(x, y);
-    let widget = tab.and_then(|at| with_columns(|columns| columns.tab_widget(at)).flatten());
-    *TAB_MENU.relock() = tab.map(|at| (at, widget.as_ref().map(|(id, _)| id.clone())));
+    let file = tab.and_then(|at| with_columns(|columns| columns.tab_drive_file(at)).flatten());
+    let shown = file.as_ref().map(|id| menus::TabFile {
+        widget: with_columns(|columns| columns.widget_action(id)).flatten(),
+    });
+    *TAB_MENU.relock() = tab.map(|at| (at, file));
     tab.map_or_else(
         || menus::Menu::new("", Vec::new()),
         |tab| {
             menus::tab_menu(
                 crate::ffi::nr_tab_closable(tab),
                 crate::ffi::nr_tab_reopenable(),
-                widget.map(|(_, action)| action),
+                shown,
+                menus::Desktop::this(),
                 language(),
             )
         },

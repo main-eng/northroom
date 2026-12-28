@@ -125,10 +125,8 @@ const CHECK_SLOT: f64 = 22.0;
 /// A submenu caret's size, and the gap before it.
 const CARET: f64 = 12.0;
 const CARET_GAP: f64 = 6.0;
-/// A shortcut sits at the row's far edge, at least 8 pt from the text when measuring width and
-/// 12 pt when placed.
-const KEYS_GAP: f64 = 8.0;
-const KEYS_ROOM: f64 = 12.0;
+/// The least room between a row's text and the shortcut at its far edge.
+const KEYS_GAP: f64 = 12.0;
 /// The least room either side of the text of an item that shares its line.
 const SHARED_PADDING: f64 = 7.0;
 
@@ -418,7 +416,7 @@ impl Place {
         if !row.shortcut.is_empty() {
             let width = measure(&row.shortcut, self.keys_font);
             self.keys = rect(trailing - width, frame.y + 4.0, width + 1.0, 16.0);
-            trailing -= width + KEYS_ROOM;
+            trailing -= width + KEYS_GAP;
         }
         trailing
     }
@@ -445,6 +443,23 @@ mod tests {
             tight: false,
             beside: false,
             detail: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_widest_rows_text_fits_beside_its_shortcut() {
+        let widest = Row {
+            shortcut: "⌘⇧T".to_owned(),
+            ..row(Kind::Item, "Reopen closed tab, the widest")
+        };
+        let rows = [row(Kind::Item, "Copy"), widest];
+        let laid = layout(&rows, &PLAIN, &mut sixes);
+        for (place, row) in laid.places.iter().zip(&rows) {
+            assert!(
+                place.words.width >= sixes(&row.title, FONT),
+                "{}",
+                row.title
+            );
         }
     }
 
@@ -578,8 +593,8 @@ mod tests {
         let mut ticked = row(Kind::Item, "Tagged");
         ticked.ticked = true;
         let placed = layout(&[item, ticked], &PLAIN, &mut sixes);
-        // 36 of words, 20 of glyph, 22 of tick, 8 + 12 of shortcut, 18 of caret.
-        assert_eq!(placed.width, 36.0 + 20.0 + 22.0 + 20.0 + 18.0 + 22.0);
+        // 36 of words, 20 of glyph, 22 of tick, 12 + 12 of shortcut, 18 of caret.
+        assert_eq!(placed.width, 36.0 + 20.0 + 22.0 + 24.0 + 18.0 + 22.0);
         let first = placed.places[0];
         assert_eq!(first.check, rect(11.0, 11.0, 12.0, 12.0));
         assert_eq!(first.icon, rect(33.0, 10.0, 14.0, 14.0));

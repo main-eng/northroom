@@ -1033,11 +1033,8 @@ pub fn file_menu(group: &[File], desktop: Desktop, language: &str) -> Menu {
             .enabled(beside == Some(Beside::TakesFiles)),
         Entry::item("duplicate", say(key::MENU_DUPLICATE)).icon(Glyph::CopyPlus),
     ]);
-    let mut sending = vec![Entry::item("copy", say(key::MENU_COPY)).icon(Glyph::Copy)];
-    if desktop.shares() {
-        sending.push(Entry::item("share", say(key::MENU_SHARE)).icon(Glyph::Export));
-    }
-    sending.push(Entry::item("reveal", say(desktop.reveal_words())).icon(Glyph::ArrowSquareOut));
+    let mut sending = sending_entries(desktop, language);
+    sending.push(reveal_entry(desktop, language));
     let labelling: Vec<Entry> = protection.map(Entry::label).into_iter().collect();
     let groups = [
         opening,
@@ -1054,6 +1051,24 @@ pub fn file_menu(group: &[File], desktop: Desktop, language: &str) -> Menu {
         entries.extend(group);
     }
     Menu::new("", entries).wide(192.0)
+}
+
+/// Copy, and Share… where the system has a share sheet: what sends a file to someone, in the
+/// tree's menu and a tab's.
+fn sending_entries(desktop: Desktop, language: &str) -> Vec<Entry> {
+    let mut entries =
+        vec![Entry::item("copy", strings::text(language, key::MENU_COPY)).icon(Glyph::Copy)];
+    if desktop.shares() {
+        entries.push(
+            Entry::item("share", strings::text(language, key::MENU_SHARE)).icon(Glyph::Export),
+        );
+    }
+    entries
+}
+
+fn reveal_entry(desktop: Desktop, language: &str) -> Entry {
+    Entry::item("reveal", strings::text(language, desktop.reveal_words()))
+        .icon(Glyph::ArrowSquareOut)
 }
 
 /// Open for one file, with Open in New Tab for a file a tab can show, End Session for a
@@ -1726,17 +1741,34 @@ fn widget_entry(action: WidgetAction, language: &str) -> Entry {
         .enabled(action != WidgetAction::Full)
 }
 
-/// A tab's context menu: Close tab, enabled for a tab that is there, and Reopen closed tab with its
-/// shortcut, enabled while a closed tab is remembered. At least 160 pt wide.
+/// The file a tab shows, as its menu is about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabFile {
+    pub widget: Option<WidgetAction>,
+}
+
+/// A tab's context menu: for a tab that shows a `file`, its widget's entry, Copy and Share…, as
+/// the file's row in the tree has them; then Close tab, enabled for a tab that is there, and
+/// Reopen closed tab with its shortcut, enabled while a closed tab is remembered. Where the
+/// system has no share sheet the file is shown in its folder instead, to send from there. Words
+/// alone, as a text's menu is, so they line up. At least 160 pt wide.
 pub fn tab_menu(
     closable: bool,
     reopenable: bool,
-    widget: Option<WidgetAction>,
+    file: Option<TabFile>,
+    desktop: Desktop,
     language: &str,
 ) -> Menu {
     let mut entries = Vec::new();
-    if let Some(action) = widget {
-        entries.extend([widget_entry(action, language), Entry::separator()]);
+    if let Some(file) = file {
+        if let Some(action) = file.widget {
+            entries.extend([widget_entry(action, language), Entry::separator()]);
+        }
+        entries.extend(sending_entries(desktop, language));
+        if !desktop.shares() {
+            entries.push(reveal_entry(desktop, language));
+        }
+        entries.push(Entry::separator());
     }
     entries.extend([
         Entry::item(
@@ -1751,6 +1783,9 @@ pub fn tab_menu(
         .keys(REOPEN_CLOSED_TAB_KEYS)
         .enabled(reopenable),
     ]);
+    for entry in &mut entries {
+        entry.icon = None;
+    }
     Menu::new("", entries).wide(160.0)
 }
 
@@ -3104,7 +3139,8 @@ mod tests {
                 ..file("one", None)
             };
             let tree = file_menu(std::slice::from_ref(&page), Desktop::Mac, "en");
-            let tab = tab_menu(true, false, Some(action), "en");
+            let shown = |widget| Some(TabFile { widget });
+            let tab = tab_menu(true, false, shown(Some(action)), Desktop::Mac, "en");
             for menu in [tree, tab] {
                 assert_eq!(menu.find(id).unwrap().title, words);
                 assert!(separators_are_tidy(&menu));
@@ -3112,26 +3148,45 @@ mod tests {
             assert_eq!(folder_command(id), Some(FolderCommand::Widget(action)));
             let many = file_menu(&[page, file("two", None)], Desktop::Mac, "en");
             assert!(many.find(id).is_none());
-            assert!(tab_menu(true, true, None, "en").find(id).is_none());
+            let plain = tab_menu(true, true, shown(None), Desktop::Mac, "en");
+            assert!(plain.find(id).is_none());
         }
     }
 
     #[test]
     fn a_tabs_menu_closes_it_and_reopens_the_last_closed() {
-        let menu = tab_menu(true, false, None, "en");
+        let tab_menu =
+            |closable, reopenable| super::tab_menu(closable, reopenable, None, Desktop::Mac, "en");
+        let menu = tab_menu(true, false);
         assert_eq!(titles(&menu), ["Close tab", "Reopen closed tab"]);
         assert!(!menu.entries[1].enabled, "nothing closed yet");
         assert_eq!(menu.entries[1].shortcut, REOPEN_CLOSED_TAB_KEYS.text());
-        assert!(tab_menu(true, true, None, "en").entries[1].enabled);
+        assert!(tab_menu(true, true).entries[1].enabled);
         assert_eq!(menu.min_width, 160.0);
         assert_eq!(
             (menu.entries[0].id.as_str(), menu.entries[0].enabled),
             (CLOSE_TAB_ENTRY, true)
         );
-        assert!(
-            !tab_menu(false, false, None, "en").entries[0].enabled,
-            "no such tab"
-        );
+        assert!(!tab_menu(false, false).entries[0].enabled, "no such tab");
+    }
+
+    #[test]
+    fn a_files_tab_sends_the_file_as_its_row_in_the_tree_does() {
+        for (desktop, sends) in [
+            (Desktop::Mac, vec!["Copy", "Share…"]),
+            (Desktop::Windows, vec!["Copy", "Share…"]),
+            (Desktop::Linux, vec!["Copy", "Show in Folder"]),
+        ] {
+            let tab = tab_menu(true, true, Some(TabFile { widget: None }), desktop, "en");
+            let expected = [sends, vec!["-", "Close tab", "Reopen closed tab"]].concat();
+            assert_eq!(titles(&tab), expected);
+            let row = file_menu(&[file("one", None)], desktop, "en");
+            for entry in &tab.entries[..2] {
+                let in_tree = row.find(&entry.id).expect("the tree has it");
+                assert_eq!(entry.title, in_tree.title, "on {desktop:?}");
+            }
+            assert!(tab.entries.iter().all(|entry| entry.icon.is_none()));
+        }
     }
 
     #[test]
