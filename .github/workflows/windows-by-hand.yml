@@ -1,0 +1,73 @@
+name: "🖐️ Windows by hand"
+
+# Installs a Northroom on a Windows machine made like a person's own PC, uses it with the system's
+# pointer and keys (apps/native/scripts/windows/by-hand.ps1) and keeps pictures of the screen.
+#   gh workflow run windows-by-hand.yml -f from=v1.22.0 -f steps="wait 5; shot home; …"
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: A release (v1.22.0), or the number of a Native packages run
+        required: true
+      steps:
+        description: What to do, as by-hand.ps1 lists it
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  by-hand:
+    name: Windows by hand
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Get the setup
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM: ${{ inputs.from }}
+        run: |
+          if ($env:FROM -like 'v*') {
+            gh release download $env:FROM --pattern '*-x64.exe' --dir "$env:RUNNER_TEMP/setup"
+          } else {
+            gh run download $env:FROM --name northroom-windows-setup --dir "$env:RUNNER_TEMP/setup"
+          }
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Leave what a new PC has
+        # GitHub's machine has a developer's programs. A person's has Windows PowerShell alone,
+        # which runs no script from a file until it is told to.
+        shell: powershell
+        run: |
+          foreach ($folder in 'Git', 'nodejs', 'PowerShell') {
+            $at = Join-Path $env:ProgramFiles $folder
+            if (Test-Path $at) { Rename-Item $at "$folder.away" -ErrorAction Continue }
+          }
+          foreach ($whose in 'LocalMachine', 'CurrentUser') {
+            Set-ExecutionPolicy -Scope $whose -ExecutionPolicy Undefined -Force -ErrorAction SilentlyContinue
+          }
+          foreach ($name in 'git', 'bash', 'node', 'npx', 'pwsh', 'claude') {
+            $found = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            "$name`t$(if ($found) { $found.Source } else { 'none' })"
+          }
+
+      - name: Use it
+        shell: powershell
+        env:
+          STEPS: ${{ inputs.steps }}
+        run: |
+          $setup = (Get-ChildItem "$env:RUNNER_TEMP/setup" -Recurse -Filter '*-x64.exe' | Select-Object -First 1).FullName
+          & apps/native/scripts/windows/by-hand.ps1 -Setup $setup -Out "$env:RUNNER_TEMP/by-hand" -Steps $env:STEPS
+
+      - name: Keep what was seen
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-by-hand
+          path: ${{ runner.temp }}/by-hand
+          retention-days: 7
