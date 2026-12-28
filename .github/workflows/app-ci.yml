@@ -159,7 +159,7 @@ jobs:
       - name: Fetch the Swift package the iPhone app pins
         run: |
           set -euo pipefail
-          revision=$(sed -n 's/.*"revision" : "\(.*\)".*/\1/p' ../ios/Package.resolved)
+          revision=$(jq -er '.pins[] | select(.identity == "iroh-swift") | .state.revision' ../ios/Package.resolved)
           checkout=../ios/.build/checkouts/iroh-swift
           git init -q "$checkout"
           git -C "$checkout" fetch -q --depth 1 https://github.com/n0-computer/iroh-swift "$revision"
