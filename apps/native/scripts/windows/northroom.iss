@@ -14,7 +14,7 @@
 ; Windows replaces no program that runs. The sessions' keepers and their agents' bridges run from
 ; copies of their own (core/src/sessions/kept.rs) and run on through an update. A host with no
 ; window, which serves a computer that stays reachable once the app is closed, is told to stop
-; first and started again after (core/src/remote/stay/windows.rs).
+; first and started again after, made or not (core/src/remote/stay/windows.rs).
 
 #if AppIdentifier == "com.northroom.app"
   #define AppId "{{692C3AC0-7C0B-4408-A77B-3A9D1A1AEEFE}"
@@ -81,6 +81,8 @@ const
 
 var
   Installed: Boolean;
+  { The host with no window, once it was told to stop. }
+  Stopped: String;
 
 function OpenProcess(Access: Cardinal; Inherit: Integer; Id: Cardinal): Cardinal;
   external 'OpenProcess@kernel32.dll stdcall';
@@ -116,7 +118,10 @@ var
 begin
   Host := ExpandConstant('{app}\northroom-host.exe');
   if FileExists(Host) then
+  begin
     Exec(Host, 'stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Stopped := Host;
+  end;
 end;
 
 function IsFree(Name: String): Boolean;
@@ -132,16 +137,21 @@ begin
   end;
 end;
 
-{ Whether nobody has one of the app's programs open, which can't be replaced then. }
-function AreFree(): Boolean;
+{ Whether nobody has one of the files in this folder open, which can't be replaced then. }
+function AreFree(Folder: String): Boolean;
 var
   Found: TFindRec;
+  Name: String;
 begin
   Result := True;
-  if FindFirst(ExpandConstant('{app}\*.exe'), Found) then
+  if FindFirst(Folder + '\*', Found) then
   try
     repeat
-      Result := IsFree(ExpandConstant('{app}\') + Found.Name);
+      Name := Folder + '\' + Found.Name;
+      if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0 then
+        Result := IsFree(Name)
+      else if (Found.Name <> '.') and (Found.Name <> '..') then
+        Result := AreFree(Name);
     until not Result or not FindNext(Found);
   finally
     FindClose(Found);
@@ -159,7 +169,7 @@ begin
   if not WizardSilent() then
     Exit;
   Left := WAIT_SECONDS * 4;
-  while not AreFree() do
+  while not AreFree(ExpandConstant('{app}')) do
   begin
     if Left = 0 then
     begin
@@ -205,11 +215,16 @@ begin
     Installed := True;
 end;
 
-{ An update that was not made opens the app it left as it was. }
+{ A setup that changed nothing leaves what it found running: an update opens the app again, and the
+  host that keeps this computer reachable is started again. }
 procedure DeinitializeSetup();
 var
   Code: Integer;
 begin
-  if Relaunching() and not Installed then
-    Exec(ExpandConstant('{param:DIR}\Northroom.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
+  if Installed then
+    Exit;
+  if Relaunching() then
+    Exec(ExpandConstant('{param:DIR}\Northroom.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code)
+  else if (Stopped <> '') and StaysReachable() then
+    Exec(Stopped, 'stay', '', SW_HIDE, ewNoWait, Code);
 end;

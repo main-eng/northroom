@@ -235,9 +235,19 @@ jobs:
           "$installed/northroom-host.exe" stay &
           first=$(served none)
           # As the app starts it, or it may close the runner's agent, which looks at new programs.
-          "$RUNNER_TEMP/setup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS "/DIR=$(cygpath -w "$installed")"
+          update() { "$RUNNER_TEMP/setup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS "/DIR=$(cygpath -w "$installed")"; }
+          # Another program has one of the app's files open for longer than an update waits.
+          held="$installed/Resources/SceneHost/fonts/OFL-Inter.txt"
+          powershell.exe -NoProfile -Command "\$held = [IO.File]::Open('$(cygpath -w "$held")', 'Open', 'Read', 'ReadWrite'); Start-Sleep 90; \$held.Close()" &
+          holder=$!
+          sleep 5
+          if update; then echo "::error::an update replaced a file that was in use"; exit 1; fi
+          [ -f "$installed/Resources/release.json" ] || { echo "::error::an update that gave up left the app in pieces"; exit 1; }
           second=$(served "$first")
-          echo "The host $first made way for an update, and $second serves after it." >> "$GITHUB_STEP_SUMMARY"
+          wait "$holder"
+          update
+          third=$(served "$second")
+          echo "The host $first made way for an update that gave up, $second for one that was made, and $third serves after it." >> "$GITHUB_STEP_SUMMARY"
           "$installed/unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
           # The uninstaller goes on from a copy of itself.
           for _ in $(seq 60); do [ -e "$installed/northroom-host.exe" ] || break; sleep 1; done
