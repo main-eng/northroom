@@ -383,29 +383,34 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
 /// character a shell would act on. Agents read a pasted path as a file reference and attach it when
 /// it is an image.
 pub fn reference_text(paths: &[std::path::PathBuf]) -> String {
-    let mut text = String::new();
-    for path in paths {
+    let typed = |path: &std::path::PathBuf| {
         // A control character would be typed as a key, not read as part of a name.
         let mut path = path.to_string_lossy().into_owned();
         path.retain(|character| !character.is_ascii_control());
-        if let Some(path) = path_of_windows(&path) {
-            let quote = if path.chars().all(|one| one == '\\' || is_plain(one)) {
-                ""
-            } else {
-                "\""
-            };
-            text.extend([quote, &path, quote, " "]);
-            continue;
+        let typed = path_of_windows(&path).map_or_else(|| escaped(&path), quoted);
+        typed + " "
+    };
+    paths.iter().map(typed).collect()
+}
+
+/// `path` with a backslash before every character a shell would act on.
+fn escaped(path: &str) -> String {
+    let mut text = String::new();
+    for character in path.chars() {
+        if character != '/' && !is_plain(character) {
+            text.push('\\');
         }
-        for character in path.chars() {
-            if character != '/' && !is_plain(character) {
-                text.push('\\');
-            }
-            text.push(character);
-        }
-        text.push(' ');
+        text.push(character);
     }
     text
+}
+
+/// The Windows path `path`, in quotes when a shell would act on some of it.
+fn quoted(path: String) -> String {
+    match path.chars().all(|one| one == '\\' || is_plain(one)) {
+        true => path,
+        false => format!("\"{path}\""),
+    }
 }
 
 /// Whether no shell acts on `character` in a word.
