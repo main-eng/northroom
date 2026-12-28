@@ -76,24 +76,27 @@ fn pass_on_reports(output: ChildStdout, reported: &impl Fn(Option<Report>)) {
 #[cfg(all(test, unix))]
 pub(super) mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::time::Duration;
 
     /// A stand-in scribe in `folder`: a shell script that says `opens` as it starts, then
     /// answers each thing it is given to hear with how many samples it was, and ends when
     /// its input closes. It takes the samples a byte at a time, so that it never reads into
-    /// the order after them.
+    /// the order after them. Another program puts it there: Linux starts no file that is open to
+    /// be written, and what another test starts meanwhile would hold open what is written here.
     pub fn stand_in(folder: &Path, opens: &str) -> PathBuf {
         let program = folder.join(northroom_scribe::PROGRAM);
         let script = format!(
             "#!/bin/sh\n{opens}\nwhile read -r word count; do\n  \
              dd bs=1 count=$((count * 4)) >/dev/null 2>&1\n  echo \"heard $count samples\"\ndone\n"
         );
-        std::fs::write(&program, script).expect("written");
-        let mut leave = std::fs::metadata(&program).expect("there").permissions();
-        leave.set_mode(0o755);
-        std::fs::set_permissions(&program, leave).expect("set");
+        let written = folder.join("stand-in.sh");
+        std::fs::write(&written, script).expect("written");
+        let put = Command::new("install")
+            .args(["-m", "755"])
+            .args([&written, &program])
+            .status();
+        assert!(put.expect("install runs").success());
         program
     }
 

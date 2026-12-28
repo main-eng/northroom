@@ -349,7 +349,11 @@ mod tests {
     fn until(shared: &Arc<Mutex<Kept>>, what: &str, is: impl Fn(&Kept) -> bool) {
         let began = Instant::now();
         while !is(&shared.relock()) {
-            assert!(began.elapsed() < Duration::from_secs(20), "never {what}");
+            let state = shared.relock().rules.state(3);
+            assert!(
+                began.elapsed() < Duration::from_secs(20),
+                "never {what}, but {state:?}"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -427,7 +431,7 @@ mod tests {
         let folder = tempfile::tempdir().expect("a folder");
         let shared = kept(
             folder.path(),
-            "echo 'fetching 1 4'\nsleep 0.3\necho ready",
+            "echo 'fetching 1 4'\nuntil [ -e \"${0%/*}/fetched\" ]; do sleep 0.02; done\necho ready",
             Duration::from_secs(60),
         );
         pressed_in(&shared, 3, 10.0);
@@ -435,6 +439,7 @@ mod tests {
         until(&shared, "fetching", |kept| {
             kept.rules.state(3) == State::Fetching { got: 1, of: 4 }
         });
+        std::fs::write(folder.path().join("fetched"), "").expect("written");
         until(&shared, "ready", |kept| kept.rules.state(3) == State::Idle);
     }
 
