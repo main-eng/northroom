@@ -430,7 +430,8 @@ fn pinned(columns: &Columns) -> Value {
     let pages = columns.widgets().iter();
     let widgets: Vec<Value> = pages
         .map(|page| {
-            let mut told = json!({ "path": page.path.to_string_lossy(), "place": page.cells });
+            let path = northroom_bridge::plain(&page.path);
+            let mut told = json!({ "path": path.to_string_lossy(), "place": page.cells });
             if !page.background.is_theme() {
                 told["background"] = json!(page.background);
             }
@@ -580,7 +581,8 @@ mod tests {
         let at = |n: usize| root.path().join(format!("{n}.html"));
         let place = |x, y, width, height| Cells::new(x, y, width, height);
         let is = |now: &Value, pins: &[(usize, Cells)]| {
-            let root = root.path().canonicalize().expect("root");
+            // The agent is told a path as people write it.
+            let root = northroom_bridge::resolved(root.path());
             let widget = |(n, cells): &(usize, Cells)| json!({ "path": root.join(format!("{n}.html")), "place": cells });
             assert_eq!(now["widgets"], pins.iter().map(widget).collect::<Value>());
         };

@@ -441,6 +441,23 @@ fn a_long_file_that_changes_is_copied_again_only_while_it_is_open() {
     assert_eq!(both.take("log.txt").len(), 3_000_008);
 }
 
+#[test]
+fn a_file_is_named_there_as_the_system_resolves_it_or_as_people_do() {
+    let places = |at: &str| Places {
+        keeps_in: PathBuf::from("/kept"),
+        at: Some(at.to_owned()),
+    };
+    let plan = Some(PathBuf::from("/kept").join(DRIVE).join("Plan.md"));
+    let windows = places("//?/C:/Users/me/Work");
+    assert_eq!(windows.here("//?/C:/Users/me/Work/Plan.md"), plan);
+    assert_eq!(windows.here("C:/Users/me/Work/Plan.md"), plan);
+    assert_eq!(windows.here("C:/Users/me/Workshop/Plan.md"), None);
+    assert_eq!(
+        places("/Users/me/Work").here("/Users/me/Work/Plan.md"),
+        plan
+    );
+}
+
 // A path outside the drive on Windows holds a `:`, which no name kept there may.
 #[cfg(unix)]
 #[test]

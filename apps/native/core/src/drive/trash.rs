@@ -55,8 +55,9 @@ pub fn trash(path: &Path) -> io::Result<Option<PathBuf>> {
 /// disk, is refused: Windows would delete it. It never says where a thing is in there.
 #[cfg(target_os = "windows")]
 pub fn trash(path: &Path) -> io::Result<Option<PathBuf>> {
-    // Windows' own calls take no other separator.
+    // Windows' own calls take no other separator, and no path as the system resolves it.
     let path = path.to_string_lossy().replace('/', "\\");
+    let path = northroom_bridge::plainly(&path).unwrap_or(path);
     // They are for a thread that has COM as they want it, which the caller's may not.
     let asked = std::thread::scope(|threads| threads.spawn(|| recycle::bin(&path)).join());
     let recycled = asked.unwrap_or_else(|_| Err(windows::Win32::Foundation::E_FAIL.into()));
@@ -336,11 +337,13 @@ mod tests {
     #[ignore = "leaves a file and a folder of its own in the person's Recycle Bin"]
     fn the_recycle_bin_takes_a_file_and_a_folder_and_nothing_that_is_not_there() {
         let folder = tempfile::tempdir().unwrap();
-        let (file, inner) = (folder.path().join("Ana's.md"), folder.path().join("a/b"));
+        // The drive's paths are as the system resolves them.
+        let drive = folder.path().canonicalize().unwrap();
+        let (file, inner) = (drive.join("Ana's.md"), drive.join("a/b"));
         std::fs::write(&file, "one").unwrap();
         std::fs::create_dir_all(&inner).unwrap();
         std::fs::write(inner.join("two.md"), "two").unwrap();
-        for taken in [&file, &folder.path().join("a")] {
+        for taken in [&file, &drive.join("a")] {
             assert_eq!(trash(taken).expect("recycled"), None);
             assert!(!taken.exists());
         }

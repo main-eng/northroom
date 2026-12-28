@@ -162,6 +162,12 @@ pub fn runs_first(kind: ShellKind, shell: &str) -> bool {
 }
 
 impl Launch {
+    /// The folder the program is started in, as another program is told it (`plain`): `cwd` is the
+    /// drive's own path or one in it, which on Windows `cmd` refuses to work in.
+    pub fn starts_in(&self) -> PathBuf {
+        northroom_bridge::plain(&self.cwd)
+    }
+
     /// This shell, of `kind`, running `command` before its first prompt, so a session that
     /// starts an agent shows the agent and not a prompt with its command typed at it. The
     /// shell reads the person's profile first, as it does for a prompt, and is their shell
@@ -439,6 +445,16 @@ mod tests {
                 .args,
             ["pwsh.exe", "-NoLogo", "-NoExit", "-Command", "codex"]
         );
+    }
+
+    #[test]
+    fn a_program_starts_in_a_folder_as_people_write_it() {
+        let (drive, written) = match cfg!(windows) {
+            true => (r"\\?\C:\a b", r"C:\a b"),
+            false => ("/a b", "/a b"),
+        };
+        let launch = build_launch(Path::new(drive), &[], "a shell", &[]);
+        assert_eq!(launch.starts_in(), Path::new(written));
     }
 
     #[test]

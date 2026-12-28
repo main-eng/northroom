@@ -77,7 +77,8 @@ fn on_windows(path: &str) -> String {
 
 /// How an address says the path `path` of Windows (`on_windows`).
 fn from_windows(path: &str) -> String {
-    let turned = path.replace('\\', "/");
+    let plain = crate::plainly(path);
+    let turned = plain.as_deref().unwrap_or(path).replace('\\', "/");
     match turned.strip_prefix("//") {
         Some(share) => share.to_owned(),
         None => format!("/{}", turned.trim_start_matches('/')),
@@ -229,5 +230,10 @@ mod tests {
             assert_eq!(on_windows(said), path);
         }
         assert_eq!(on_windows("//server/share"), r"\\server\share");
+        assert_eq!(
+            from_windows(r"\\?\C:\a b\c.png"),
+            "/C:/a b/c.png",
+            "a drive's own path"
+        );
     }
 }

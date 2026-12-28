@@ -6,6 +6,7 @@
 
 use super::window_handle;
 use crate::lists::chip::Carried;
+use crate::platform::portable::windows_path_text;
 use gpui::RenderImage;
 use image::imageops::{FilterType, resize};
 use windows::Win32::Foundation::{COLORREF, POINT, SIZE};
@@ -58,7 +59,7 @@ fn data_object(files: &[Carried]) -> Option<IDataObject> {
     unsafe {
         let items: Vec<*mut ITEMIDLIST> = files
             .iter()
-            .map(|file| ILCreateFromPathW(&HSTRING::from(file.path.as_os_str())))
+            .map(|file| ILCreateFromPathW(&HSTRING::from(windows_path_text(&file.path))))
             .filter(|item| !item.is_null())
             .collect();
         let listed: Vec<*const ITEMIDLIST> = items.iter().map(|item| item.cast_const()).collect();

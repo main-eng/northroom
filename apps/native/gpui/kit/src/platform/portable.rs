@@ -120,11 +120,13 @@ pub(super) fn group_by_folder(paths: &[PathBuf]) -> Vec<(&Path, Vec<&Path>)> {
     folders
 }
 
-/// `path` with backslash separators. Core paths may use forward slashes, which shell calls (the
-/// Recycle Bin, storage lookups) reject.
+/// `path` as Windows' shell calls (the Recycle Bin, Explorer, storage lookups) take it: with
+/// backslash separators, where core paths may use forward slashes, and without the `\\?\` of a
+/// drive's resolved path.
 #[cfg(any(test, target_os = "windows"))]
 pub(super) fn windows_path_text(path: &Path) -> String {
-    path.to_string_lossy().replace('/', "\\")
+    let path = path.to_string_lossy().replace('/', "\\");
+    northroom_core::paths::plainly(&path).unwrap_or(path)
 }
 
 /// Size of a `DROPFILES` header: `pFiles`, `pt` (two values), `fNC` and `fWide`, 4 bytes each.
@@ -380,6 +382,10 @@ mod tests {
         assert_eq!(
             windows_path_text(Path::new("C:\\Users\\me/Northroom/clip.mp4")),
             "C:\\Users\\me\\Northroom\\clip.mp4"
+        );
+        assert_eq!(
+            windows_path_text(Path::new(r"\\?\C:\Users\me\clip.mp4")),
+            r"C:\Users\me\clip.mp4"
         );
     }
 

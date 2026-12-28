@@ -51,11 +51,21 @@ pub fn read(file: &Path) -> Selection {
         .ok()
         .and_then(|mut settings| settings.remove(file::DRIVE))
         .and_then(|drive| drive.as_str().map(expand_home))
-        .filter(|directory| directory.is_absolute());
+        .filter(|directory| directory.is_absolute())
+        .map(as_resolved);
     match chosen {
         None => Selection::Unconfigured,
         Some(directory) if is_usable(&directory) => Selection::Ready(directory),
         Some(directory) => Selection::Unavailable(directory),
+    }
+}
+
+/// `written` as the system resolves it when that is the same path, written as nobody writes one by
+/// hand (`\\?\C:\Work` for `C:\Work`, on Windows): the drive is known by it. Any other as it is.
+fn as_resolved(written: PathBuf) -> PathBuf {
+    match fs::canonicalize(&written) {
+        Ok(resolved) if northroom_bridge::plain(&resolved) == written => resolved,
+        _ => written,
     }
 }
 
@@ -127,6 +137,10 @@ mod tests {
         assert_eq!(read(&settings), Selection::Unconfigured);
 
         let chosen = choose(&settings, drive.path(), "en").expect("choose");
+        assert_eq!(read(&settings), Selection::Ready(chosen.clone()));
+        let by_hand = northroom_bridge::plain(&chosen);
+        file::write(&settings, file::DRIVE, by_hand.to_string_lossy().into())
+            .expect("written by hand");
         assert_eq!(read(&settings), Selection::Ready(chosen.clone()));
         assert!(choose(&settings, &drive.path().join("missing"), "en").is_err());
         assert_eq!(

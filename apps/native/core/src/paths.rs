@@ -9,6 +9,9 @@
 //! drive. A variable set to nothing counts as not set. A check's sessions end with it unless
 //! `NR_KEEPERS` names a folder for their keepers.
 
+/// A path as another program or the system is told it.
+pub use northroom_bridge::{plain, plainly};
+
 use crate::Relock;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

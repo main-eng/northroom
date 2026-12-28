@@ -3,6 +3,8 @@
 //! Northroom's glyph.
 
 use super::Pixels;
+use crate::platform::portable::windows_path_text;
+use std::path::Path;
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
@@ -35,7 +37,8 @@ fn shell_thumbnail(path: &str, pixels: u32) -> Option<Pixels> {
     // reading.
     unsafe {
         let factory: IShellItemImageFactory =
-            SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
+            SHCreateItemFromParsingName(&HSTRING::from(windows_path_text(Path::new(path))), None)
+                .ok()?;
         let bitmap = factory
             .GetImage(SIZE { cx: side, cy: side }, SIIGBF_THUMBNAILONLY)
             .ok()?;

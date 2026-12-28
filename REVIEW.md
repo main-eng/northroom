@@ -87,6 +87,11 @@ The Mac a review runs on never runs this code.
 
 - A path written or compared as text with `/`. Windows writes `\` and roots at `C:/`: compare
   paths part by part (1.6.1, 1.10.0).
+- A path as Windows resolves it (`\\?\C:\…`, what `fs::canonicalize` gives and every path of the
+  drive is) handed to a program, an agent, the person or one of the system's own calls: take the
+  ordinary one (`northroom_bridge::plain`). `cmd` works in no such folder and the Recycle Bin takes
+  no such file, and tests in `%TEMP%` have ordinary paths, so resolve theirs (1.22.0: no file could
+  be deleted, shared or shown in File Explorer, and a terminal's `cmd` ran in `C:\Windows`).
 - A Windows path written into Markdown, a URL or JSON, where `\` before punctuation is an escape
   (1.13.0: `…\Temp\.tmp…`).
 - A file name with a quote, a colon or a trailing dot, which Windows can't have. Make one in a

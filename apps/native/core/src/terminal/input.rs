@@ -377,21 +377,28 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     }
 }
 
-/// Dropped files as typed text, escaped as Terminal.app escapes them: a backslash before every
-/// character a shell would act on and a space after each path. Agents read a pasted path as a
-/// file reference and attach it when it is an image.
+/// Dropped files as typed text, with a space after each path. A path of Windows, on whichever
+/// computer it is dropped, is written as Windows Terminal writes it, in quotes when it holds more
+/// than plain letters. Any other is escaped as Terminal.app escapes it: a backslash before every
+/// character a shell would act on. Agents read a pasted path as a file reference and attach it when
+/// it is an image.
 pub fn reference_text(paths: &[std::path::PathBuf]) -> String {
     let mut text = String::new();
     for path in paths {
-        for character in path.to_string_lossy().chars() {
-            let plain = !character.is_ascii()
-                || character.is_ascii_alphanumeric()
-                || "/._-+:@%,=".contains(character);
-            // A control character would be typed as a key, not read as part of a name.
-            if character.is_ascii_control() {
-                continue;
-            }
-            if !plain {
+        // A control character would be typed as a key, not read as part of a name.
+        let mut path = path.to_string_lossy().into_owned();
+        path.retain(|character| !character.is_ascii_control());
+        if let Some(path) = path_of_windows(&path) {
+            let quote = if path.chars().all(|one| one == '\\' || is_plain(one)) {
+                ""
+            } else {
+                "\""
+            };
+            text.extend([quote, &path, quote, " "]);
+            continue;
+        }
+        for character in path.chars() {
+            if character != '/' && !is_plain(character) {
                 text.push('\\');
             }
             text.push(character);
@@ -399,6 +406,22 @@ pub fn reference_text(paths: &[std::path::PathBuf]) -> String {
         text.push(' ');
     }
     text
+}
+
+/// Whether no shell acts on `character` in a word.
+fn is_plain(character: char) -> bool {
+    !character.is_ascii() || character.is_ascii_alphanumeric() || "._-+:@%,=".contains(character)
+}
+
+/// `path` as people write it, when it is one of Windows: from a drive's letter or another
+/// computer's name, with `/` between its names when it was told by a computer it is on
+/// (`remote::service::told_path`).
+fn path_of_windows(path: &str) -> Option<String> {
+    let from_letter =
+        matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
+    let is_one = from_letter || path.starts_with(r"\\") || path.starts_with("//?/");
+    let turned = is_one.then(|| path.replace('/', r"\"))?;
+    Some(northroom_bridge::plainly(&turned).unwrap_or(turned))
 }
 
 /// The cell under a point in the view's pixels from the grid's top left, kept inside the grid,
@@ -717,6 +740,16 @@ mod tests {
             "/tmp/ab "
         );
         assert_eq!(reference_text(&[]), "");
+        let windows = [
+            r"\\?\C:\Users\a\Plan.md",
+            "//?/C:/Users/a/My Plan.md",
+            r"\\server\share\1.png",
+            r"C:\a\it's.png",
+        ];
+        assert_eq!(
+            reference_text(&windows.map(PathBuf::from)),
+            r#"C:\Users\a\Plan.md "C:\Users\a\My Plan.md" \\server\share\1.png "C:\a\it's.png" "#
+        );
     }
 
     #[test]

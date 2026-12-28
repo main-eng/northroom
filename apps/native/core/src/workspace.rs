@@ -66,6 +66,7 @@ fn refusal_naming(key: Key, name: impl Into<String>) -> DriveError {
 }
 
 fn io_error(action: &str, path: &Path, cause: &io::Error) -> DriveError {
+    let path = northroom_bridge::plain(path);
     DriveError::Failed(format!("{action} {}: {cause}", path.display()))
 }
 

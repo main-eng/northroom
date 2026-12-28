@@ -27,11 +27,11 @@ pub fn carry_out(
         NrEffect::OpenAddress => cx.open_url(&said.text),
         NrEffect::CheckForUpdates => crate::updates::request(true, cx),
         NrEffect::ChooseDrive => choose_drive(window, cx),
-        NrEffect::OpenWithSystem => cx.open_with_system(Path::new(&said.text)),
+        NrEffect::OpenWithSystem => open_elsewhere(&said.text, cx),
         NrEffect::OpenDiagnosticLogs => {
             let folder = kit::core::text(&nr_log_directory());
             if !folder.is_empty() {
-                cx.open_with_system(std::path::Path::new(&folder));
+                open_elsewhere(&folder, cx);
             }
         }
         // A check never steals focus from the user's app.
@@ -233,5 +233,5 @@ pub fn import_files(
 /// Opens a file the window can't show in its default app (`nr_take_opened_elsewhere`). Checks
 /// never reach this; the core logs to `NR_OPEN_LOG` instead.
 pub fn open_elsewhere(path: &str, cx: &gpui::App) {
-    cx.open_with_system(std::path::Path::new(path));
+    cx.open_with_system(&northroom_core::paths::plain(Path::new(path)));
 }

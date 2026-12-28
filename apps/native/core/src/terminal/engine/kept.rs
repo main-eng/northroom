@@ -95,7 +95,7 @@ fn order(keep: &Keep, launch: &Launch, area: TextArea) -> Order {
         socket: keep.socket.clone(),
         columns: u16::try_from(area.grid.columns).unwrap_or(u16::MAX),
         lines: u16::try_from(area.grid.lines).unwrap_or(u16::MAX),
-        folder: launch.cwd.clone(),
+        folder: launch.starts_in(),
         program: super::program_of(launch)
             .into_iter()
             .map(Into::into)

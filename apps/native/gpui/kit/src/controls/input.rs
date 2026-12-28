@@ -1803,7 +1803,12 @@ mod tests {
         assert_eq!(lines, 5);
         // Two lines show of five: the caret's, the last, is the lower one.
         assert_eq!(caret_top(cx), 50.0);
-        cx.simulate_keystrokes("cmd-up");
+        // ⌘↑, and Ctrl+Home off a Mac.
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-up"
+        } else {
+            "cmd-home"
+        });
         assert_eq!(caret_top(cx), 30.0, "back at the first line, at the top");
         // The wheel scrolls down a line without moving the caret, which is now above the top.
         cx.simulate_event(ScrollEvent {

@@ -73,24 +73,16 @@ fn open_reader(path: &str, process_video: bool) -> MediaResult<IMFSourceReader> 
                 .SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)
                 .map_err(failed("ask for video processing"))?;
         }
+        // It reads a path as a URL and takes the `\\?\` of a resolved one for a server's name.
+        let plain = northroom_bridge::plainly(path);
+        let named = HSTRING::from(plain.as_deref().unwrap_or(path));
         let reader =
-            MFCreateSourceReaderFromURL(&HSTRING::from(plain_path(path).as_ref()), &attributes)
-                .map_err(failed("open the file"))?;
+            MFCreateSourceReaderFromURL(&named, &attributes).map_err(failed("open the file"))?;
         reader
             .SetStreamSelection(ALL_STREAMS, false)
             .map_err(failed("deselect the streams"))?;
         Ok(reader)
     }
-}
-
-/// `path` without the verbatim prefix of a canonical Windows path (`\\?\D:\...`,
-/// `\\?\UNC\server\...`). Media Foundation reads a path as a URL and takes `\\?\` for a server
-/// name.
-fn plain_path(path: &str) -> std::borrow::Cow<'_, str> {
-    if let Some(shared) = path.strip_prefix(r"\\?\UNC\") {
-        return format!(r"\\{shared}").into();
-    }
-    path.strip_prefix(r"\\?\").unwrap_or(path).into()
 }
 
 /// Selects the first stream of `stream` (a `FIRST_*` index) and returns its stored type; `None`
@@ -363,16 +355,6 @@ pub fn still(path: &str, seconds: f64, max_pixels: u32) -> MediaResult<Still> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn verbatim_paths_are_read_as_plain_ones() {
-        assert_eq!(plain_path(r"\\?\D:\a\clip.mp4"), r"D:\a\clip.mp4");
-        assert_eq!(
-            plain_path(r"\\?\UNC\server\share\clip.mp4"),
-            r"\\server\share\clip.mp4"
-        );
-        assert_eq!(plain_path(r"C:\clip.mp4"), r"C:\clip.mp4");
-    }
 
     #[test]
     fn subtypes_are_named_as_on_a_mac() {

@@ -124,18 +124,20 @@ pub(crate) fn random(bytes: &mut [u8]) -> std::io::Result<()> {
 /// `path` as the system resolves it, or as it is when it can't be. On Windows without the `\\?\`
 /// the system puts before it, which few programs read and nobody writes.
 pub fn resolved(path: &Path) -> PathBuf {
-    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_owned());
-    if cfg!(windows) {
-        if let Some(plain) = resolved.to_str().and_then(plainly) {
-            return plain.into();
-        }
-    }
-    resolved
+    plain(&path.canonicalize().unwrap_or_else(|_| path.to_owned()))
 }
 
-/// The Windows path `resolved` without its `\\?\`; `None` for one that means something else
-/// without it.
-fn plainly(resolved: &str) -> Option<String> {
+/// `path` as it is told to another program or to the system: on Windows without the `\\?\` of a
+/// path the system resolved. `cmd` works in no such folder, and the shell's own calls and many
+/// programs find no such file.
+pub fn plain(path: &Path) -> PathBuf {
+    let plain = cfg!(windows).then(|| path.to_str().and_then(plainly));
+    plain.flatten().map_or_else(|| path.to_owned(), Into::into)
+}
+
+/// The Windows path `resolved` without its `\\?\`; `None` for one that has none, or that means
+/// something else without it.
+pub fn plainly(resolved: &str) -> Option<String> {
     let after = resolved.strip_prefix(r"\\?\")?;
     if let Some(share) = after.strip_prefix(r"UNC\") {
         return Some(format!(r"\\{share}"));

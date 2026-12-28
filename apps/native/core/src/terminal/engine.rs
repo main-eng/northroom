@@ -1156,7 +1156,7 @@ fn process_options(launch: &Launch) -> tty::Options {
     let arguments = program.split_off(1);
     tty::Options {
         shell: Some(tty::Shell::new(program.remove(0), arguments)),
-        working_directory: Some(launch.cwd.clone()),
+        working_directory: Some(launch.starts_in()),
         drain_on_exit: false,
         env: std::collections::HashMap::new(),
     }
@@ -1171,7 +1171,7 @@ fn process_options(launch: &Launch) -> tty::Options {
     let arguments = program.split_off(1);
     tty::Options {
         shell: Some(tty::Shell::new(program.remove(0), arguments)),
-        working_directory: Some(launch.cwd.clone()),
+        working_directory: Some(launch.starts_in()),
         drain_on_exit: false,
         env: launch.env.iter().cloned().collect(),
         escape_args: true,

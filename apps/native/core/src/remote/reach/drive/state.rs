@@ -82,6 +82,12 @@ struct Ledger {
     only_in_trash: BTreeSet<String>,
 }
 
+/// `there` without what a Windows computer resolves its paths with. It says where its drive is that
+/// way, and what works there names a file as people do.
+fn unresolved(there: &str) -> &str {
+    there.strip_prefix("//?/").unwrap_or(there)
+}
+
 /// What stands at a path here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Here {
@@ -307,7 +313,7 @@ impl Places {
     /// until that computer said where its drive is: what is in it can't be told from the rest.
     pub fn here(&self, there: &str) -> Option<PathBuf> {
         let at = self.at.as_deref()?.trim_end_matches('/');
-        let inside = there.strip_prefix(at);
+        let inside = unresolved(there).strip_prefix(unresolved(at));
         let inside = inside.filter(|rest| rest.is_empty() || rest.starts_with('/'));
         let (folder, rest) = match inside {
             Some(rest) => (DRIVE, rest),
