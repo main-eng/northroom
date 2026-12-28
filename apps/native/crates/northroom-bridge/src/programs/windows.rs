@@ -55,7 +55,7 @@ struct Family(Vec<Process>);
 
 impl Family {
     fn of(root: u32) -> Self {
-        Self(vec![Process::numbered(root)])
+        Self(vec![Process::numbered(root, now())])
     }
 
     /// Ends those that share this program's console. Whether any was still there, or may yet join.
@@ -81,8 +81,10 @@ impl Family {
             let by_it = listed.iter().filter(|(_, by)| *by == parent.id);
             let started: Vec<Process> = by_it
                 .filter(|(id, _)| self.0.iter().all(|one| one.id != *id))
-                .map(|(id, _)| Process::numbered(*id))
-                .filter(|one| one.began_after(parent))
+                .map(|(id, _)| Process::numbered(*id, parent.began))
+                // A number is used again once its process has gone, so one that began before what
+                // is said to have started it is not its.
+                .filter(|one| one.began >= parent.began)
                 .collect();
             self.0.extend(started);
             at += 1;
@@ -97,31 +99,27 @@ struct Process {
     id: u32,
     /// `None` when it had gone or is not the person's.
     held: Option<OwnedHandle>,
-    began: Option<u64>,
+    /// In the system's ticks. When the system does not say, the earliest it can have been.
+    began: u64,
 }
 
 impl Process {
-    fn numbered(id: u32) -> Self {
+    /// The process `id`, taken to have begun at `earliest` when it can't be asked. Windows' own
+    /// can't be, and those that started them have long gone, so a new program may be given the
+    /// number of one. Everything that runs comes from Windows' own, and only that it began before
+    /// the new program tells that it is not the new one's.
+    fn numbered(id: u32, earliest: u64) -> Self {
         let held = opened(id);
-        let began = held.as_ref().and_then(began);
+        let began = held.as_ref().and_then(began).unwrap_or(earliest);
         Self { id, held, began }
-    }
-
-    /// Whether it began after `other`, as far as is known. A number is used again once its process
-    /// has gone, so one that began before what is said to have started it is not its.
-    fn began_after(&self, other: &Self) -> bool {
-        let both = other.began.zip(self.began);
-        both.is_none_or(|(other, own)| own >= other)
     }
 
     /// Whether it began so lately that it may not have joined the console yet.
     fn is_new(&self) -> bool {
-        // SAFETY: the system says the time, and touches no memory of this program's.
-        let now = ticks(unsafe { GetSystemTimeAsFileTime() });
-        self.began.is_some_and(|began| {
-            let ago = now.saturating_sub(began).saturating_mul(TICK_NANOSECONDS);
-            Duration::from_nanos(ago) < JOINS_WITHIN
-        })
+        let ago = now()
+            .saturating_sub(self.began)
+            .saturating_mul(TICK_NANOSECONDS);
+        Duration::from_nanos(ago) < JOINS_WITHIN
     }
 
     fn goes_on(&self) -> bool {
@@ -204,6 +202,11 @@ fn began(process: &OwnedHandle) -> Option<u64> {
     Some(ticks(began))
 }
 
+fn now() -> u64 {
+    // SAFETY: the system says the time, and touches no memory of this program's.
+    ticks(unsafe { GetSystemTimeAsFileTime() })
+}
+
 fn ticks(time: FILETIME) -> u64 {
     u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)
 }
@@ -212,6 +215,35 @@ fn ticks(time: FILETIME) -> u64 {
 mod tests {
     use super::*;
     use std::process::{Command, Stdio};
+
+    #[test]
+    fn a_number_used_again_brings_nothing_its_last_process_started() {
+        // Windows' own first processes were started by ones that have gone. A program that has just
+        // been given such a number started none of them, nor what they started: every program.
+        let listed = processes();
+        let goes_on = |id: u32| listed.iter().any(|(one, _)| *one == id);
+        let gone = listed.iter().map(|(_, by)| *by).filter(|by| !goes_on(*by));
+        let mut others = 0;
+        for id in gone.collect::<std::collections::BTreeSet<_>>() {
+            let began = now();
+            let root = Process {
+                id,
+                held: None,
+                began,
+            };
+            let mut family = Family(vec![root]);
+            while family.finds_more() {}
+            others += family.0.len() - 1;
+            for one in &family.0 {
+                let asked = one.held.as_ref().and_then(super::began);
+                assert!(asked.is_none_or(|asked| asked >= began), "{}", one.id);
+            }
+        }
+        assert!(
+            others > 0,
+            "Windows' own are among them, and can't be asked"
+        );
+    }
 
     #[test]
     fn what_a_program_started_ends_with_it() {
