@@ -295,7 +295,7 @@ wait_installed() {
   sleep 2
 }
 cleanup() {
-  kill "$server" 2>/dev/null || true
+  if [ "$platform" = windows ]; then windows_end "$server"; else kill "$server" 2>/dev/null || true; fi
   [ -n "$relaunched" ] && kill "$relaunched" 2>/dev/null || true
   if [ "$platform" = windows ]; then
     # Stop what the setups started and remove the check's certificates.

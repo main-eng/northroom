@@ -37,5 +37,11 @@ fi
 "$app" >/dev/null 2>"$log" &
 started=$!
 sleep "$seconds"
-kill "$started" 2>/dev/null || true
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    # shellcheck source=windows/tools.sh
+    . "$here/scripts/windows/tools.sh"
+    windows_end "$started" ;;
+  *) kill "$started" 2>/dev/null || true ;;
+esac
 wait "$started" 2>/dev/null || true

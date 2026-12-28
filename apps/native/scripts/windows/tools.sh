@@ -33,6 +33,14 @@ windows_run() {
   MSYS2_ARG_CONV_EXCL='*' "$@"
 }
 
+# Ends the program this shell started as <pid>, and nothing else. Git Bash's `kill` also ends every
+# process whose parent had the program's number. Windows gives the number of a process that has gone
+# to another, so that can be one of the system's own (winlogon's: the job could not go on).
+windows_end() {
+  number=$(cat "/proc/$1/winpid" 2>/dev/null) || return 0
+  windows_run taskkill /F /PID "$number" >/dev/null 2>&1 || true
+}
+
 # Signs <file ...> with the user-store certificate whose SHA-1 thumbprint is NR_SIGN_IDENTITY
 # (hardware token certificates appear there too), using SHA-256 and an RFC 3161 timestamp from
 # NR_SIGN_TIMESTAMP unless it is empty. NR_SIGN_ALSO appends a second signature (`/as`) so the
