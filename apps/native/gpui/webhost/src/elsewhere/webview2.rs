@@ -4,12 +4,13 @@
 //! environment and answered through the core (`files`). Every other request is refused with a
 //! 403 before it leaves. Below that, the whole browser's network is closed: traffic those
 //! requests do not cover (WebSockets, WebRTC) goes to a dead proxy and no name resolves. The core
-//! decides navigations, downloads and new windows. Pictures are WebView2 previews, and input is
-//! posted to the window the browser draws the page in.
+//! decides navigations, downloads and new windows. Pictures are WebView2 previews, and input goes
+//! through the browser's own protocol (`protocol`).
 
 use super::files::Files;
 use super::pages::{Said, Setup, bridge_script};
-use super::{Button, Input, Modifiers, Opened, WebEvent};
+use super::protocol::{HANDED_OVER, HANDS_OVER_DRAGS, Pointer};
+use super::{Input, Opened, WebEvent};
 use crate::core::{self, HostError, Reply};
 use crate::picture::Picture;
 use crate::run::{Once, Promise, promise};
@@ -25,32 +26,24 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2ExecuteScriptResult, ICoreWebView2WebResourceRequestedEventArgs,
 };
 use webview2_com::{
-    AddScriptToExecuteOnDocumentCreatedCompletedHandler, CapturePreviewCompletedHandler,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    CallDevToolsProtocolMethodCompletedHandler, CapturePreviewCompletedHandler,
     CoreWebView2CustomSchemeRegistration, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DownloadStartingEventHandler, ExecuteScriptWithResultCompletedHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler,
-    WebResourceRequestedEventHandler, take_pwstr,
+    DevToolsProtocolEventReceivedEventHandler, DownloadStartingEventHandler,
+    ExecuteScriptWithResultCompletedHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, CoInitializeEx, IStream, STREAM_SEEK_SET,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME,
-    VK_INSERT, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE,
-    VK_TAB, VK_UP,
-};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, EnumChildWindows, GetClassNameW, PostMessageW,
-    RegisterClassW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos,
-    ShowWindow, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos, ShowWindow, WNDCLASSW,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{BOOL, Interface, PCWSTR, PWSTR, w};
@@ -186,6 +179,7 @@ pub(crate) struct Engine {
     view: ICoreWebView2,
     window: HWND,
     handler: Rc<Handler>,
+    pointer: RefCell<Pointer>,
     closed: Cell<bool>,
     _opened: Opened,
 }
@@ -352,6 +346,7 @@ impl Engine {
             view,
             window,
             handler: Rc::new(handler),
+            pointer: RefCell::default(),
             closed: Cell::new(false),
             _opened: Opened::new(),
         });
@@ -475,6 +470,7 @@ impl Engine {
         self.listen_for_loads(&weak)?;
         self.listen_for_messages(&weak)?;
         self.listen_for_crashes(&weak)?;
+        self.listen_for_drags(&weak)?;
         self.refuse_new_windows()?;
         self.refuse_downloads(&weak)
     }
@@ -591,6 +587,30 @@ impl Engine {
                 &mut token,
             )
         }
+    }
+
+    /// Has what is dragged in the page handed over, and takes it (`protocol`).
+    fn listen_for_drags(&self, weak: &Weak<Self>) -> windows::core::Result<()> {
+        let mut token = 0_i64;
+        let engine = weak.clone();
+        let (said, (method, told)) = (wide(HANDED_OVER), HANDS_OVER_DRAGS);
+        // SAFETY: plain WebView2 calls on the main thread, with a live string and handler.
+        unsafe {
+            self.view
+                .GetDevToolsProtocolEventReceiver(PCWSTR(said.as_ptr()))?
+                .add_DevToolsProtocolEventReceived(
+                    &DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
+                        if let (Some(engine), Some(args)) = (engine.upgrade(), args) {
+                            let said = address_of(|text| args.ParameterObjectAsJson(text));
+                            engine.pointer.borrow_mut().handed_over(&said);
+                            engine.tell_page();
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                )?;
+        }
+        self.call(method, told, || ())
     }
 
     /// Pages open no windows, as on a Mac.
@@ -789,67 +809,54 @@ impl Engine {
         }
     }
 
-    /// Finds the child window the browser draws the page in and reads input from.
-    fn page_window(&self) -> Option<HWND> {
-        struct Found(Option<HWND>);
-        unsafe extern "system" fn look(window: HWND, found: LPARAM) -> BOOL {
-            let mut name = [0_u16; 64];
-            // SAFETY: a live window and a buffer of the size given; `found` is the `Found`
-            // below, alive through the enumeration.
-            unsafe {
-                let length = GetClassNameW(window, &mut name) as usize;
-                if String::from_utf16_lossy(&name[..length]) == "Chrome_RenderWidgetHostHWND" {
-                    (*(found.0 as *mut Found)).0 = Some(window);
-                    return BOOL(0);
-                }
-            }
-            BOOL(1)
-        }
-        let mut found = Found(None);
-        // SAFETY: enumerates the stage window's children with `look`, which writes `found`.
-        unsafe {
-            let _ = EnumChildWindows(
-                Some(self.window),
-                Some(look),
-                LPARAM(&mut found as *mut Found as isize),
-            );
-        }
-        found.0
+    /// Gives the page what the person does over it (`protocol`).
+    pub fn input(self: &Rc<Self>, input: &Input) {
+        self.pointer.borrow_mut().add(input);
+        self.tell_page();
     }
 
-    /// Posts user input to the window the browser reads input from.
-    pub fn input(&self, input: &Input) {
-        let Some(window) = self.page_window() else {
+    /// Makes the next call there is for the page's input, and the one after it once it is done.
+    fn tell_page(self: &Rc<Self>) {
+        let Some((method, told)) = self.pointer.borrow_mut().next() else {
             return;
         };
-        let page = PageWindow(window);
-        match input {
-            Input::Press {
-                x,
-                y,
-                button,
-                clicks,
-            } => page.post(
-                press_message(*button, *clicks),
-                held_flag(Some(*button)),
-                client_point(*x, *y),
-            ),
-            Input::Release { x, y, button } => {
-                page.post(release_message(*button), 0, client_point(*x, *y));
+        let engine = Rc::downgrade(self);
+        let asked = self.call(method, &told.to_string(), move || {
+            if let Some(engine) = engine.upgrade() {
+                engine.pointer.borrow_mut().answered();
+                engine.tell_page();
             }
-            Input::Move { x, y, held } => {
-                page.post(WM_MOUSEMOVE, held_flag(*held), client_point(*x, *y));
-            }
-            Input::Scroll { x, y, dx, dy } => page.scroll(*x, *y, *dx, *dy),
-            Input::Key {
-                key,
-                text,
-                modifiers,
-            } => page.key_down(key, text.as_deref(), *modifiers),
-            Input::KeyUp { key, modifiers } => page.key_up(key, *modifiers),
-            Input::Text(text) => page.type_text(text),
-            Input::Focus(true) => page.post(WM_SETFOCUS, 0, LPARAM(0)),
-            Input::Focus(false) => page.post(WM_KILLFOCUS, 0, LPARAM(0)),
+        });
+        if let Err(error) = asked {
+            eprintln!("html\t{method} was not taken: {}", error.message());
+            self.pointer.borrow_mut().answered();
+        }
+    }
+
+    /// Calls `method` of the browser's own protocol, `told` the JSON it takes. `done` hears that
+    /// it is, well or not.
+    fn call(
+        &self,
+        method: &'static str,
+        told: &str,
+        done: impl FnOnce() + 'static,
+    ) -> windows::core::Result<()> {
+        let handler =
+            CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, said| {
+                if let Err(error) = result {
+                    eprintln!("html\t{method} failed: {} {said}", error.message());
+                }
+                done();
+                Ok(())
+            }));
+        let (name, told) = (wide(method), wide(told));
+        // SAFETY: a plain WebView2 call on the main thread with live strings and handler.
+        unsafe {
+            self.view.CallDevToolsProtocolMethod(
+                PCWSTR(name.as_ptr()),
+                PCWSTR(told.as_ptr()),
+                &handler,
+            )
         }
     }
 
@@ -870,155 +877,6 @@ impl Drop for Engine {
     fn drop(&mut self) {
         self.close();
     }
-}
-
-/// The window the browser draws the page in and reads input from.
-struct PageWindow(HWND);
-
-impl PageWindow {
-    fn post(&self, message: u32, wparam: usize, lparam: LPARAM) {
-        // SAFETY: a message posted to a live window.
-        let _ = unsafe { PostMessageW(Some(self.0), message, WPARAM(wparam), lparam) };
-    }
-
-    /// Posts a wheel scroll of `dx`, `dy` px at window point `x`, `y`.
-    fn scroll(&self, x: f64, y: f64, dx: f64, dy: f64) {
-        // Wheel messages carry screen coordinates.
-        let mut point = POINT {
-            x: x.round() as i32,
-            y: y.round() as i32,
-        };
-        // SAFETY: a live window and point.
-        let _ = unsafe { ClientToScreen(self.0, &mut point) };
-        let screen = client_point(f64::from(point.x), f64::from(point.y));
-        // A notch is 120 units, which Chromium scrolls 100 px.
-        let notches = |pixels: f64| ((pixels * 1.2).round() as i32 as i16 as u16) as usize;
-        // Wheel up is positive; horizontally, right is positive.
-        if dy != 0.0 {
-            self.post(WM_MOUSEWHEEL, notches(-dy) << 16, screen);
-        }
-        if dx != 0.0 {
-            self.post(WM_MOUSEHWHEEL, notches(dx) << 16, screen);
-        }
-    }
-
-    /// Posts modifier key-downs, then the key, then its text (none while Control or Alt is held).
-    fn key_down(&self, key: &str, text: Option<&str>, modifiers: Modifiers) {
-        for virtual_key in modifier_keys(modifiers) {
-            self.post(WM_KEYDOWN, virtual_key.0 as usize, LPARAM(1));
-        }
-        if let Some(virtual_key) = virtual_key(key) {
-            let message = if modifiers.alt {
-                WM_SYSKEYDOWN
-            } else {
-                WM_KEYDOWN
-            };
-            self.post(message, virtual_key.0 as usize, LPARAM(1));
-        }
-        let typed = text.filter(|_| !modifiers.control && !modifiers.alt);
-        self.type_text(typed.unwrap_or_default());
-    }
-
-    /// Posts the key-up, then the modifier key-ups.
-    fn key_up(&self, key: &str, modifiers: Modifiers) {
-        // Repeat count 1, previous state down, transition up.
-        let released = LPARAM(0xC000_0001_u32 as isize);
-        if let Some(virtual_key) = virtual_key(key) {
-            let message = if modifiers.alt { WM_SYSKEYUP } else { WM_KEYUP };
-            self.post(message, virtual_key.0 as usize, released);
-        }
-        for virtual_key in modifier_keys(modifiers) {
-            self.post(WM_KEYUP, virtual_key.0 as usize, released);
-        }
-    }
-
-    fn type_text(&self, text: &str) {
-        for unit in text.encode_utf16() {
-            self.post(WM_CHAR, usize::from(unit), LPARAM(1));
-        }
-    }
-}
-
-/// The press message for `button`; the left button's second click is a double click.
-fn press_message(button: Button, clicks: u32) -> u32 {
-    match (button, clicks >= 2) {
-        (Button::Left, true) => WM_LBUTTONDBLCLK,
-        (Button::Left, false) => WM_LBUTTONDOWN,
-        (Button::Middle, _) => WM_MBUTTONDOWN,
-        (Button::Right, _) => WM_RBUTTONDOWN,
-    }
-}
-
-/// The release message for `button`.
-fn release_message(button: Button) -> u32 {
-    match button {
-        Button::Left => WM_LBUTTONUP,
-        Button::Middle => WM_MBUTTONUP,
-        Button::Right => WM_RBUTTONUP,
-    }
-}
-
-/// Packs a window point into a mouse message's `lParam`.
-fn client_point(x: f64, y: f64) -> LPARAM {
-    let (x, y) = (x.round() as i32, y.round() as i32);
-    LPARAM(((y & 0xFFFF) << 16 | (x & 0xFFFF)) as isize)
-}
-
-/// The `MK_` flag for a held button, for a mouse message's `wParam`.
-fn held_flag(button: Option<Button>) -> usize {
-    match button {
-        Some(Button::Left) => 0x0001,
-        Some(Button::Right) => 0x0002,
-        Some(Button::Middle) => 0x0010,
-        None => 0,
-    }
-}
-
-/// The held modifiers as virtual keys.
-fn modifier_keys(modifiers: Modifiers) -> Vec<VIRTUAL_KEY> {
-    [
-        (modifiers.shift, VK_SHIFT),
-        (modifiers.control, VK_CONTROL),
-        (modifiers.alt, VK_MENU),
-    ]
-    .into_iter()
-    .filter(|(held, _)| *held)
-    .map(|(_, key)| key)
-    .collect()
-}
-
-/// The virtual key for a GPUI key name.
-fn virtual_key(key: &str) -> Option<VIRTUAL_KEY> {
-    Some(match key {
-        "enter" => VK_RETURN,
-        "backspace" => VK_BACK,
-        "tab" => VK_TAB,
-        "escape" => VK_ESCAPE,
-        "space" => VK_SPACE,
-        "left" => VK_LEFT,
-        "right" => VK_RIGHT,
-        "up" => VK_UP,
-        "down" => VK_DOWN,
-        "home" => VK_HOME,
-        "end" => VK_END,
-        "pageup" => VK_PRIOR,
-        "pagedown" => VK_NEXT,
-        "delete" => VK_DELETE,
-        "insert" => VK_INSERT,
-        _ => {
-            let mut characters = key.chars();
-            let first = characters.next()?;
-            if let Some(number) = key.strip_prefix('f').and_then(|n| n.parse::<u16>().ok())
-                && (1..=24).contains(&number)
-            {
-                return Some(VIRTUAL_KEY(VK_F1.0 + number - 1));
-            }
-            if characters.next().is_some() || !first.is_ascii_alphanumeric() {
-                return None;
-            }
-            VIRTUAL_KEY(first.to_ascii_uppercase() as u16)
-        }
-    })
 }
 
 #[cfg(test)]
@@ -1042,14 +900,5 @@ mod tests {
         ] {
             assert_eq!(Asked::of(elsewhere), Asked::Elsewhere, "{elsewhere}");
         }
-    }
-
-    #[test]
-    fn keys_are_the_virtual_keys_windows_names() {
-        assert_eq!(virtual_key("a"), Some(VIRTUAL_KEY(b'A'.into())));
-        assert_eq!(virtual_key("7"), Some(VIRTUAL_KEY(b'7'.into())));
-        assert_eq!(virtual_key("enter"), Some(VK_RETURN));
-        assert_eq!(virtual_key("f5"), Some(VIRTUAL_KEY(VK_F1.0 + 4)));
-        assert_eq!(virtual_key("é"), None);
     }
 }

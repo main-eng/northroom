@@ -7,6 +7,8 @@
 mod files;
 mod pages;
 mod pictures;
+#[cfg(target_os = "windows")]
+mod protocol;
 
 #[cfg(target_os = "windows")]
 #[path = "webview2.rs"]

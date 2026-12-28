@@ -284,8 +284,8 @@ pub fn doing_of(title: &str) -> String {
 }
 
 /// The task a session's program reports, or `None` when its title names no task: empty, only the
-/// program's own name (which the terminal's name or the agent already shows), or a place, as a
-/// shell's title is ("~/drive/Finance", "me@mac:~").
+/// program's own name (which the terminal's name or the agent already shows), or a place
+/// (`is_place`).
 pub fn task_of(session: &Running) -> Option<&str> {
     task_said(&session.doing, &session.name, &session.agent)
 }
@@ -296,10 +296,25 @@ pub fn task_said<'a>(doing: &'a str, name: &str, agent: &str) -> Option<&'a str>
     let said = doing.to_lowercase();
     let only_a_name =
         said.is_empty() || name.to_lowercase().starts_with(&said) || said == agent.to_lowercase();
-    let a_place = doing.starts_with('~')
-        || doing.starts_with('/')
-        || (doing.contains('@') && doing.contains(':'));
-    (!only_a_name && !a_place).then_some(doing)
+    (!only_a_name && !is_place(doing)).then_some(doing)
+}
+
+/// Whether a title is a place, as a shell's is: "~/drive/Finance", "me@mac:~", and on Windows the
+/// shell's own program, after who runs it when that is an administrator, said in the system's
+/// language ("Administrator: C:\Windows\System32\cmd.exe").
+fn is_place(title: &str) -> bool {
+    let on_a_drive = |words: &str| {
+        let [letter, b':', b'\\', ..] = words.as_bytes() else {
+            return false;
+        };
+        letter.is_ascii_alphabetic()
+    };
+    title.starts_with(['~', '/'])
+        || on_a_drive(title)
+        || title
+            .split_once(": ")
+            .is_some_and(|(_, words)| on_a_drive(words))
+        || (title.contains('@') && title.contains(':'))
 }
 
 /// What a session is called wherever it is named, in its row, its tab and a notice: its task when it reports one, else its name (`Running::name`).
@@ -546,6 +561,23 @@ mod tests {
             "Space 02"
         );
         assert_eq!(folder_name(std::path::Path::new("/")), "/");
+    }
+
+    #[test]
+    fn a_shells_place_is_no_task() {
+        let shell = r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe";
+        for place in [
+            "~/drive/Finance",
+            "me@mac:~",
+            shell,
+            &format!("Administrator: {shell}"),
+            &format!("Administrador: {shell}"),
+        ] {
+            assert_eq!(task_said(place, "OpenCode", "OpenCode"), None, "{place}");
+        }
+        for task in ["Budget: 2027", "C: or D:", "Fix the login form"] {
+            assert_eq!(task_said(task, "OpenCode", "OpenCode"), Some(task));
+        }
     }
 
     #[test]

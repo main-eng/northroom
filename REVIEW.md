@@ -91,7 +91,11 @@ The Mac a review runs on never runs this code.
   (1.13.0: `…\Temp\.tmp…`).
 - A file name with a quote, a colon or a trailing dot, which Windows can't have. Make one in a
   test only where it can exist (1.6.1).
-- Windows' hidden mark and dot-names are different rules (1.10.0: AppData).
+- Windows hides by a mark and the other systems by a dot: the tree and search leave out both, by one
+  rule (`workspace::is_listed`; 1.10.0: AppData, 1.22.0: Documents' `desktop.ini`).
+- An event given to another program's window on Windows. A window of another process inside ours
+  shares its input with ours, so a press posted to it takes the pointer and the keys from the app
+  (1.22.0: a widget was picked up and never moved).
 - Windows' read-only mark on a folder says that it has an icon of its own, not that nothing can be
   written there: Documents, Desktop and Downloads have it on every PC (1.22.0: none of them could be
   the drive).

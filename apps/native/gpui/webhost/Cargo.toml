@@ -15,6 +15,11 @@ path = "src/lib.rs"
 name = "clear_page"
 harness = false
 
+# The same, for what a person does over a page.
+[[test]]
+name = "used_page"
+harness = false
+
 [dependencies]
 northroom-core.workspace = true
 serde = { version = "1", features = ["derive"] }
@@ -122,10 +127,12 @@ windows = { version = "0.62", features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_LibraryLoader",
-    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# For a check that presses on a page: which window has the keys and the pointer.
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_UI_Input_KeyboardAndMouse"] }
 
 # Linux: WebKitGTK (webkit2gtk-4.1, GTK 3) through gtk-rs (MIT). The web view lives in a window
 # that is never shown and runs on the main thread's GLib loop.
