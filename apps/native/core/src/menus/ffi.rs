@@ -377,9 +377,35 @@ fn edit_shortcuts() -> Effect {
     let listed = shortcuts::set().listed(&mut menu_bar());
     let keys = [(shortcuts::KEYS, serde_json::Value::Object(listed))];
     match crate::settings::file::write_keys(&file, keys) {
-        Ok(()) => Effect::OpenWithSystem(file),
+        Ok(()) => edit(file),
         Err(why) => Effect::Toast(menus::update_failed(language()), why.to_string()),
     }
+}
+
+/// The program that edits plain text on this system, and what it is told before the file. A
+/// file's own kind leads elsewhere: JSON opens Xcode on a Mac that has it, Visual Studio on
+/// Windows, and nothing on a new PC. On Linux JSON is a kind of text.
+const TEXT_EDITOR: Option<(&str, &[&str])> = if cfg!(target_os = "macos") {
+    Some(("/usr/bin/open", &["-t"]))
+} else if cfg!(windows) {
+    Some(("notepad.exe", &[]))
+} else {
+    None
+};
+
+/// Opens `file` for the person to edit as text.
+fn edit(file: PathBuf) -> Effect {
+    let started = TEXT_EDITOR.map(|(program, told)| {
+        let mut editor = std::process::Command::new(program);
+        editor.args(told).arg(northroom_bridge::plain(&file));
+        editor.spawn()
+    });
+    let Some(Ok(mut editor)) = started else {
+        return Effect::OpenWithSystem(file);
+    };
+    // Waited for elsewhere, so that nothing of it is left once it ends.
+    std::thread::spawn(move || editor.wait());
+    Effect::Nothing
 }
 
 /// The tooltip on the menu bar's Northroom icon.

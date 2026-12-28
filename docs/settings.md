@@ -5,8 +5,8 @@ Northroom keeps its settings in one JSON file, for you and your AI to edit:
 - on a Mac and on Linux, `~/.config/northroom/settings.json`
 - on Windows, `%APPDATA%\Northroom\settings.json`
 
-**Keyboard Shortcuts…** in the menu opens it, with every command and its keys written in. Or ask the
-AI in Northroom: "make search Ctrl+P".
+**Keyboard Shortcuts…** in the menu opens it in your text editor, with every command and its keys
+written in. Or ask the AI in Northroom: "make search Ctrl+P".
 
 A change applies as soon as the file is saved. Any key can be left out, and Northroom's own then
 applies. What Northroom does not know is kept as it is. A file that is not valid JSON changes nothing:
