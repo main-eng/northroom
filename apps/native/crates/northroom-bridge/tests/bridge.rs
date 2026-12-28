@@ -78,6 +78,25 @@ fn kept_as(id: &str, set: &str) -> tempfile::TempDir {
     folder
 }
 
+/// Puts the stand-in for Codex's own program on the `PATH` of a bridge that keeps its files in
+/// `kept`, where npm puts the one of the adapter it runs.
+fn has_codex(kept: &Path) {
+    let named = format!("stand-in-codex{}", std::env::consts::EXE_SUFFIX);
+    let codex = stand_in().with_file_name(named);
+    let bin = kept.join("bin");
+    #[cfg(unix)]
+    write_runnable(
+        &bin.join("codex"),
+        &format!("#!/bin/sh\nexec '{}' \"$@\"\n", codex.display()),
+    );
+    #[cfg(windows)]
+    fs::write(
+        bin.join("codex.cmd"),
+        format!("@\"{}\" %*\r\n", codex.display()),
+    )
+    .expect("codex");
+}
+
 /// The file the stand-in says it waits to be signed in to in, by the folder it runs in: the
 /// session's `folder`, or on Windows the one npm starts it in.
 fn signing_in(kept: &Path, folder: &str) -> PathBuf {
@@ -221,6 +240,53 @@ fn said(lines: &[Value]) -> String {
         .iter()
         .filter_map(|line| line.pointer("/got/params/update/content/text")?.as_str())
         .collect()
+}
+
+#[test]
+fn codex_is_called_in_its_conversation_through_its_adapter() {
+    let kept = kept_as("codex-acp", "");
+    has_codex(kept.path());
+    let mut bridge = Running::start(kept.path(), &["codex-acp"]);
+    let conversation = bridge.reported("session=");
+    // Everything the log says of the voice, once it says `last`.
+    let voice = |last: &Value| {
+        let until = std::time::Instant::now() + PATIENCE;
+        loop {
+            let lines = logged(kept.path(), &conversation);
+            let voice = |line: &Value| line.pointer("/note/voice").cloned();
+            let said: Vec<Value> = lines.iter().filter_map(voice).collect();
+            if said.last() == Some(last) {
+                return said;
+            }
+            assert!(std::time::Instant::now() < until, "{last} in {said:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    voice(&json!({ "offers": true }));
+    bridge.order(&Order::Call {
+        id: "c-1".to_owned(),
+        offer: "v=0\r\n".to_owned(),
+    });
+    bridge.reported("activity=working");
+    bridge.reported("activity=finished");
+    voice(&json!({ "said": "Any time." }));
+    bridge.order(&Order::HangUp("c-1".to_owned()));
+    let over = json!({ "call": "c-1", "over": "" });
+    let said = [
+        json!({ "offers": true }),
+        json!({ "call": "c-1", "answer": "answer to v=0\r\n" }),
+        json!({ "you": "Hello" }),
+        json!({ "you": "Thanks" }),
+        json!({ "said": "Any time." }),
+        over.clone(),
+    ];
+    assert_eq!(voice(&over), said);
+    assert_eq!(bridge.end(), 0);
+    // The adapter had the answer to its own request, and none of the bridge's.
+    let folder = if cfg!(windows) { "no-project" } else { "" };
+    let answered = kept.path().join(folder).join("codex-answered");
+    let answered = fs::read_to_string(answered).expect("its answers");
+    assert_eq!(answered.trim(), r#"{"id":1,"result":{}}"#);
 }
 
 #[test]

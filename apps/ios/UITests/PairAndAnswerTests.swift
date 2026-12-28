@@ -3,7 +3,7 @@ import notify
 
 /// Opens the pairing `link` on the phone, as the camera does. A phone that is paired already asks
 /// before it leaves its computer, and is told to.
-@MainActor private func pair(with link: URL, in app: XCUIApplication) {
+@MainActor func pair(with link: URL, in app: XCUIApplication) {
     XCUIDevice.shared.system.open(link)
     let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
     if open.waitForExistence(timeout: 5) { open.tap() }

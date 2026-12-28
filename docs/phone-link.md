@@ -113,6 +113,8 @@ northroom://pair?key=<64 hex>&code=<code>&name=<computer's name>&relay=<relay UR
 | `{"type":"notify","token":"<hex>","sandbox":false,"key":"<64 hex>"}` | Send this device notices while it is not connected (see Notices). With no `token`, send none. Answered with `notifying`. Only for a computer whose `can` lists `notify`. |
 | `{"type":"history","session":"<id>","count":40}` | Ask what was said in a session (see What was said in a session): its newest `count` parts (at most 100), or with `"before":<part>` the ones just before that part, or with `"from":<part>` the ones from that part on. With `"agent":"<id>"`, the log of an agent the session's agent started, which is kept no more (ADR-0026): always answered with a `no-history` that names the same `agent`. Otherwise answered with `history` or `no-history`. Only for a computer whose `can` lists `history`. |
 | `{"type":"hear","session":"<id>","from":51,"count":40}` | Ask what was said in a session as `history` does, and be told each time more is, for the conversation on the device's screen: answered with `history` or `no-history` at once, and again with the last part once it has grown and those after it. One session at a time: it takes the place of the one before, and with no `session` none is heard any more. Takes `grounds` as `history` does. Only for a computer whose `can` lists `hear`. |
+| `{"type":"call","token":"<uuid>","session":"<id>","conversation":"<bridge>","offer":"<sdp>"}` | Call the session's agent by its own voice (see A call). `conversation` is the session's `bridge`. Answered with a `receipt`; what connects the call comes in the `voice` of a `history`. Only for a computer whose `can` lists `call`. |
+| `{"type":"hang-up","token":"<uuid>","session":"<id>","conversation":"<bridge>"}` | End the call `token`. Nothing answers it. |
 | `{"type":"live","file":"<id>"}` | Run an HTML file a `list` gave as a live page whose web view is on the device (see Live pages). Answered with `live`, or `no-live` when it is no HTML file of the drive. Only for a computer whose `can` lists `live`. |
 | `{"type":"fetch","live":"<live>","request":3,"url":"nr://files/a.html","range":"bytes=0-99"}` | Pass a request the live page's web view made, numbered by the device. `range` is its `Range` header, absent when it has none. Answered with `fetched`. |
 | `{"type":"fetch-more","live":"<live>","request":3,"from":1048576}` | Ask for the rest of the body a `fetched` began, from byte `from`. Answered with `fetched`. |
@@ -722,6 +724,22 @@ empty `conversation`.
 A history is the agent's own file, in a form its maker does not document and may change. The
 computer only reads it, passes over what it can't read, and answers `no-history` when it
 reads as nothing, so a device falls back to the terminal.
+
+### A call
+
+An agent whose maker gives it a voice that other programs can use can be called (ADR-0035). Today that
+is Codex, for a person signed in with ChatGPT.
+
+- The first `history` that answers a `hear` has a `voice`, and later ones have it when it changed:
+  `{"offers":true}` when the agent can be called, and once it was called,
+  `{"offers":true,"call":{"id":"<token>","answer":"<sdp>"}}`. A `voice` that is absent is as it was.
+- The device makes a WebRTC offer with one audio track and a data channel named `oai-events`, sends it
+  in a `call`, and takes the `answer` as the other end's. The sound then goes between the device and
+  the agent's maker, not over this link, and goes on while the device is not connected here.
+- A call that is over has `over` in place of the wait: why, or an empty string when it just ended. One
+  the computer never answers is given up by the device (the app waits 25 seconds) with a `hang-up`.
+- A session has one call at a time. Another `call` ends the one before it.
+- What was said aloud is in the conversation's parts, as `you` and `said`.
 
 ## Following a session from another computer
 

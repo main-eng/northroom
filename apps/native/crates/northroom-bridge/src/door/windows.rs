@@ -32,12 +32,12 @@ const BUFFER_BYTES: u32 = 64 * 1024;
 /// How long a way in that others are just using is waited for.
 const BUSY_MOST: Duration = Duration::from_secs(5);
 
-/// What a call comes over.
-pub(super) type Stream = Call;
+/// What a program that came in is spoken to over.
+pub(crate) type Stream = Call;
 
 /// One end of the pipe. What was written to it is read by the other end before it closes: the
 /// system may drop what is still in a pipe that closes.
-pub(super) struct Call(File);
+pub(crate) struct Call(File);
 
 impl io::Read for &Call {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
@@ -72,7 +72,7 @@ impl io::Write for Call {
 }
 
 /// A pipe that is listened at, closed when this is dropped.
-pub(super) struct Door {
+pub(crate) struct Door {
     pub address: PathBuf,
     closed: Arc<AtomicBool>,
 }
@@ -163,7 +163,7 @@ fn connected(pipe: &File) -> windows::core::Result<()> {
     }
 }
 
-pub(super) fn enter(address: &Path) -> io::Result<Stream> {
+pub(crate) fn enter(address: &Path) -> io::Result<Stream> {
     let until = Instant::now() + BUSY_MOST;
     loop {
         // Whoever made the pipe is told who this is, and can do nothing as them.

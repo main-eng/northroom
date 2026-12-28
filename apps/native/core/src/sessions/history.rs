@@ -437,8 +437,32 @@ pub struct Live {
     /// The conversation just opened is being set to what the person last picked
     /// (`northroom_bridge::next`): what the agent says it is set to is about to change.
     pub settles: bool,
+    /// The agent's own voice.
+    pub voice: Voice,
     /// Counts each change to these, so who keeps a copy knows when it is another.
     pub revision: u64,
+}
+
+/// The voice of a conversation's agent (`northroom_bridge::voice`), as a device is told of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Voice {
+    /// The person can call the agent.
+    pub offers: bool,
+    /// The last call.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call: Option<Call>,
+}
+
+/// A call with an agent, by the id its caller gave it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Call {
+    pub id: String,
+    /// What the caller's device connects by, while the call is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    /// Why it is over, once it is: nothing when one of the two ended it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub over: Option<String>,
 }
 
 /// What the conversation's agent said and did.

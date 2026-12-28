@@ -8,6 +8,7 @@
 //! bridge that runs the conversation, through the socket (`Tools::listen`), which asks the app
 //! through the session's terminal and answers with what the app says (`desk`).
 
+use crate::door::{self, Door, Stream};
 use crate::guide;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -15,15 +16,6 @@ use std::path::Path;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::Duration;
-
-#[cfg(unix)]
-mod unix;
-#[cfg(windows)]
-mod windows;
-#[cfg(unix)]
-use unix as system;
-#[cfg(windows)]
-use windows as system;
 
 /// The longest a call may be, in bytes: a tool's name and a few paths.
 const CALL_MOST_BYTES: u64 = 64 * 1024;
@@ -48,7 +40,7 @@ pub struct Call {
 
 /// The way calls come in through, open while this is held: a socket, or on Windows a pipe.
 pub struct Tools {
-    door: system::Door,
+    door: Door,
 }
 
 impl Tools {
@@ -60,7 +52,7 @@ impl Tools {
         called: impl Fn(Call) + Clone + Send + 'static,
     ) -> io::Result<Self> {
         let short: String = name.chars().filter(|c| *c != '-').take(12).collect();
-        let door = system::Door::open(keeps_in, &short, move |stream| {
+        let door = Door::open(keeps_in, &short, move |stream| {
             let called = called.clone();
             thread::spawn(move || drop(pass_on(&stream, called)));
         })?;
@@ -81,7 +73,7 @@ impl Tools {
 }
 
 /// Hands the call that comes over `stream` to `called`, and writes its answer back.
-fn pass_on(mut stream: &system::Stream, called: impl Fn(Call)) -> io::Result<()> {
+fn pass_on(mut stream: &Stream, called: impl Fn(Call)) -> io::Result<()> {
     let mut line = String::new();
     BufReader::new(stream.take(CALL_MOST_BYTES)).read_line(&mut line)?;
     let said: Value = serde_json::from_str(&line)?;
@@ -126,7 +118,7 @@ pub fn serve(socket: &Path) -> i32 {
 /// Asks the bridge at `socket` to do `tool` with what it is given.
 fn ask(socket: &Path, tool: &str, with: &Value) -> Value {
     let asked = || -> io::Result<Value> {
-        let mut stream = system::enter(socket)?;
+        let mut stream = door::enter(socket)?;
         writeln!(stream, "{}", json!({ "tool": tool, "with": with }))?;
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line)?;

@@ -33,10 +33,16 @@ actor StandInComputer {
     private var holds = false
     /// Whether the code of its link was used before.
     private let isSpent: Bool
+    /// How the voice of the agent in its session stands; `nil` where no agent has one.
+    private var voice: [String: Any]?
+    /// What it says of a call it is asked for, beside its id.
+    private let answersCall: [String: Any]
 
-    init(files: [String: File], isSpent: Bool = false) async throws {
+    init(files: [String: File], isSpent: Bool = false, answersCall: [String: Any]? = nil) async throws {
         self.files = files
         self.isSpent = isSpent
+        self.answersCall = answersCall ?? [:]
+        voice = answersCall.map { _ in ["offers": true] }
         let builder = EndpointBuilder()
         builder.applyMinimal()
         try builder.secretKey(bytes: secret)
@@ -107,6 +113,13 @@ actor StandInComputer {
         }
     }
 
+    private var history: [String: Any] {
+        [
+            "type": "history", "session": "s1", "conversation": "c1", "from": 0, "total": 0,
+            "parts": [Any](), "voice": voice ?? [:],
+        ]
+    }
+
     private func answers(to ask: [String: Any]) -> [[String: Any]] {
         let type = ask["type"] as? String ?? ""
         let id = ask["file"] as? String ?? ask["folder"] as? String ?? ask["text"] as? String ?? ""
@@ -117,10 +130,17 @@ actor StandInComputer {
         case "pair" where isSpent: return [["type": "refused", "why": "wrong-code"]]
         case "pair", "hello":
             let shell = ["id": "s1", "name": "zsh", "folder": "Work", "doing": "", "agent": "", "activity": "idle"]
+            let agent = shell.merging(["bridge": "c1", "agent": "codex"]) { $1 }
+            let can = ["write", "change"] + (voice == nil ? [] : ["history", "hear", "call"])
             return [
-                ["type": "welcome", "host": "Stand-in", "can": ["write", "change"]],
-                ["type": "sessions", "sessions": [shell]],
+                ["type": "welcome", "host": "Stand-in", "can": can],
+                ["type": "sessions", "sessions": [voice == nil ? shell : agent]],
             ].dropLast(type == "pair" ? 1 : 0)
+        case "hear" where ask["session"] != nil: return [history]
+        case "call":
+            let token = ask["token"] ?? ""
+            voice?["call"] = answersCall.merging(["id": token]) { $1 }
+            return [["type": "receipt", "token": token, "ok": true], history]
         case "resolve":
             return [["type": "receipt", "token": ask["token"] ?? "", "ok": true, "value": ask["path"] ?? ""]]
         case "list":

@@ -19,5 +19,9 @@
 	<string>A program you set up can ring this phone when something can't wait, even in silent mode.</string>
 	<key>NoticeKeychainGroup</key>
 	<string>$(AppIdentifierPrefix)com.northroom.phone.notices</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 </dict>
 </plist>

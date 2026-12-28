@@ -189,7 +189,7 @@ impl Preparing {
     fn start(&mut self, says: &mut Says) -> Result<(), String> {
         self.close();
         self.starts += 1;
-        let mut child = start::start(&self.listed, &self.keeps_in, &self.folder)?;
+        let mut child = start::start(&self.listed, &self.keeps_in, &self.folder, None)?;
         let (Some(to_agent), Some(from_agent)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(format!("{} could not be started.", self.listed.name));
         };

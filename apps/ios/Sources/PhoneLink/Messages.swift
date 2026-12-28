@@ -65,6 +65,12 @@ public enum Ask: Equatable, Sendable {
     /// then on: for the conversation on screen, one at a time. With no session none is told any
     /// more. Only of a computer whose `can` lists `hear`.
     case hear(session: String?, from: Int? = nil, count: Int = 0, grounds: Grounds? = nil)
+    /// Calls the agent of `session` by its own voice, in `conversation`: `offer` is what the other
+    /// end connects by (WebRTC's SDP). `token` names the call from then on. The answer comes in the
+    /// `voice` of a `history`. Only of a computer whose `can` lists `call`.
+    case call(token: String, session: String, conversation: String, offer: String)
+    /// Ends the call `token`. Nothing answers it.
+    case hangUp(token: String, session: String, conversation: String)
     /// Runs the HTML file `file` as a live page whose web view is on this device. Only of a
     /// computer whose `can` lists `live`.
     case live(file: String)
@@ -203,6 +209,15 @@ public enum Ask: Equatable, Sendable {
             hear["from"] = from
             hear["grounds"] = grounds?.fields
             fields = hear
+        case .call(let token, let session, let conversation, let offer):
+            fields = [
+                "type": "call", "token": token, "session": session, "conversation": conversation,
+                "offer": offer,
+            ]
+        case .hangUp(let token, let session, let conversation):
+            fields = [
+                "type": "hang-up", "token": token, "session": session, "conversation": conversation,
+            ]
         case .live(let file): fields = ["type": "live", "file": file]
         case .fetch(let live, let request, let url, let range):
             var fetch: [String: Any] = ["type": "fetch", "live": live, "request": request, "url": url]
@@ -307,6 +322,29 @@ public struct FormField: Decodable, Equatable, Sendable {
     public var checked: Bool?
     /// The size a text field sets its text at.
     public var size: Double?
+}
+
+/// The voice an agent has of its own, as its maker gives it.
+public struct AgentVoice: Decodable, Equatable, Sendable {
+    /// It can be called.
+    public var offers: Bool
+    /// The last call to it.
+    public var call: Called?
+
+    public init(offers: Bool, call: Called? = nil) { (self.offers, self.call) = (offers, call) }
+
+    public struct Called: Decodable, Equatable, Sendable {
+        /// The token of the `call` that began it.
+        public var id: String
+        /// What this device connects by, once there is one.
+        public var answer: String?
+        /// Set once it is over: why, or nothing when it just ended.
+        public var over: String?
+
+        public init(id: String, answer: String? = nil, over: String? = nil) {
+            (self.id, self.answer, self.over) = (id, answer, over)
+        }
+    }
 }
 
 /// The keys a phone's keyboard lacks.
@@ -996,8 +1034,10 @@ public enum Tell: Equatable, Sendable {
     /// `file` was not as a write said it was, and is kept as it is, which is this.
     case kept(file: String, Stamp)
     /// Parts of what was said in `session`, oldest first, from part `from` of the `total` its
-    /// history holds now, and the conversation they are of.
-    case history(session: String, conversation: String, from: Int, total: Int, [Part])
+    /// history holds now, and the conversation they are of. How its agent's voice stands comes
+    /// with the first a `hear` is answered with, and then when that changed.
+    case history(
+        session: String, conversation: String, from: Int, total: Int, [Part], voice: AgentVoice? = nil)
     /// `session` has no history that can be read: its terminal is what there is to show.
     case noHistory(session: String)
     /// The pages pinned to the computer's Home, in the order it keeps them.
@@ -1097,6 +1137,7 @@ public enum Tell: Equatable, Sendable {
         var conversation: String?
         var total: Int?
         var parts: [Part]?
+        var voice: AgentVoice?
         var live: String?
         var request: Int?
         var status: Int?
@@ -1208,7 +1249,7 @@ public enum Tell: Equatable, Sendable {
         case ("history", let session?, _):
             self = .history(
                 session: session, conversation: wire.conversation ?? "", from: wire.from ?? 0,
-                total: wire.total ?? 0, wire.parts ?? [])
+                total: wire.total ?? 0, wire.parts ?? [], voice: wire.voice)
         case ("no-history", let session?, _): self = .noHistory(session: session)
         case ("listing", _, _):
             guard let folder = wire.folder, let at = wire.at, let part = wire.data else { return nil }

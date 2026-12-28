@@ -12,10 +12,10 @@ mod back;
 mod plans;
 mod steps;
 
-use super::{did, with_names, Command, Earlier, Held, Kind, Leaving, Log, Part, Picture};
+use super::{did, with_names, Call, Command, Earlier, Held, Kind, Leaving, Log, Part, Picture};
 use super::{Limit, Role, Setting, Stands, Value as Offered, LIMIT_NEAR_PERCENT};
+use super::{Voice, SWITCHED_OFF, SWITCHED_ON};
 use super::{STEP_MOST_CHARS, TEXT_MOST_CHARS};
-use super::{SWITCHED_OFF, SWITCHED_ON};
 use crate::sessions::shortened;
 use crate::strings;
 use crate::workspace::{media_of_extension, Media};
@@ -634,10 +634,37 @@ fn noted(note: &Value, held: &mut Held) {
         held.live.revision += 1;
         return;
     }
+    if let Some(voice) = note.get("voice") {
+        return voiced(voice, held);
+    }
     let step = signing_noted(note, held).or_else(|| conversation_noted(note, held));
     if let Some(step) = step {
         did(&mut held.log.parts, step_of(&step));
     }
+}
+
+/// Something of the agent's voice: whether it has one, how a call stands, or what was said aloud,
+/// which is said in the conversation as what is typed there is.
+fn voiced(voice: &Value, held: &mut Held) {
+    if let Some(text) = text_at(voice, "/you") {
+        let (text, pictures) = (text.to_owned(), Vec::new());
+        return said(Part::You { text, pictures }, held);
+    }
+    if let Some(text) = text_at(voice, "/said") {
+        let text = text.to_owned();
+        return held.log.parts.push(Part::Said { text });
+    }
+    let text = |at: &str| text_at(voice, at).map(str::to_owned);
+    if let Some(offers) = voice.get("offers").and_then(Value::as_bool) {
+        held.live.voice.offers = offers;
+    } else if let Some(id) = text("/call") {
+        held.live.voice.call = Some(Call {
+            id,
+            answer: text("/answer"),
+            over: text("/over"),
+        });
+    }
+    held.live.revision += 1;
 }
 
 /// The step a note about signing in or out is: the agent is signing the person in the way
@@ -679,11 +706,12 @@ fn conversation_noted(note: &Value, held: &mut Held) -> Option<String> {
 
 /// A bridge begins, as the session starts and each time it is started again, or ends: its
 /// agent asks nothing. What an earlier bridge's agent asked and was never answered went with
-/// that bridge, as did the turn it was in: asked on, it would be answered to nobody, or to
+/// that bridge, as did a call with it and the turn it was in: asked on, it would be answered to nobody, or to
 /// another request the next agent gave the same number. A conversation the person went to
 /// that its agent never said it opened was not: the next bridge opens the one left.
 fn begun(held: &mut Held) {
-    if !held.live.asks.is_empty() || held.live.settles {
+    let voice = std::mem::take(&mut held.live.voice);
+    if !held.live.asks.is_empty() || held.live.settles || voice != Voice::default() {
         held.live.asks.clear();
         held.live.settles = false;
         held.live.revision += 1;

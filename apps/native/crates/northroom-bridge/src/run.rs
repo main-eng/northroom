@@ -7,6 +7,7 @@ use crate::log::{self, Log};
 use crate::order::Order;
 use crate::sign_in::Program;
 use crate::tools::{Call, Tools};
+use crate::voice::{self, Does, Voice};
 use crate::{attach, next, programs, ready, start, trust, tty};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -110,6 +111,8 @@ enum Event {
     Called(Call),
     /// The agent's program that signs the person in ended: well, or with what went wrong.
     SignedIn(Option<String>),
+    /// Something of the agent's voice.
+    Voice(voice::Line),
     /// Something for the log to say.
     Noted(Value),
     AgentGone,
@@ -219,7 +222,18 @@ fn converse(conversation: &mut Conversation, asked: &Asked) -> Result<i32, Strin
     };
     let log = &mut conversation.log;
     let listed = ready::ready(&conversation.agent, keeps_in, |note| log.note(&note))?;
-    let mut child = start::start(&listed, keeps_in, &conversation.folder)?;
+    let voices = events.clone();
+    let listens = new_id().and_then(|name| {
+        voice::Listening::to(&listed.id, (keeps_in, &name), move |line| {
+            let _ = voices.send(Event::Voice(line));
+        })
+    });
+    // It goes on without a voice, and the log says why.
+    let listens = listens.unwrap_or_else(|why| {
+        log.note(&json!({ "no-voice": why.to_string() }));
+        None
+    });
+    let mut child = start::start(&listed, keeps_in, &conversation.folder, listens.as_ref())?;
     let (Some(to_agent), Some(from_agent)) = (child.stdin.take(), child.stdout.take()) else {
         return Err(format!("{} could not be started.", listed.name));
     };
@@ -264,6 +278,8 @@ fn converse(conversation: &mut Conversation, asked: &Asked) -> Result<i32, Strin
         to_agent,
         failed: None,
         signs_in: Program::of(&listed, keeps_in, &conversation.folder),
+        voice: Voice::default(),
+        to_voice: None,
         events,
     };
     passing.perform(first);
@@ -416,6 +432,9 @@ struct Passing<'a> {
     failed: Option<String>,
     /// The agent's own program, as it is run to sign the person in.
     signs_in: Program,
+    /// The agent's own voice, and the way to what gives it.
+    voice: Voice,
+    to_voice: Option<voice::Stream>,
     /// Where what happens is sent: how that program ended is sent there too.
     events: Sender<Event>,
 }
@@ -444,7 +463,21 @@ impl Passing<'_> {
                     let pictures = self.client.takes_pictures();
                     self.client.say(attach::blocks(&text, &files, pictures))
                 }
-                Event::Told(order) => self.client.told(&order),
+                Event::Told(Order::Call { id, offer }) => {
+                    let does = self.voice.call(&id, &offer);
+                    self.speak(does)
+                }
+                Event::Told(Order::HangUp(id)) => {
+                    let does = self.voice.hang_up(&id);
+                    self.speak(does)
+                }
+                Event::Told(order) => {
+                    let stops = (order == Order::Stop).then(|| self.voice.interrupt());
+                    let mut outs = self.speak(stops.flatten().into_iter().collect());
+                    outs.extend(self.client.told(&order));
+                    outs
+                }
+                Event::Voice(line) => self.voiced(line),
                 Event::SignedIn(wrong) => self.client.ran(wrong.as_deref()),
                 Event::Noted(note) => {
                     self.log.note(&note);
@@ -454,11 +487,55 @@ impl Passing<'_> {
                 Event::AppGone => return false,
             };
             self.perform(outs);
+            self.offer_voice();
             if self.client.failed() {
                 return false;
             }
         }
         false
+    }
+
+    /// Something came of the agent's voice.
+    fn voiced(&mut self, line: voice::Line) -> Vec<Out> {
+        let does = match line {
+            voice::Line::Open(stream) => {
+                self.to_voice = Some(stream);
+                Vec::new()
+            }
+            voice::Line::Said(message) => self.voice.heard(&message, self.client.answers()),
+            voice::Line::Gone => {
+                self.to_voice = None;
+                self.voice.gone()
+            }
+        };
+        self.speak(does)
+    }
+
+    /// Asks whether there is a voice for the conversation that is open, once for each that opens.
+    fn offer_voice(&mut self) {
+        let open = self.client.session().filter(|_| self.to_voice.is_some());
+        if let Some(open) = open.filter(|open| !self.voice.is_of(open)) {
+            let does = self.voice.opened(open);
+            let outs = self.speak(does);
+            self.perform(outs);
+        }
+    }
+
+    /// Does what the agent's voice has the bridge do, and what is left of it for the session.
+    fn speak(&mut self, does: Vec<Does>) -> Vec<Out> {
+        let mut outs = Vec::new();
+        for does in does {
+            match does {
+                Does::Tell(message) => {
+                    // One that can't be told has gone, which its other way says.
+                    let _ = self.to_voice.as_ref().map(|way| voice::tell(way, &message));
+                }
+                Does::Note(note) => self.log.note(&note),
+                Does::Works => outs.extend(self.client.asked_aloud()),
+                Does::Rests => outs.extend(self.client.answered_aloud()),
+            }
+        }
+        outs
     }
 
     /// Asks the app for what one of its own tools was called for, if it is for the app to do.

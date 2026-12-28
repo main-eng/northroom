@@ -4,6 +4,7 @@ use crate::remote::pages::{Drawn, Pages};
 use crate::remote::protocol::{Item, Piece, Stamp, Wrote};
 use crate::remote::service::Ends;
 use crate::remote::tables::Shown;
+use crate::sessions::history::Call;
 use crate::terminal::activity::Activity;
 use crate::terminal::input::Key as Pressable;
 use crate::Relock;
@@ -31,6 +32,8 @@ struct FakeDesk {
     page_files: RefCell<HashMap<String, PathBuf>>,
     /// What was said in every session, and in which conversation, where that is not `said_parts`.
     said: RefCell<Option<(String, Vec<Part>)>>,
+    /// The voice of every session's agent.
+    voice: RefCell<Voice>,
 }
 
 impl FakeDesk {
@@ -163,7 +166,16 @@ impl Desk for FakeDesk {
             from,
             total: all.len(),
             parts: parts.to_vec(),
+            voice: self.voice.borrow().clone(),
         })
+    }
+
+    /// Orders the bridge of the conversation `c1` alone.
+    fn order(&self, session: &str, conversation: &str, line: &str) -> bool {
+        let order = Order::read(line).filter(|_| conversation == "c1");
+        let done = order.map(|order| format!("order {session} {order:?}"));
+        self.done.borrow_mut().extend(done.clone());
+        done.is_some()
     }
 
     fn start(&self, folder: Option<&str>, _command: Option<&str>) -> Option<String> {
@@ -1218,7 +1230,7 @@ fn a_welcome_says_which_newer_messages_this_computer_takes() {
     let told = String::from_utf8(welcome().encoded()).unwrap();
     assert!(told.starts_with(r#"{"type":"welcome","host":"Mac","version":""#));
     assert!(
-        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","charts","models","log","order","lanes","folders","hear","blocks-changed","compose"]}"#)
+        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","charts","models","log","order","lanes","folders","hear","blocks-changed","call","compose"]}"#)
     );
 }
 
@@ -1408,6 +1420,7 @@ fn a_session_s_history_is_told_a_window_at_a_time_and_a_session_with_none_says_s
                 from,
                 total: 3,
                 parts: told(parts.to_vec(), None),
+                voice: None,
             },
         )]
     };
@@ -1461,7 +1474,7 @@ fn a_conversation_on_screen_is_told_as_it_is_said_and_only_what_is_new() {
     let waits = Arc::<AtomicUsize>::default();
     fixture.carried_slowly(&waits);
     fixture.paired(1);
-    let told = |conversation: &str, from: usize, all: &[Part]| {
+    let told_with = |voice: Option<Voice>, conversation: &str, from: usize, all: &[Part]| {
         Out::Tell(
             1,
             Tell::History {
@@ -1470,15 +1483,19 @@ fn a_conversation_on_screen_is_told_as_it_is_said_and_only_what_is_new() {
                 from,
                 total: all.len(),
                 parts: told(all[from..].to_vec(), None),
+                voice,
             },
         )
     };
+    let told = |conversation: &str, from, all: &[Part]| told_with(None, conversation, from, all);
+    // The first answer says whether the agent has a voice, and what follows only what is new of it.
+    let first = |from, all: &[Part]| told_with(Some(Voice::default()), "c1", from, all);
     let says = |fixture: &Fixture, conversation: &str, all: &[Part]| {
         *fixture.desk.said.borrow_mut() = Some((conversation.to_owned(), all.to_vec()));
     };
     let mut all = said_parts();
     let hear = r#"{"type":"hear","session":"one","from":2,"count":40}"#;
-    assert_eq!(fixture.ask(1, hear), [told("c1", 2, &all)]);
+    assert_eq!(fixture.ask(1, hear), [first(2, &all)]);
     assert_eq!(fixture.service.changes(&fixture.desk), [], "nothing new");
 
     // The last part grows, and then others follow it.
@@ -1503,7 +1520,7 @@ fn a_conversation_on_screen_is_told_as_it_is_said_and_only_what_is_new() {
 
     // A device that asks for one part at a time still hears of those that follow.
     let one = r#"{"type":"hear","session":"one","count":1}"#;
-    assert_eq!(fixture.ask(1, one), [told("c1", 3, &all)]);
+    assert_eq!(fixture.ask(1, one), [first(3, &all)]);
     let short = all.clone();
     all.push(Part::You {
         text: "One more".to_owned(),
@@ -1580,6 +1597,52 @@ fn what_a_device_typed_is_looked_for_until_a_program_had_time_to_show_it() {
     assert_eq!(echoes(&mut fixture), [Out::Tell(1, screen)]);
     fixture.now += ECHO_WITHIN;
     assert!(!fixture.service.awaits_echo(fixture.now));
+}
+
+#[test]
+fn an_agent_is_called_once_and_what_connects_the_call_is_told_once() {
+    let mut fixture = fixture(&[("one", Activity::Idle)]);
+    fixture.paired(1);
+    let call = r#"{"type":"call","token":"k","session":"one","conversation":"c1","offer":"v=0"}"#;
+    let called = [receipt(1, "k".to_owned(), Some(String::new()))];
+    assert_eq!(fixture.ask(1, call), called);
+    // Said again, as its answer was lost, it calls no second time.
+    assert_eq!(fixture.ask(1, call), called);
+    let left = r#"{"type":"call","token":"l","session":"one","conversation":"c0","offer":"v=0"}"#;
+    assert_eq!(fixture.ask(1, left), [receipt(1, "l".to_owned(), None)]);
+    let ends = r#"{"type":"hang-up","token":"k","session":"one","conversation":"c1"}"#;
+    assert_eq!(fixture.ask(1, ends), []);
+    let ordered = [
+        r#"order one Call { id: "k", offer: "v=0" }"#,
+        r#"order one HangUp("k")"#,
+    ];
+    assert_eq!(fixture.desk.done(), ordered);
+
+    let voice = |told: &[Out]| match told {
+        [Out::Tell(1, tell @ Tell::History { .. })] => {
+            serde_json::to_value(tell).unwrap()["voice"].clone()
+        }
+        other => panic!("{other:?}"),
+    };
+    fixture.desk.voice.borrow_mut().offers = true;
+    let hear = r#"{"type":"hear","session":"one","count":40}"#;
+    let offers = serde_json::json!({ "offers": true });
+    assert_eq!(voice(&fixture.ask(1, hear)), offers);
+    fixture.desk.voice.borrow_mut().call = Some(Call {
+        id: "k".to_owned(),
+        answer: Some("v=0 a".to_owned()),
+        over: None,
+    });
+    let on = serde_json::json!({ "offers": true, "call": { "id": "k", "answer": "v=0 a" } });
+    assert_eq!(voice(&fixture.service.changes(&fixture.desk)), on);
+    // What is said in the call comes without it.
+    let mut all = said_parts();
+    all.push(Part::Said {
+        text: "Hello".to_owned(),
+    });
+    *fixture.desk.said.borrow_mut() = Some(("c1".to_owned(), all));
+    let said = voice(&fixture.service.changes(&fixture.desk));
+    assert_eq!(said, serde_json::Value::Null);
 }
 
 #[test]

@@ -25,10 +25,11 @@ use crate::remote::protocol::{
 use crate::remote::screen::Screen;
 use crate::remote::tables::{self, Head, Row, ROWS_MOST};
 use crate::sessions::conversation::gap::Checks;
-use crate::sessions::history::{Part, Which};
+use crate::sessions::history::{Part, Voice, Which};
 use crate::sessions::starts::Starts;
 use crate::sessions::{self, Running};
 use crate::terminal::cells::GridSize;
+use northroom_bridge::order::Order;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -339,6 +340,8 @@ pub struct Said {
     /// How many parts the history holds now.
     pub total: usize,
     pub parts: Vec<Part>,
+    /// The voice its agent has now.
+    pub voice: Voice,
 }
 
 /// The conversation a device has on screen (`Ask::Hear`), and how far it was told of it.
@@ -358,6 +361,7 @@ struct Reached {
     conversation: String,
     end: usize,
     last: Option<Part>,
+    voice: Voice,
 }
 
 impl Hearing {
@@ -385,12 +389,21 @@ impl Hearing {
             conversation: said.conversation.clone(),
             end: said.from + said.parts.len(),
             last: said.parts.last().cloned(),
+            voice: said.voice.clone(),
         });
         if self.told.as_ref() == Some(&reached) {
             return None;
         }
-        self.told = Some(reached);
-        Some(said_told(self.session.clone(), said, self.grounds.as_ref()))
+        // What connects a call is said once, not with every word that comes after it.
+        // Told first, it is said even when there is none: what the device knew is from before.
+        let knew = self.told.replace(reached).flatten().map(|told| told.voice);
+        let grounds = self.grounds.as_ref();
+        Some(said_told(
+            self.session.clone(),
+            said,
+            grounds,
+            knew.as_ref(),
+        ))
     }
 }
 
@@ -848,23 +861,31 @@ fn history(
         return Tell::NoHistory { session, agent };
     }
     let said = desk.history(&session, window);
-    said_told(session, said, grounds.as_ref())
+    said_told(session, said, grounds.as_ref(), Some(&Voice::default()))
 }
 
-/// What was read of what was said in `session`, as a device is told it.
-fn said_told(session: String, said: Option<Said>, grounds: Option<&Grounds>) -> Tell {
+/// What was read of what was said in `session`, as a device is told it that `knew` of the agent's
+/// voice, if anything.
+fn said_told(
+    session: String,
+    said: Option<Said>,
+    grounds: Option<&Grounds>,
+    knew: Option<&Voice>,
+) -> Tell {
     match said {
         Some(Said {
             conversation,
             from,
             total,
             parts,
+            voice,
         }) => Tell::History {
             session,
             conversation,
             from,
             total,
             parts: told(parts, grounds),
+            voice: (Some(&voice) != knew).then_some(voice),
         },
         None => Tell::NoHistory {
             session,
@@ -1308,6 +1329,25 @@ impl Service {
             } => {
                 let done = self.order(&token, || desk.order(&session, &conversation, &line));
                 vec![receipt(link, token, done.then(String::new))]
+            }
+            Ask::Call {
+                token,
+                session,
+                conversation,
+                offer,
+            } => {
+                let id = token.clone();
+                let line = Order::Call { id, offer }.line();
+                let done = self.order(&token, || desk.order(&session, &conversation, &line));
+                vec![receipt(link, token, done.then(String::new))]
+            }
+            Ask::HangUp {
+                token,
+                session,
+                conversation,
+            } => {
+                desk.order(&session, &conversation, &Order::HangUp(token).line());
+                Vec::new()
             }
             Ask::Log {
                 session,

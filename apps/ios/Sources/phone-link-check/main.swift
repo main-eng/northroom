@@ -112,7 +112,7 @@ func said(_ parts: [String], in running: [Session], on link: Link) async throws 
     try await link.ask(.history(session: running[number].id, before: before, count: count))
     return try await answer(on: link) { tell in
         switch tell {
-        case .history(_, let conversation, let from, let total, let came):
+        case .history(_, let conversation, let from, let total, let came, _):
             let lines = came.map { part in
                 let words = part.text ?? (part.steps ?? []).joined(separator: "; ")
                 let line = words.split(whereSeparator: \.isNewline).joined(separator: " ")

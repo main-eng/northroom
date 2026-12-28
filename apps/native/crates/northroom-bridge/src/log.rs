@@ -14,12 +14,20 @@
 //!   for this reason. The conversation goes on with the version it began with.
 //! - `{"no-tools":"…"}`: the agent has none of the app's own tools (`tools`) in this run, for
 //!   this reason.
+//! - `{"no-voice":"…"}`: the agent's voice can't be reached in this run, for this reason.
 //! - `{"settles":true}`: a conversation just opened is being set to the model and effort the
 //!   person last picked (`next`), so what the agent says it is set to is about to change;
 //!   `false` once it is.
 //! - `{"not-carried":"…"}`: what the next conversation opens with could not be kept, for
 //!   this reason.
 //! - `{"anew":true}`: the agent could not take its conversation up again and began another.
+//! - `{"voice":{"offers":true}}`: the person can call the agent (`voice`); `false` once they can't.
+//! - `{"voice":{"call":"5c1e…","answer":"v=0…"}}`: the call they gave this id is on, and their
+//!   device connects by this. It is of use for that call alone.
+//! - `{"voice":{"call":"5c1e…","over":""}}`: that call is over, for this reason when it was
+//!   neither side that ended it.
+//! - `{"voice":{"you":"…"}}` and `{"voice":{"said":"…"}}`: what the person said aloud, and what the
+//!   agent's voice said to them that the agent does not write as well.
 //! - `{"error":{"text":"…","code":-32000}}`: something failed, in the agent's or the system's
 //!   words, with the agent's code when it gave one.
 //! - `{"ended":0}`: the agent's program ended, with this status.

@@ -189,6 +189,16 @@ pub const WORKS: &[Work] = &[
         covers: &["apps/native/gpui/webhost/resources/vendor/three-0.186.0"],
         on: DESKTOP,
     },
+    // The sound of a call on the iPhone, and the libraries inside it.
+    Work {
+        name: "WebRTC",
+        version: "159.0.0",
+        address: "https://github.com/stasel/WebRTC",
+        licence: "BSD-3-Clause",
+        text: "apps/native/core/assets/licenses/WebRTC.txt",
+        covers: &[],
+        on: &[Platform::Phone],
+    },
     Work {
         name: "Inter",
         version: "",

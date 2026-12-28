@@ -900,13 +900,8 @@ mod tests {
                     role: Role::Other,
                 },
             ],
-            asks: Vec::new(),
-            earlier: Vec::new(),
-            limits: Vec::new(),
-            account: None,
-            signs_out: false,
-            settles: false,
             revision: 1,
+            ..Live::default()
         }
     }
 

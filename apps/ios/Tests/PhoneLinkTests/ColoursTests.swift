@@ -56,7 +56,7 @@ struct ColoursTests {
         let history = Data(
             ##"{"type":"history","session":"s1","conversation":"c","from":0,"total":1,"parts":[{"part":"said","text":"```rust\nfn a() {}\n```","code":[{"text":"fn a() {}","light":{"inks":["#cf222e"],"runs":[[9,0]]},"dark":{"inks":["#ff7b72"],"runs":[[9,0]]}}]}]}"##
                 .utf8)
-        guard case .history(_, _, _, _, let parts) = try #require(Tell(history)) else {
+        guard case .history(_, _, _, _, let parts, _) = try #require(Tell(history)) else {
             Issue.record("not history")
             return
         }

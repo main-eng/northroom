@@ -1,5 +1,6 @@
 use super::super::{
-    Account, Kind, Limit, Live, Part, Picture, Reading, Role, Stands, Takes, Wants, Way,
+    Account, Call, Kind, Limit, Live, Part, Picture, Reading, Role, Stands, Takes, Voice, Wants,
+    Way,
 };
 use northroom_bridge::log::{self, Log};
 use serde_json::{json, Value};
@@ -228,6 +229,39 @@ fn a_conversation_being_set_to_what_was_picked_says_so_until_it_is_or_its_bridge
     assert!(!settles());
     // None of it is anything said or done.
     assert!(reading(&folder).parts().is_empty());
+}
+
+#[test]
+fn a_call_is_told_of_as_it_stands_and_what_is_said_in_it_is_said_in_the_conversation() {
+    let (folder, mut log) = kept();
+    let voice = || reading(&folder).live().voice.clone();
+    log.note(&json!({ "voice": { "offers": true } }));
+    assert!(voice().offers && voice().call.is_none());
+    log.note(&json!({ "voice": { "call": "c-1", "answer": "v=0" } }));
+    let call = |answer: Option<&str>, over: Option<&str>| Call {
+        id: "c-1".to_owned(),
+        answer: answer.map(str::to_owned),
+        over: over.map(str::to_owned),
+    };
+    assert_eq!(voice().call, Some(call(Some("v=0"), None)));
+    log.note(&json!({ "voice": { "you": "How are you?" } }));
+    log.note(&json!({ "voice": { "said": "Well, thanks." } }));
+    let said = [
+        Part::You {
+            text: "How are you?".to_owned(),
+            pictures: Vec::new(),
+        },
+        Part::Said {
+            text: "Well, thanks.".to_owned(),
+        },
+    ];
+    assert_eq!(reading(&folder).parts(), said);
+    // What connected it is of no more use.
+    log.note(&json!({ "voice": { "call": "c-1", "over": "" } }));
+    assert_eq!(voice().call, Some(call(None, Some(""))));
+    // The next bridge says for itself whether there is a voice.
+    log.note(&json!({ "ended": 0 }));
+    assert_eq!(voice(), Voice::default());
 }
 
 #[test]

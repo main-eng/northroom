@@ -36,6 +36,7 @@ public struct Root: View {
                         bar: TabsBar(tabs: phone.bar.tabs, tab: $tab, waiting: phone.waiting) { place.again() },
                         place: place)
                 }
+                .overlay(alignment: .top) { CallPill() }
                 .onChange(of: phone.bar.tabs.map(\.id)) { _, ids in
                     if !ids.contains(tab) { tab = BarTab.home.id }
                 }

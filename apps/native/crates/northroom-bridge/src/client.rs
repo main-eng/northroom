@@ -460,6 +460,28 @@ impl Client {
         }
     }
 
+    /// The agent's id for the conversation that is open.
+    pub(crate) fn session(&self) -> Option<&str> {
+        self.session.as_deref()
+    }
+
+    /// Whether the agent answers what the person typed.
+    pub(crate) fn answers(&self) -> bool {
+        self.turn.is_some()
+    }
+
+    /// The agent began on what the person asked aloud (`voice`): it is at work though nobody
+    /// typed.
+    pub(crate) fn asked_aloud(&mut self) -> Vec<Out> {
+        self.holds = true;
+        self.works_by_itself()
+    }
+
+    /// The agent is done with what the person asked aloud.
+    pub(crate) fn answered_aloud(&mut self) -> Vec<Out> {
+        self.rests()
+    }
+
     /// What to do about the person saying something, as the `blocks` the agent is given: into
     /// the turn in flight where the agent takes that, else as a turn of its own.
     pub fn say(&mut self, blocks: Vec<Value>) -> Vec<Out> {
@@ -481,8 +503,10 @@ impl Client {
     /// What to do about an `order` of the app's other than something said (`say`).
     pub fn told(&mut self, order: &Order) -> Vec<Out> {
         match order {
-            // Those are the bridge's to do (`run`, `desk`).
-            Order::Say { .. } | Order::Done { .. } => Vec::new(),
+            // Those are the bridge's to do (`run`, `desk`, `voice`).
+            Order::Say { .. } | Order::Done { .. } | Order::Call { .. } | Order::HangUp(_) => {
+                Vec::new()
+            }
             Order::Answer { request, option } => {
                 self.answer(request, Wants::Leave, outcome(option.as_deref()))
             }
@@ -1107,7 +1131,15 @@ impl Client {
     /// is over (`work_over`). What comes of a conversation the person left is not this one's.
     fn goes_on(&mut self, of: Option<&str>) -> Vec<Out> {
         let ours = of.is_some() && of == self.session.as_deref();
-        if !ours || self.turn.is_some() || self.own || !self.says_over {
+        match ours && self.says_over {
+            true => self.works_by_itself(),
+            false => Vec::new(),
+        }
+    }
+
+    /// The agent works though the person typed nothing it has not answered.
+    fn works_by_itself(&mut self) -> Vec<Out> {
+        if self.turn.is_some() || self.own {
             return Vec::new();
         }
         let was = self.busy();
@@ -1124,6 +1156,11 @@ impl Client {
     /// the answer to them (`turn_ended`); one it began by itself ends here.
     fn work_over(&mut self) -> Vec<Out> {
         self.says_over = true;
+        self.rests()
+    }
+
+    /// What the agent did by itself is over.
+    fn rests(&mut self) -> Vec<Out> {
         if !std::mem::take(&mut self.own) || self.turn.is_some() {
             return Vec::new();
         }

@@ -14,6 +14,7 @@ use crate::client::Runs;
 use crate::node;
 use crate::programs::{of_the_system, on_path, on_path_whole};
 use crate::registry::{self, How, Listed};
+use crate::voice;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -145,13 +146,24 @@ fn not_run(name: &str, error: &std::io::Error) -> String {
     }
 }
 
-/// Starts the agent `listed`, which is ready to be (`ready::ready`), in `folder`.
-pub fn start(listed: &Listed, keeps_in: &Path, folder: &Path) -> Result<Child, String> {
-    command(listed, keeps_in, folder)?
+/// Starts the agent `listed`, which is ready to be (`ready::ready`), in `folder`, with the voice
+/// it has when the bridge listens for one.
+pub(crate) fn start(
+    listed: &Listed,
+    keeps_in: &Path,
+    folder: &Path,
+    voice: Option<&voice::Listening>,
+) -> Result<Child, String> {
+    let failed = |error| format!("{} could not be started: {error}.", listed.name);
+    let mut command = command(listed, keeps_in, folder)?;
+    if let Some(voice) = voice {
+        voice.stand_in(&mut command).map_err(failed)?;
+    }
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .map_err(|error| format!("{} could not be started: {error}.", listed.name))
+        .map_err(failed)
 }
 
 /// Starts the agent `listed` once more, in `folder`, to sign the person in: its own program

@@ -25,7 +25,7 @@ use crate::remote::protocol::{Arrange, Item, Listing, Piece, Pressed, Stamp, Tel
 use crate::remote::screen::Screen;
 use crate::remote::service::{told_path, Desk, Ends, Out, Said, Service, Sink};
 use crate::remote::tables::{Head, Row};
-use crate::sessions::history::{Part, Which};
+use crate::sessions::history::{Part, Voice, Which};
 use crate::sessions::starts::Starts;
 use crate::sessions::Running;
 use crate::sheets::layout::Table;
@@ -981,11 +981,14 @@ impl Desk for AppDesk {
                 0 => conversation,
                 _ => format!("{conversation}#{replaced}"),
             };
-            (!all.is_empty() || replaced > 0).then(|| Said {
+            // One with nothing said yet can be begun with a call.
+            let voice = reading.live().voice.clone();
+            (!all.is_empty() || replaced > 0 || voice.offers).then(|| Said {
                 conversation,
                 from,
                 total: all.len(),
                 parts: parts.to_vec(),
+                voice,
             })
         });
         // With no history to read, what the agent's own report said last is all of it.
@@ -997,6 +1000,7 @@ impl Desk for AppDesk {
                 from,
                 total: 1,
                 parts: parts.to_vec(),
+                voice: Voice::default(),
             })
         })
     }

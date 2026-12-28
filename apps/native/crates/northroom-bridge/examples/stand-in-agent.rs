@@ -49,6 +49,8 @@
 //! in. With `STAND_IN_SIGN_IN_WAITS` set, the sign-in waits until it is ended, as one waits on
 //! a browser, with its process's number in `.stand-in-signing-in`. Run with `--cli auth status` it
 //! says whether the person is signed in, as Claude's does.
+//! Told where Codex's program is (`CODEX_PATH`), it runs it as Codex's adapter does, asks it one
+//! thing, and lists the answers it has had from it in `codex-answered`, in the folder it runs in.
 //! To an app that takes them it names the place before each thing said after the first
 //! (`cursor_update`), and goes back to one when asked (`session/rewind`, as Claude's adapter
 //! does): it forgets what was said from there on, which `recall` has it say back. It does not
@@ -283,6 +285,7 @@ fn main() {
         long: Arc::default(),
         stopped: Arc::default(),
     };
+    let codex = std::env::var_os("CODEX_PATH").and_then(runs_codex);
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else {
             break;
@@ -292,6 +295,32 @@ fn main() {
         };
         agent.hear(&message);
     }
+    drop(codex);
+}
+
+/// Runs the Codex at `program` and asks it one thing, then lists each answer it gives in a file of
+/// the folder it runs in. It goes as what is returned does.
+fn runs_codex(program: std::ffi::OsString) -> Option<std::process::ChildStdin> {
+    use std::process::{Command, Stdio};
+    let mut codex = Command::new(program);
+    codex.arg("app-server").stdin(Stdio::piped());
+    let mut codex = codex.stdout(Stdio::piped()).spawn().ok()?;
+    let (mut asks, answers) = (codex.stdin.take()?, codex.stdout.take()?);
+    writeln!(asks, "{}", json!({ "id": 1, "method": "initialize" })).ok()?;
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(answers)
+            .lines()
+            .map_while(Result::ok)
+        {
+            let answer: Value = serde_json::from_str(&line).unwrap_or_default();
+            if answer.get("id").is_some() {
+                let mut kept = std::fs::OpenOptions::new();
+                let kept = kept.create(true).append(true).open("codex-answered");
+                let _ = kept.and_then(|mut kept| writeln!(kept, "{answer}"));
+            }
+        }
+    });
+    Some(asks)
 }
 
 fn say(message: &Value) {

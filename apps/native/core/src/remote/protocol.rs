@@ -11,7 +11,7 @@ use crate::remote::colours::{Colours, Grounds};
 use crate::remote::pages::Drawn;
 use crate::remote::screen::Screen;
 use crate::remote::tables::{Head, Row};
-use crate::sessions::history::{with_names, Part};
+use crate::sessions::history::{with_names, Part, Voice};
 use crate::sessions::starts::Starts;
 use crate::sessions::Running;
 use crate::terminal::activity::{Activity, Asked};
@@ -236,6 +236,23 @@ pub enum Ask {
         session: String,
         conversation: String,
         line: String,
+    },
+    /// Call the agent whose voice `session`'s conversation offers (`Tell::History`), when it is
+    /// still `conversation`. `offer` is what the device connects by (SDP), and `token` names the
+    /// call. Answered with a `receipt`, then as the conversation's `voice` says. The sound goes
+    /// between the device and the agent's maker. Said again under the same `token`, it is answered
+    /// and not done again. This and `hang-up` are only for a computer whose `can` lists `call`.
+    Call {
+        token: String,
+        session: String,
+        conversation: String,
+        offer: String,
+    },
+    /// End the call `token` names. It is over once the conversation's `voice` says so.
+    HangUp {
+        token: String,
+        session: String,
+        conversation: String,
     },
     /// Write `data` (base64) into `file`, a file a `list` gave, from byte `from`; the pieces
     /// come in order from byte 0, and the file takes them all at once after the piece marked
@@ -609,7 +626,7 @@ impl From<Given> for GivenFields {
 pub const CAN: &[&str] = &[
     "end", "start-in", "write", "change", "notify", "history", "decide", "message", "upload",
     "live", "resolve", "answer", "blocks", "source", "colours", "charts", "models", "log", "order",
-    LANES, FOLDERS, "hear", CHANGES, "compose",
+    LANES, FOLDERS, "hear", CHANGES, "call", "compose",
 ];
 
 /// That a computer says when a page a device has open changed (`Tell::BlocksChanged`), so the
@@ -1200,6 +1217,10 @@ pub enum Tell {
         from: usize,
         total: usize,
         parts: Vec<SentPart>,
+        /// The voice the agent has of its own, and how the last call with it stands. Left out
+        /// when it is as the device was last told by what it hears, or there is none.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        voice: Option<Voice>,
     },
     /// `session` has no history that can be read: it runs no agent, its agent keeps none
     /// known here, or nothing has been said yet. With `agent`, the log of an agent it started

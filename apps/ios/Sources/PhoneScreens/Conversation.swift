@@ -110,12 +110,15 @@ struct ConversationScreen: View {
                 if requiresUpdate {
                     Text("Update Northroom on your computer to reply safely.")
                         .font(.footnote).foregroundStyle(.secondary).padding()
+                } else if let call = phone.call, call.session == session {
+                    CallBar(call: call)
                 } else {
                     let bridge = running?.bridge
                     MessageComposer(
                         draft: draft, focused: $writing,
                         attach: bridge != nil && phone.can.contains("upload"),
-                        stop: activity == .working ? { phone.stop(session) } : nil
+                        stop: activity == .working ? { phone.stop(session) } : nil,
+                        talk: phone.offersCall(in: session) ? { startCall() } : nil
                     ) { text, files in
                         try await send(text, files, expecting: bridge)
                     }
@@ -143,6 +146,17 @@ struct ConversationScreen: View {
             }
         }
         .onDisappear { phone.leaveHearing(session) }
+        .onChange(of: phone.callFailed, initial: true) { _, failed in
+            guard let failed, failed.session == session else { return }
+            draft.error = failed.why
+            phone.callFailed = nil
+        }
+    }
+
+    private func startCall() {
+        writing = false
+        draft.error = nil
+        phone.startCall(in: session)
     }
 
     private var said: Conversation {

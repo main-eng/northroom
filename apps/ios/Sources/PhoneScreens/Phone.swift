@@ -163,7 +163,15 @@ public final class Phone {
     /// What has come of each session's history, by session.
     public private(set) var conversations: [String: Conversation] = [:]
     /// The session whose conversation is on screen (`hear`).
-    private var hearing: String?
+    private(set) var hearing: String?
+    /// How each session's agent's own voice stands, as the computer last said.
+    var voices: [String: AgentVoice] = [:]
+    /// The call that is on.
+    var call: Call?
+    /// Why the last call ended, until its conversation has shown it.
+    var callFailed: CallFailure?
+    /// Makes what carries the sound of a call; `nil` where nothing can.
+    @ObservationIgnored var lineForCall: (@MainActor () -> any CallLine)? = Phone.soundLine
     /// The sessions the computer said have no history to read: their terminals show.
     public private(set) var unread: Set<String> = []
     /// The parts of a history one ask is for.
@@ -366,6 +374,7 @@ public final class Phone {
     }
 
     public func forget() async {
+        hangUp()
         // The computer stops sending notices to a phone that has left it.
         if can.contains("notify"), let link {
             try? await link.ask(.notify(token: nil, sandbox: false, key: nil))
@@ -408,6 +417,8 @@ public final class Phone {
         watching = nil
         screen = nil
         conversations = [:]
+        voices = [:]
+        callFailed = nil
         unread = []
         // The next computer says its own skin, or the phone keeps the system's colours.
         looks = nil
@@ -623,6 +634,7 @@ public final class Phone {
             sessions = running
             toldSessions = true
             forgetEnded()
+            endCallOfEnded()
             noteChanges(in: running)
         case .look(let said): tookLooks(said)
         case .art(let name, let from, let size, let piece): tookArt(name, from: from, size: size, piece)
@@ -673,7 +685,8 @@ public final class Phone {
             let key = SheetKey(file: file, sheet: sheet)
             for (offset, row) in came.enumerated() { rows[key, default: [:]][from + offset] = row }
         case .noTable(let file): tabled[file] = .notTable
-        case .history(let session, let conversation, let from, let total, let parts):
+        case .history(let session, let conversation, let from, let total, let parts, let voice):
+            if let voice { tookVoice(voice, of: session) }
             if let index = notes.firstIndex(where: { $0.session == session }),
                 let said = parts.last(where: { $0.part == "said" })?.text,
                 from + parts.count == total, sessions.first(where: { $0.id == session })?.activity == .finished {
@@ -745,7 +758,8 @@ public final class Phone {
     func leaveHearing(_ session: String) {
         guard hearing == session else { return }
         hearing = nil
-        if tellsOfTheSaid { send(.hear(session: nil)) }
+        // What a call needs to connect, and that it ended, is told with what is said.
+        if tellsOfTheSaid, call?.session != session { send(.hear(session: nil)) }
     }
 
     /// Asks what was said in `session`: the newest parts, or with some here already, the last

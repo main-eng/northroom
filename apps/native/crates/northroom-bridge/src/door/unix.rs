@@ -14,11 +14,11 @@ const MOST_PATH_BYTES: usize = 103;
 /// How old a socket nobody listens at is before it is removed.
 const LEFT: Duration = Duration::from_secs(60);
 
-/// What a call comes over.
-pub(super) type Stream = UnixStream;
+/// What a program that came in is spoken to over.
+pub(crate) type Stream = UnixStream;
 
 /// A socket that is listened at, removed when this is dropped.
-pub(super) struct Door {
+pub(crate) struct Door {
     pub address: PathBuf,
 }
 
@@ -53,7 +53,7 @@ impl Drop for Door {
     }
 }
 
-pub(super) fn enter(address: &Path) -> io::Result<Stream> {
+pub(crate) fn enter(address: &Path) -> io::Result<Stream> {
     UnixStream::connect(address)
 }
 

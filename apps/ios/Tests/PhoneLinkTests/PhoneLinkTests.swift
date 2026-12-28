@@ -367,6 +367,27 @@ struct PhoneLinkTests {
         #expect(text(.hear(session: nil)) == #"{"type":"hear"}"#)
     }
 
+    @Test func aCallIsAskedForAndEndedByItsToken() {
+        #expect(
+            text(.call(token: "k", session: "s1", conversation: "c1", offer: "v=0"))
+                == #"{"conversation":"c1","offer":"v=0","session":"s1","token":"k","type":"call"}"#)
+        #expect(
+            text(.hangUp(token: "k", session: "s1", conversation: "c1"))
+                == #"{"conversation":"c1","session":"s1","token":"k","type":"hang-up"}"#)
+    }
+
+    @Test func howAnAgentsVoiceStandsComesWithItsHistory() throws {
+        let told = Data(
+            (#"{"type":"history","session":"s1","conversation":"c1","from":0,"total":0,"parts":[],"#
+                + #""voice":{"offers":true,"call":{"id":"k","answer":"v=0","over":""}}}"#).utf8)
+        guard case .history(_, _, _, _, _, let voice) = try #require(Tell(told)) else {
+            Issue.record("not history")
+            return
+        }
+        #expect(voice?.offers == true)
+        #expect(voice?.call?.id == "k" && voice?.call?.answer == "v=0" && voice?.call?.over == "")
+    }
+
     @Test func aSessionsHistoryIsReadAsItsParts() throws {
         let told = Data(
             (#"{"type":"history","session":"s1","conversation":"c1","from":1,"total":3,"parts":["#

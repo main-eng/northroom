@@ -79,10 +79,15 @@ and pull the list down to bring cleared ones back.
 A session that ended on the computer has no row, as in the computer's own list.
 
 Tap Attach to reference drive files or pick photos and local files. The camera appears on
-supported devices. Use keyboard dictation for voice input. On send, the computer copies phone
+supported devices. Use keyboard dictation to say a message. On send, the computer copies phone
 files to the top of the drive. Copies remain there even if the agent fails. Each message can
 include eight files, each phone upload up to 20 MiB. Agents can read the referenced files.
 While an agent works and nothing is typed, Stop stands where Send does.
+
+Where the agent has a voice of its own that other programs can use, Talk stands where Send does while
+nothing is typed (ADR-0035, `Call.swift`): the sound goes between the phone and the agent's maker
+(`SoundLine.swift`). A call goes on behind other screens, each of which can end it. It is Codex alone
+today, signed in with ChatGPT.
 
 Long-press a file in Files to ask about it or share a copy. Tap one to open it, and tap words, a cell
 or a field in it to change them; Undo appears once something was changed. For text, pages and tables
@@ -154,6 +159,10 @@ with charts, such as `core/tests/fixtures/charts/xlsxwriter.xlsx`), and last tur
 `TEST_RUNNER_NR_PROGRAM=http://127.0.0.1:<port>/`, where
 `bun scripts/program-notice.ts <that Northroom's data folder> --serve <port>` runs: it sends
 notices of each level through Apple's test service and rings an alarm with the app closed.
+`CallTests` calls a real Codex and uses a little of its plan. It needs `TEST_RUNNER_NR_MICROPHONE_HEARS`,
+the path of a question as raw 16-bit samples (one channel, 48 kHz) that is heard in place of the
+microphone, and `TEST_RUNNER_NR_CALL_EXPECT`, a word of its answer. What the agent said aloud is written
+to `TEST_RUNNER_NR_SPEAKER_SAYS` and never played (`CheckSound.swift`).
 `BarTests` touches each tab, slides from one to another and touches the lit one again.
 `TabsTests` needs a Home of two pages. `TEST_RUNNER_NR_TAB` is the title of the second page's tab, and
 `TEST_RUNNER_NR_TAB_FILE=<folder>|<file>` is a page to give a tab, and `TEST_RUNNER_NR_DRIVE` the path

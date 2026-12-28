@@ -18,7 +18,9 @@ let package = Package(
     dependencies: [
         // Connections dialled by key, the same library the computer's side uses
         // (`crates/northroom-link`).
-        .package(url: "https://github.com/n0-computer/iroh-swift", from: "1.2.0")
+        .package(url: "https://github.com/n0-computer/iroh-swift", from: "1.2.0"),
+        // The sound of a call with an agent (ADR-0035): Google's WebRTC, built for Swift packages.
+        .package(url: "https://github.com/stasel/WebRTC", from: "159.0.0"),
     ],
     targets: [
         .target(
@@ -29,7 +31,12 @@ let package = Package(
         // Reading a notice the computer sealed. Apart from the rest, with no connection in it,
         // because the notification extension that runs it is given little memory and time.
         .target(name: "PhoneNotice"),
-        .target(name: "PhoneScreens", dependencies: ["PhoneLink", "PhoneNotice"]),
+        .target(
+            name: "PhoneScreens",
+            dependencies: [
+                "PhoneLink", "PhoneNotice",
+                .product(name: "WebRTC", package: "WebRTC", condition: .when(platforms: [.iOS])),
+            ]),
         .executableTarget(name: "phone-link-check", dependencies: ["PhoneLink"]),
         .testTarget(name: "PhoneLinkTests", dependencies: ["PhoneLink"]),
         .testTarget(name: "PhoneNoticeTests", dependencies: ["PhoneNotice"]),

@@ -23,6 +23,10 @@
 //! - `{"back":"before:6f1c…"}`: the conversation is to go back to before something the person
 //!   said, by the agent's id for that place (`client`, `session/rewind`): the agent forgets
 //!   what was said from there on, and leaves every file as it is.
+//! - `{"call":{"id":"5c1e…","offer":"v=0…"}}`: the person calls the agent, to talk with it in its
+//!   own voice (`voice`): the call's id, which whoever calls gave it, and what their device
+//!   offers to connect it by (SDP).
+//! - `{"hang-up":"5c1e…"}`: that call is to end.
 //! - `{"done":{"request":3,"done":{}}}`: the app did what the bridge asked in its request 3 (`desk`),
 //!   with what came of it; `"wrong":"…"` says why it did not.
 //!
@@ -71,6 +75,13 @@ pub enum Order {
     SignOut,
     /// Go back to before something the person said, by the agent's id for that place.
     Back(String),
+    /// Call the agent, by an id of the caller's for the call and what their device offers.
+    Call {
+        id: String,
+        offer: String,
+    },
+    /// End the call with this id.
+    HangUp(String),
     /// The app did what the bridge asked of it in this request, or says in `done` why not.
     Done {
         request: u64,
@@ -100,6 +111,8 @@ impl Order {
             Self::SignIn(way) => json!({ "sign-in": way }),
             Self::SignOut => json!({ "sign-out": true }),
             Self::Back(place) => json!({ "back": place }),
+            Self::Call { id, offer } => json!({ "call": { "id": id, "offer": offer } }),
+            Self::HangUp(id) => json!({ "hang-up": id }),
             Self::Done { request, done } => {
                 json!({ "done": { "request": request, "done": done } })
             }
@@ -131,6 +144,11 @@ impl Order {
             "sign-in" => Some(Self::SignIn(given.as_str()?.to_owned())),
             "sign-out" => Some(Self::SignOut),
             "back" => Some(Self::Back(given.as_str()?.to_owned())),
+            "call" => Some(Self::Call {
+                id: given.get("id")?.as_str()?.to_owned(),
+                offer: given.get("offer")?.as_str()?.to_owned(),
+            }),
+            "hang-up" => Some(Self::HangUp(given.as_str()?.to_owned())),
             "done" => Some(Self::Done {
                 request: given.get("request")?.as_u64()?,
                 done: given.get("done").cloned().unwrap_or(Value::Null),
@@ -250,6 +268,11 @@ mod tests {
             Order::SignIn("chat-gpt".to_owned()),
             Order::SignOut,
             Order::Back("before:6f1c-4e2a".to_owned()),
+            Order::Call {
+                id: "5c1e".to_owned(),
+                offer: "v=0\r\na=ice-pwd:x+/y\r\n".to_owned(),
+            },
+            Order::HangUp("5c1e".to_owned()),
         ];
         for order in orders {
             let line = order.line();

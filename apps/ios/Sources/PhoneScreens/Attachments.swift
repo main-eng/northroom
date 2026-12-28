@@ -86,6 +86,8 @@ struct MessageComposer: View {
     /// Stops what the agent is doing; `nil` while it does nothing. It is where Send is until there
     /// is something to send.
     var stop: (() -> Void)?
+    /// Calls the agent by its own voice; `nil` when it has none. It stands where Send does, too.
+    var talk: (() -> Void)?
     let send: (String, [String]) async throws -> Void
     @Environment(Phone.self) private var phone
     @State private var picking = false
@@ -143,6 +145,14 @@ struct MessageComposer: View {
                             .frame(width: 44, height: 48)
                     }
                     .accessibilityLabel("Stop")
+                    .disabled(phone.state != .connected || draft.justSent)
+                } else if let talk {
+                    Button(action: talk) {
+                        Image(systemName: "waveform.circle.fill").font(.system(size: 34))
+                            .foregroundStyle(.tint)
+                            .frame(width: 44, height: 48)
+                    }
+                    .accessibilityLabel("Talk")
                     .disabled(phone.state != .connected || draft.justSent)
                 }
             }

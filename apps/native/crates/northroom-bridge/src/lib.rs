@@ -32,8 +32,11 @@
 //! - **The bridge asks the app** to do what the agent calls one of the app's own tools for
 //!   (`tools`, `desk`), through the terminal as it reports; the app answers with an order.
 //!
+//! - **The bridge joins a call** to the conversation (`voice`), for an agent with a voice of its
+//!   own: the app orders it with what the device that calls offers, and the log says the answer.
+//!
 //! It is the same bridge on macOS, Linux and Windows. What the systems do differently is in
-//! `programs`, `tty`, `tools` and `tidy::uses`, each with a file or a part for each.
+//! `programs`, `tty`, `door` and `tidy::uses`, each with a file or a part for each.
 
 pub mod guide;
 pub mod log;
@@ -46,6 +49,7 @@ pub mod wire;
 pub mod attach;
 pub mod client;
 mod desk;
+mod door;
 mod node;
 pub mod preparing;
 mod programs;
@@ -57,6 +61,7 @@ pub mod tidy;
 pub mod tools;
 mod trust;
 mod tty;
+pub mod voice;
 
 pub use programs::{plain, plainly, resolved, whole_path};
 
