@@ -464,13 +464,13 @@ enum PageBlock: Equatable {
     /// of; one wider than the screen is dragged sideways.
     private static func grid(_ rows: [[String]]) -> some View {
         ScrollView(.horizontal) {
-            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
+            Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 6) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { number, cells in
                     GridRow {
                         ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
-                            Text(inline(cell))
-                                .fontWeight(number == 0 ? .semibold : .regular)
-                                .frame(maxWidth: 200, alignment: .leading)
+                            CellRoom(widest: 200) {
+                                Text(inline(cell)).fontWeight(number == 0 ? .semibold : .regular)
+                            }
                         }
                     }
                     if number < rows.count - 1 { Divider() }

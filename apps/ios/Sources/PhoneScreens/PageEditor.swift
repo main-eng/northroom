@@ -210,7 +210,7 @@ private struct BlockRow: View {
 
 /// A table of a page: each cell typed in where it stands; one wider than the screen is dragged
 /// sideways.
-private struct TableBlock: View {
+struct TableBlock: View {
     let page: PageModel
     let file: String
     let block: Block
@@ -221,18 +221,22 @@ private struct TableBlock: View {
                 ForEach(Array((block.rows ?? []).enumerated()), id: \.offset) { row, cells in
                     GridRow {
                         ForEach(Array(cells.enumerated()), id: \.offset) { column, words in
-                            WordsField(
-                                page: page, file: file,
-                                spot: .cell(block.id, BlockCell(row: row, column: column)),
-                                words: words,
-                                look: WordsLook(
-                                    size: WordsLook.cell.size, weight: row == 0 ? 600 : 400,
-                                    line: WordsLook.cell.line),
-                                editable: true
-                            )
-                            .frame(minWidth: 90, maxWidth: 240, alignment: .leading)
+                            CellRoom(widest: 240) {
+                                WordsField(
+                                    page: page, file: file,
+                                    spot: .cell(block.id, BlockCell(row: row, column: column)),
+                                    words: words,
+                                    look: WordsLook(
+                                        size: WordsLook.cell.size, weight: row == 0 ? 600 : 400,
+                                        line: WordsLook.cell.line),
+                                    editable: true
+                                )
+                            }
+                            .frame(minWidth: 90, alignment: .leading)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 6)
+                            // Its lines go round the whole row, however tall the cell beside it.
+                            .frame(maxHeight: .infinity, alignment: .top)
                             .overlay { Rectangle().stroke(.quaternary, lineWidth: 1) }
                         }
                     }
