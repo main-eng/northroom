@@ -790,7 +790,7 @@ public final class Phone {
 
     /// Started replies carry no request ID. Only one request can be in flight,
     /// and a late reply must never receive the next request's command.
-    private func launch(_ request: Launch, in folder: Item? = nil) async {
+    private func launch(_ request: Launch) async {
         guard let link, asking == nil else { return }
         asking = request
         Task { [weak self, id = request.id] in
@@ -798,7 +798,7 @@ public final class Phone {
             await self?.launchFailed(id)
         }
         do {
-            try await link.ask(.start(folder: folder?.id))
+            try await link.ask(.start)
         } catch {
             await launchFailed(request.id)
         }
@@ -810,10 +810,10 @@ public final class Phone {
         if let computer { await connect(to: computer, code: nil) }
     }
 
-    /// Starts the agent on `prompt` in a new terminal in `folder`, or at the top of the drive
-    /// for `nil`. The inbox gains the session when it runs.
-    public func ask(_ prompt: String, in folder: Item?, using program: String? = nil) async {
-        await launch(Launch(command: (program ?? agent) + " " + Phone.quoted(prompt.hasPrefix("-") ? " " + prompt : prompt), prompt: prompt), in: folder)
+    /// Starts the agent on `prompt` in a new terminal at the top of the drive. The inbox gains the
+    /// session when it runs.
+    public func ask(_ prompt: String, using program: String? = nil) async {
+        await launch(Launch(command: (program ?? agent) + " " + Phone.quoted(prompt.hasPrefix("-") ? " " + prompt : prompt), prompt: prompt))
     }
 
     /// What a session is called wherever it is named: its task when it says one, else who works in it
@@ -871,9 +871,9 @@ public final class Phone {
         }
     }
 
-    func begin(_ program: String, in folder: Item?) async throws -> String {
+    func begin(_ program: String) async throws -> String {
         let token = UUID().uuidString
-        let ask = Ask.compose(token: token, program: program, folder: folder?.id)
+        let ask = Ask.compose(token: token, program: program)
         guard let id = await request(ask, token: token) else { throw DraftError.start }
         return id
     }

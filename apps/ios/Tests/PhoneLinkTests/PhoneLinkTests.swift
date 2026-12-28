@@ -48,8 +48,10 @@ struct PhoneLinkTests {
 
     @Test func asksAreTheJSONTheComputerReads() {
         #expect(text(.hello) == #"{"type":"hello"}"#)
-        #expect(text(.start()) == #"{"type":"start"}"#)
-        #expect(text(.start(folder: "f1")) == #"{"folder":"f1","type":"start"}"#)
+        #expect(text(.start) == #"{"type":"start"}"#)
+        #expect(
+            text(.compose(token: "t1", program: "claude"))
+                == #"{"program":"claude","token":"t1","type":"compose"}"#)
         #expect(text(.list(folder: nil)) == #"{"type":"list"}"#)
         #expect(
             text(.keys(session: "s1", text: "ls"))

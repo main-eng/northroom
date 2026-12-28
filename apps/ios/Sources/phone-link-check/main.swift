@@ -66,7 +66,7 @@ do {
         if parts[0] == "history" {
             print(try await said(parts, in: running, on: link))
         } else if parts[0] == "start" {
-            try await link.ask(.start())
+            try await link.ask(.start)
             let started: String = try await answer(on: link) { tell in
                 if case .sessions(let sessions) = tell { running = sessions }
                 if case .started(let session) = tell { return session }

@@ -5,7 +5,7 @@ public enum Ask: Equatable, Sendable {
     case pair(code: String, name: String)
     case hello
     case resolve(token: String, session: String?, path: String)
-    case compose(token: String, program: String, folder: String?)
+    case compose(token: String, program: String)
     case message(token: String, session: String, bridge: String, text: String, files: [String])
     case upload(token: String, name: String, from: Int, data: Data, last: Bool)
     case decide(session: String, token: String, allow: Bool)
@@ -14,9 +14,8 @@ public enum Ask: Equatable, Sendable {
     case answer(session: String, token: String, given: Asked.Given)
     case watch(session: String, columns: Int, lines: Int)
     case leave
-    /// Makes a terminal on the computer and starts its session: at the top of the drive, or in
-    /// `folder`, an id a `list` gave.
-    case start(folder: String? = nil)
+    /// Makes a terminal on the computer and starts its session, at the top of the drive.
+    case start
     case type(session: String, text: String)
     /// Types `text` as keys pressed one after another, not as a paste.
     case keys(session: String, text: String)
@@ -117,10 +116,8 @@ public enum Ask: Equatable, Sendable {
             var request: [String: Any] = ["type": "resolve", "token": token, "path": path]
             request["session"] = session
             fields = request
-        case .compose(let token, let program, let folder):
-            var request: [String: Any] = ["type": "compose", "program": program, "token": token]
-            request["folder"] = folder
-            fields = request
+        case .compose(let token, let program):
+            fields = ["type": "compose", "program": program, "token": token]
         case .message(let token, let session, let bridge, let text, let files):
             fields = ["type": "message", "token": token, "session": session, "bridge": bridge,
                       "text": text, "files": files]
@@ -146,8 +143,7 @@ public enum Ask: Equatable, Sendable {
         case .watch(let session, let columns, let lines):
             fields = ["type": "watch", "session": session, "columns": columns, "lines": lines]
         case .leave: fields = ["type": "leave"]
-        case .start(nil): fields = ["type": "start"]
-        case .start(let folder?): fields = ["type": "start", "folder": folder]
+        case .start: fields = ["type": "start"]
         case .type(let session, let text): fields = ["type": "type", "session": session, "text": text]
         case .keys(let session, let text): fields = ["type": "keys", "session": session, "text": text]
         case .list(let folder?): fields = ["type": "list", "folder": folder]

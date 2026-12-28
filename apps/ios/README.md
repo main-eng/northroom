@@ -68,10 +68,11 @@ are pressed `.foregroundStyle(.tint)`, since the theme's text colour is what wor
 
 ## Start a conversation
 
-Pair with an updated computer. Tap the pencil in Inbox, choose the agent and the folder over the
-keyboard, and say what you want. The phone remembers the agent you used last. The agent works in a
-session on the computer, with its own sign-in, model and permissions, and both devices show the same
-conversation. Cursor, and any agent on a computer without the bridge, runs in a terminal instead.
+Pair with an updated computer. Tap the pencil in Inbox, choose the agent over the keyboard, and say
+what you want. The phone remembers the agent you used last. The agent works in a session on the
+computer, at the top of the drive, with its own sign-in, model and permissions, and both devices show
+the same conversation. Cursor, and any agent on a computer without the bridge, runs in a terminal
+instead.
 
 The inbox holds sessions and nothing else. Swipe a row to clear it, which leaves the session running,
 and pull the list down to bring cleared ones back.

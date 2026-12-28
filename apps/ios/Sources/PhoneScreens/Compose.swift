@@ -24,8 +24,8 @@ struct Provider: Identifiable {
     }
 }
 
-/// Starts a conversation: the message, over it who it is for and where they work. The sheet is as
-/// tall as that, and a pull down puts it away.
+/// Starts a conversation: the message, and over it who it is for. They work at the top of the drive.
+/// The sheet is as tall as that, and a pull down puts it away.
 struct Compose: View {
     var about: Item? = nil
     /// Called with the session it started, once the message is in it.
@@ -34,7 +34,6 @@ struct Compose: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft = Draft()
     @State private var program = ""
-    @State private var folder: Item?
     /// The session, when it runs and the message has yet to reach it.
     @State private var started: String?
     @State private var height: CGFloat = 130
@@ -46,14 +45,8 @@ struct Compose: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
-                Picker("Agent", selection: $program) {
-                    ForEach(Provider.offered(with: program)) { Text($0.title).tag($0.id) }
-                }
-                Picker("Folder", selection: $folder) {
-                    Text("Whole drive").tag(Item?.none)
-                    ForEach(folders) { Text($0.name).tag(Item?.some($0)) }
-                }
+            Picker("Agent", selection: $program) {
+                ForEach(Provider.offered(with: program)) { Text($0.title).tag($0.id) }
             }
             .pickerStyle(.menu)
             .tint(.secondary)
@@ -80,14 +73,8 @@ struct Compose: View {
             draft.text = phone.unsaid
             if let about { draft.add(about) }
             writing = true
-            await phone.list(folder: nil)
         }
         .onDisappear { phone.unsaid = draft.text }
-    }
-
-    private var folders: [Item] {
-        if case .listed(_, let items) = phone.folders[Phone.top] { return items.filter(\.isFolder) }
-        return []
     }
 
     private func send(_ text: String, _ files: [String]) async throws {
@@ -96,7 +83,7 @@ struct Compose: View {
             if let started {
                 session = started
             } else {
-                session = try await phone.begin(program, in: folder)
+                session = try await phone.begin(program)
                 started = session
             }
             try await phone.deliver(text, files: files, to: session)
@@ -104,7 +91,7 @@ struct Compose: View {
             opened(session)
         } else {
             let message = try await phone.withReferences(text, files: files)
-            await phone.ask(message, in: folder, using: program)
+            await phone.ask(message, using: program)
             phone.agent = program
             dismiss()
         }
