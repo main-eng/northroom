@@ -86,6 +86,14 @@ impl<T: ?Sized> Relock<T> for Mutex<T> {
     }
 }
 
+/// Has Windows show no console window for `command`, a program of a terminal. The app has no console
+/// such a program could share, so each one the app starts needs this.
+#[cfg(windows)]
+pub(crate) fn hide_console(command: &mut std::process::Command) {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
+}
+
 /// All state the core owns for the running app.
 pub(crate) struct App {
     pub preview: Mutex<Option<preview::Preview>>,

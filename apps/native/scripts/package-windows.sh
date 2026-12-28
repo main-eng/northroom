@@ -83,6 +83,12 @@ if [ -n "$foreign" ]; then
   exit 1
 fi
 
+# Windows opens a console window beside a program that isn't marked as one of windows.
+for program in Northroom northroom-host; do
+  windows_run "$dumpbin" /nologo /headers "$(cygpath -w "$app/$program.exe")" | grep -q 'subsystem (Windows GUI)' ||
+    { echo "$program.exe would open a console window" >&2; exit 1; }
+done
+
 signing=
 if [ -n "${NR_SIGN_IDENTITY:-}" ]; then
   sign_files "$app"/*.exe

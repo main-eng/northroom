@@ -70,6 +70,8 @@ impl Ssh {
             .arg("--")
             .arg(target)
             .arg(line);
+        #[cfg(windows)]
+        crate::hide_console(&mut command);
         command
     }
 

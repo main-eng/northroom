@@ -6,6 +6,10 @@
 //! holds menus, dialog, tooltip, notices and palette, `keys` handles keys no view takes,
 //! `effects` does the platform side of core effects, `news` carries wake-ups from other threads,
 //! and `script` runs check steps through handlers the window and screens register.
+//!
+//! On Windows it is a program of windows: Windows opens a console beside any other, and closing that
+//! would end the app.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(target_os = "macos")]
 mod app_icon;
