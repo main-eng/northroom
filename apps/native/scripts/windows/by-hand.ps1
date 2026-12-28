@@ -3,19 +3,21 @@
 # folders of a check's own, so none of them sees a press the system keeps for itself, or a session
 # that begins where the app really keeps its files.
 #
-# Usage: by-hand.ps1 -Setup <Northroom-…-x64.exe> -Out <folder> -Steps "wait 5; shot home; …"
+# Usage: by-hand.ps1 -Setup <folder with Northroom-...-x64.exe> -Out <folder>
 #
-# Steps, parted by ";", with places in points from the window's top left:
+# The variable STEPS says what to do, parted by ";", with places from the window's top left:
 #   wait <seconds>          shot <name>            click|double|right <x> <y>
 #   drag <x> <y> <x> <y>    type <words>           key <as SendKeys writes it: {ENTER}, ^n>
 #   place                   says where the window is and how it is shown
 #   start                   starts the app again, when it was closed
 param(
     [Parameter(Mandatory)][string]$Setup,
-    [Parameter(Mandatory)][string]$Out,
-    [Parameter(Mandatory)][string]$Steps
+    [Parameter(Mandatory)][string]$Out
 )
 $ErrorActionPreference = 'Stop'
+# What this script was let to do is not let to what the app starts.
+Remove-Item Env:PSExecutionPolicyPreference -ErrorAction SilentlyContinue
+$Setup = (Get-ChildItem $Setup -Recurse -Filter 'Northroom-*-x64.exe' | Select-Object -First 1).FullName
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @'
 using System;
@@ -126,7 +128,7 @@ function Invoke-Step([string]$step) {
 Start-App
 Write-Output "start`t$(Get-Place)"
 try {
-    foreach ($step in ($Steps -split ';' | ForEach-Object Trim | Where-Object { $_ })) { Invoke-Step $step }
+    foreach ($step in ($env:STEPS -split ';' | ForEach-Object Trim | Where-Object { $_ })) { Invoke-Step $step }
 } finally {
     Save-Screen 'last'
     # What the app wrote of itself, and what runs of it.

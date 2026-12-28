@@ -48,6 +48,7 @@ jobs:
             $at = Join-Path $env:ProgramFiles $folder
             if (Test-Path $at) { Rename-Item $at "$folder.away" -ErrorAction Continue }
           }
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Continue
           foreach ($whose in 'LocalMachine', 'CurrentUser') {
             Set-ExecutionPolicy -Scope $whose -ExecutionPolicy Undefined -Force -ErrorAction SilentlyContinue
           }
@@ -57,12 +58,14 @@ jobs:
           }
 
       - name: Use it
-        shell: powershell
+        # A new PC runs no script from a file, so this one is let to by name.
+        shell: cmd
         env:
           STEPS: ${{ inputs.steps }}
-        run: |
-          $setup = (Get-ChildItem "$env:RUNNER_TEMP/setup" -Recurse -Filter '*-x64.exe' | Select-Object -First 1).FullName
-          & apps/native/scripts/windows/by-hand.ps1 -Setup $setup -Out "$env:RUNNER_TEMP/by-hand" -Steps $env:STEPS
+        run: >-
+          powershell -NoProfile -ExecutionPolicy Bypass
+          -File apps/native/scripts/windows/by-hand.ps1
+          -Setup "%RUNNER_TEMP%\setup" -Out "%RUNNER_TEMP%\by-hand"
 
       - name: Keep what was seen
         if: ${{ !cancelled() }}
