@@ -155,7 +155,7 @@ mod tests {
             metadata_directory(support.path(), other.path())
         );
         drop(drive);
-        assert_eq!(read(&settings), Selection::Unavailable(chosen));
+        assert_eq!(read(&settings), Selection::Unavailable(by_hand));
     }
 
     #[test]
