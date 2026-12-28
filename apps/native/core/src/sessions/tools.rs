@@ -2,7 +2,8 @@
 //! for each through the session's terminal (`northroom_bridge::desk`), and is answered with an
 //! order. A file is opened in a tab that waits (`Opening::Behind`); a widget to look at is left
 //! for the shell to draw (`take_looks`); and Home's widgets are changed as its menu and a
-//! drag change them, and told as they then are.
+//! drag change them, and told as they then are. The settings file is the agent's to edit
+//! (ADR-0014), and it is told where that is and how it is read.
 //!
 //! Only a session whose agent the app's bridge runs here is listened to: any program can write
 //! the same words to its terminal.
@@ -66,6 +67,7 @@ enum Does {
     PinWidget { path: PathBuf, place: Option<Cells> },
     UnpinWidget { path: PathBuf },
     ArrangeWidgets(Arrange),
+    SettingsGuide {},
 }
 
 #[derive(Debug, Default, Deserialize, PartialEq)]
@@ -244,8 +246,8 @@ fn does(by: &Asker, tool: &str) {
         return;
     };
     let begun = crate::paths::get().bridge().join(BEGUN);
-    // One to look at changes nothing, so it can be done again.
-    let once = !matches!(does, Does::SeeWidget { .. });
+    // What changes nothing can be done again.
+    let once = !matches!(does, Does::SeeWidget { .. } | Does::SettingsGuide {});
     if once
         && !begins(
             &begun,
@@ -262,6 +264,7 @@ fn does(by: &Asker, tool: &str) {
         }
         Does::UnpinWidget { path } => in_drive(|columns| unpin(columns, &path)),
         Does::ArrangeWidgets(to) => in_drive(|columns| arrange(columns, to)),
+        Does::SettingsGuide {} => return reply(by, request, Ok(settings_now())),
         Does::SeeWidget { path } => match in_drive(|columns| seen_at(columns, &path)) {
             Ok(path) => {
                 let background = in_drive(|columns| {
@@ -285,6 +288,31 @@ fn does(by: &Asker, tool: &str) {
     };
     crate::notify_changed();
     reply(by, request, done);
+}
+
+/// Where the settings file is, what is wrong with it, and what an agent can't know from it: the
+/// themes there are and the keys each command has now.
+fn settings_now() -> Value {
+    let file = crate::paths::get().settings_file;
+    let language = crate::ffi::interface_language();
+    // Read now: the watch on the file may not have told of the agent's own change yet.
+    let read = crate::menus::ffi::load_shortcuts(&file);
+    if read == Ok(true) {
+        crate::notify_changed();
+    }
+    let (keys, mut problems) = crate::menus::ffi::shortcuts_now();
+    problems.extend(read.err());
+    let skins = crate::skin::folder_beside(&file);
+    let themes: Vec<String> = crate::skin::list(skins.as_deref(), language)
+        .into_iter()
+        .map(|skin| skin.id)
+        .collect();
+    json!({
+        "file": northroom_bridge::plain(&file).to_string_lossy(),
+        "problems": problems,
+        "keys": keys,
+        "themes": themes,
+    })
 }
 
 /// Runs `action` on this computer's drive, which its agents work in, whichever computer's the

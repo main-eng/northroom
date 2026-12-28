@@ -1,5 +1,5 @@
 //! The strip across the top of the window: the sidebar's button, the computer it shows, Back,
-//! Forward and Home, the open tabs and the update button.
+//! Forward and Home, the open tabs, the update button and the menu's (`menus::app`).
 //!
 //! The shell measures text and passes the widths in. Everything else is decided here: layout,
 //! hit testing, tooltips, tab scrolling and the fades over the row's ends that hide tabs, tab
@@ -52,8 +52,7 @@ const CLOSE_CLEAR: f64 = 2.0;
 const TITLE_FADE: f64 = 16.0;
 /// Slack for measuring error: a name this far past its room still counts as fitting.
 const TITLE_SLACK: f64 = 1.0;
-/// Inset of the update button from the bar's right end, and of the tab row from it or from that
-/// end.
+/// Inset of the menu button from the bar's right end, and of the tab row from the buttons there.
 const EDGE: f64 = 8.0;
 
 /// Text the bar shows.
@@ -78,7 +77,7 @@ pub struct Shown<'a> {
     pub active: usize,
     /// The active tab (`Columns::active_tab_id`); `None` while Home shows.
     pub active_id: Option<TabId>,
-    /// The update button sits at the bar's right end.
+    /// The update button sits before the menu's.
     pub update: bool,
     pub window_buttons: WindowButtons,
 }
@@ -208,6 +207,8 @@ pub struct Layout {
     pub tabs_view: Option<Frame>,
     pub clipped: bool,
     pub update: Option<Frame>,
+    /// The button that opens the app's menu, last at the right, where browsers have theirs.
+    pub menu: Option<Frame>,
     /// How far the tabs are scrolled, and the row's length.
     pub offset: f64,
     pub length: f64,
@@ -251,6 +252,8 @@ pub enum Control {
     Forward,
     Home,
     Update,
+    /// The menu button.
+    Menu,
     /// The cross of the tab at this index.
     Close(usize),
     Tab(usize),
@@ -313,8 +316,8 @@ impl TitleBar {
     /// closed active tab) is scrolled into view. Otherwise the scroll stays put, clamped to the
     /// row, so closing another tab leaves the rest in place.
     pub fn lay_out(&mut self, shown: &Shown) -> &Layout {
-        let right = shown.width - EDGE;
-        let update = shown.update.then(|| button(right - BUTTON));
+        let menu = button(shown.width - EDGE - BUTTON);
+        let update = shown.update.then(|| button(menu.x - BUTTON));
         let first = shown.window_buttons.first_x();
         let past_sidebar = first + BUTTON;
         let computer = shown.computer.map(|label| switcher(past_sidebar, label));
@@ -329,6 +332,7 @@ impl TitleBar {
             forward: Some(button(back + BUTTON)),
             home: Some(button(back + 2.0 * BUTTON)),
             update,
+            menu: Some(menu),
             offset: self.layout.offset,
             ..Layout::default()
         };
@@ -337,8 +341,8 @@ impl TitleBar {
             .iter()
             .map(|title| title + TAB_CHROME)
             .collect();
-        // The row ends an inset before the update button, or at the bar's inset.
-        let end = update.map_or(right, |update| update.x - EDGE);
+        // The row ends an inset before the buttons at the bar's right end.
+        let end = update.unwrap_or(menu).x - EDGE;
         let available = (end - origin).max(TAB_LEAST);
         let strip = strip(&wanted, available, TAB_GAP, TAB_LEAST, TAB_MOST);
         let view = strip.length.min(available);
@@ -516,6 +520,8 @@ impl TitleBar {
             Control::Home
         } else if contains(layout.update, x, y) {
             Control::Update
+        } else if contains(layout.menu, x, y) {
+            Control::Menu
         } else if let Some(index) = tab().filter(|&index| layout.tabs[index].closes_at(x, y)) {
             Control::Close(index)
         } else if let Some(index) = tab() {
@@ -546,6 +552,7 @@ impl TitleBar {
             ),
             Control::Home => (layout.home, HOME),
             Control::Update => (layout.update, tips.update),
+            Control::Menu => (layout.menu, crate::menus::app::MENU),
             Control::Back if tips.can_go_back => (layout.back, BACK),
             Control::Forward if tips.can_go_forward => (layout.forward, FORWARD),
             _ => return None,
@@ -842,9 +849,9 @@ mod tests {
     use super::*;
     use crate::scroll::route::{WHEEL_CLICKS, WHEEL_POINTS};
 
-    /// A bar whose tab row holds 1012 pt: 8 pt in from the right end, less the 202 before
-    /// the first tab.
-    const WIDTH: f64 = 1222.0;
+    /// A bar whose tab row holds 1012 pt: 8 pt in from the menu button, 8 from the right end,
+    /// less the 202 before the first tab.
+    const WIDTH: f64 = 1256.0;
 
     /// No name shares its start with another's, for up to 64 tabs.
     const NONE_SHARED: [Option<f64>; 64] = [None; 64];
@@ -1249,14 +1256,16 @@ mod tests {
                 ..shown(&titles, &closes, 0)
             })
             .clone();
-        // The row gives up 34 for the update button and the 8 pt before it; the tabs shrink to
-        // fit.
+        // The row gives up the update button's 26 pt; the tabs shrink to fit.
         assert!((without - 1012.0).abs() < 1e-9, "{without}");
-        assert!((with.tabs_view.expect("tabs").width - 978.0).abs() < 1e-9);
-        assert_eq!(with.update, Some(button(WIDTH - 34.0)));
-        // The row ends 8 pt before it.
+        assert!((with.tabs_view.expect("tabs").width - 986.0).abs() < 1e-9);
+        // The menu button is last whether there is an update or not, so it is always found there.
+        assert_eq!(with.menu, Some(button(WIDTH - 34.0)));
+        assert_eq!(bar.lay_out(&shown(&titles, &closes, 0)).menu, with.menu);
+        assert_eq!(with.update, Some(button(WIDTH - 60.0)));
+        // The row ends 8 pt before them.
         let view = with.tabs_view.expect("tabs");
-        assert!((view.x + view.width - (WIDTH - 34.0 - 8.0)).abs() < 1e-9);
+        assert!((view.x + view.width - (WIDTH - 60.0 - 8.0)).abs() < 1e-9);
     }
 
     #[test]
@@ -1415,7 +1424,8 @@ mod tests {
         assert_eq!(bar.hit(290.0, 20.0), Control::Tab(1));
         assert_eq!(bar.hit(360.0, 20.0), Control::Close(1));
         assert_eq!(bar.hit(385.0, 20.0), Control::Bar);
-        assert_eq!(bar.hit(WIDTH - 20.0, 20.0), Control::Update);
+        assert_eq!(bar.hit(WIDTH - 20.0, 20.0), Control::Menu);
+        assert_eq!(bar.hit(WIDTH - 46.0, 20.0), Control::Update);
         assert_eq!(bar.hit(600.0, 20.0), Control::Bar);
         assert_eq!(
             bar.hit(210.0, 2.0),

@@ -86,7 +86,8 @@ pub struct Workspace {
     drawn_revision: u64,
     /// Identity of the shown file (`nr_opened_identity`).
     opened_key: String,
-    /// Whether the next snapshot includes overlays.
+    /// Whether the next frame includes menus, tooltips and what is dragged: a snapshot's may not,
+    /// and the themes' tiles' does not.
     pub picture_whole: bool,
     first_drawn: bool,
     /// The text size the window was last drawn at (`kit::zoom::now`).
@@ -353,7 +354,7 @@ impl Workspace {
     fn sync_settings(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         match (shown, self.settings.is_some()) {
             (true, false) => {
-                if kit::scene::in_frame() && !self.bared {
+                if self.first_drawn && !self.bared {
                     return self.open_settings_bared(window, cx);
                 }
                 self.take_miniature(window, cx);
@@ -371,13 +372,18 @@ impl Workspace {
         }
     }
 
-    /// Opens settings once the window has drawn a frame without its scene. The tiles show each
-    /// theme's own scene under what stands on it, so the window they are taken from has none.
+    /// Opens settings once the window has drawn a frame without its scene and without the menu or
+    /// the search that opened them. The tiles show each theme's own scene under what stands on it,
+    /// so the window they are taken from has none, and a menu fades for a moment after its choice.
     fn open_settings_bared(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let workspace = cx.entity();
         window.defer(cx, move |window, cx| {
+            let whole = workspace.update(cx, |workspace, _| {
+                std::mem::replace(&mut workspace.picture_whole, false)
+            });
             kit::scene::bared(window, cx, |window, cx| {
                 workspace.update(cx, |workspace, cx| {
+                    workspace.picture_whole = whole;
                     workspace.bared = true;
                     workspace.sync_settings(nr_shell_view().settings, window, cx);
                     workspace.bared = false;

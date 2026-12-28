@@ -268,11 +268,6 @@ impl Shown {
     }
 }
 
-/// Whether the window's own frames have the scene in them.
-pub fn in_frame() -> bool {
-    paints() && live()
-}
-
 /// Has the window draw a frame with nothing under what stands on the glass, for `read` to read
 /// back: as every frame is where the scene is in a layer of its own.
 pub fn bared(window: &mut Window, cx: &mut App, read: impl FnOnce(&mut Window, &mut App)) {

@@ -760,8 +760,8 @@ them to its terminal, which then scrolls, selects and resizes as for a session o
 - A followed session that ends or is not running is told as `gone`.
 - After a link drops, connect, `hello`, and `follow` again: the state is sent afresh.
 
-Northroom itself does this between two computers. Northroom > Connect Device… shows the code (on
-Windows and Linux, which draw no menu bar, search for it with Ctrl+K);
+Northroom itself does this between two computers. Connect Device…, in the menu at the right of the
+title bar, shows the code;
 a press on the code copies the pairing link, and pasting it into the same dialog on the other
 computer pairs that computer as a device of this one. Its window then has a switcher, which shows
 this computer's drive in place of its own (below), and a session opens there as it does here.

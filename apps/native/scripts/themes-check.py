@@ -44,8 +44,10 @@ CELLS = {"Today": (0, 0, 16, 32), "Orders": (16, 0, 32, 17), "Clock": (16, 17, 1
 CELLS["Notes"] = (30, 17, 18, 15)
 FOLDERS = ["Clients", "Contracts", "Films", "Invoices", "Shoots", "Website"]
 FILES = ["Budget.csv", "Ideas.md", "Plan.md", "Price list.md", "To do.md"]
-# Settings opens over Home. Then the pointer rests on the second tile, and the tiles scroll.
-STEPS = ["ev:wait"] * 5 + ["ev:shot:home", "settings", "ev:shot:first"] + ["ev:wait"] * 2
+# Settings opens over Home from the title bar's menu, which the tiles have to leave out. Then the
+# pointer rests on the second tile, and the tiles scroll.
+STEPS = ["ev:wait"] * 5 + ["ev:shot:home", "ev:click:1259:21", "ev:wait", "ev:shot:menu"]
+STEPS += ["ev:click:1100:51", "ev:shot:first"] + ["ev:wait"] * 2
 STEPS += ["ev:shot:tiles", "ev:move:510:400", "ev:shot:over", "ev:scroll:510:400:700"]
 STEPS += ["ev:shot:scrolled"]
 # Where the tile of the theme in use is, less its edge, in the window's 1280 by 800 points, and the

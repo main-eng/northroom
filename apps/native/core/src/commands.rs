@@ -53,16 +53,21 @@ impl Command {
 }
 
 /// Commands offered while the drive is open: toggle hidden files (Finder's shortcut) and change
-/// the drive folder. Titles are in `language`; keywords stay English.
-pub fn drive_commands(language: &str) -> Vec<Command> {
+/// the drive folder. Titles are in `language`; keywords stay English. Their keys are those the
+/// menu `bar` has.
+pub fn drive_commands(bar: &[menus::Menu], language: &str) -> Vec<Command> {
     let group = strings::text(language, key::PALETTE_GROUP_WORKSPACE);
+    let keys = |id: &str| {
+        let entry = bar.iter().find_map(|menu| menu.find(id));
+        entry.map_or("", |entry| entry.shortcut.as_str())
+    };
     vec![
         Command::new(
             "drive.toggle-hidden-files",
             strings::text(language, key::MENU_HIDDEN_FILES),
             group,
             &["dot", "dotfiles", "invisible"],
-            &crate::menus::HIDDEN_FILES_KEYS.text(),
+            keys("hidden-files"),
             Glyph::Eye,
         ),
         Command::new(
@@ -78,7 +83,7 @@ pub fn drive_commands(language: &str) -> Vec<Command> {
             strings::text(language, key::MENU_NEW_TERMINAL),
             group,
             &["terminal", "shell", "agent", "session", "start"],
-            &crate::menus::START_TERMINAL_KEYS.text(),
+            keys(menus::START_TERMINAL_ENTRY),
             Glyph::TerminalPlus,
         ),
     ]
@@ -118,7 +123,7 @@ pub fn menu_item_of(id: &str) -> Option<&str> {
 }
 
 /// What the menus of `bar` offer now that nothing else in the window does, each under its menu's
-/// name. Only a Mac draws the menu bar, so elsewhere this is the way to them. An item that is off,
+/// name, so that one is found by a person who knows what it is called. An item that is off,
 /// hidden or the system's own is left out, and so is one the palette has a command for already.
 pub fn menu_commands(bar: &[menus::Menu]) -> Vec<Command> {
     bar.iter()
@@ -141,6 +146,7 @@ fn menu_command(entry: &menus::Entry, menu: &str, submenu: Option<&str>) -> Opti
     }
     let (glyph, keywords): (Glyph, &[&str]) = match menus::bar_command(&entry.id)? {
         BarCommand::ShowSettings => (Glyph::Gear, &["preferences", "theme", "appearance"]),
+        BarCommand::EditShortcuts => (Glyph::Gear, &["keys", "keybindings", "hotkeys", "bindings"]),
         BarCommand::CheckForUpdates => (Glyph::ArrowCircleUp, &["version", "upgrade"]),
         BarCommand::ConnectPhone => (Glyph::Monitor, &["pair", "phone", "computer", "code"]),
         BarCommand::ConnectMachine => (Glyph::Monitor, &["server", "remote"]),
@@ -1023,9 +1029,17 @@ mod tests {
         }
     }
 
+    /// A menu bar with the items the drive's commands have the keys of.
+    fn keyed_bar() -> Vec<menus::Menu> {
+        let hidden = menus::Entry::item("hidden-files", "").keys(menus::HIDDEN_FILES_KEYS);
+        let start = menus::Entry::item(menus::START_TERMINAL_ENTRY, "");
+        let start = start.keys(menus::START_TERMINAL_KEYS);
+        vec![menus::Menu::new("", vec![hidden, start])]
+    }
+
     #[test]
     fn a_commands_shortcut_reads_as_its_menu_items_keys() {
-        let drive = drive_commands("en");
+        let drive = drive_commands(&keyed_bar(), "en");
         assert_eq!(drive[0].shortcut, crate::menus::HIDDEN_FILES_KEYS.text());
         assert_eq!(
             crate::menus::palette_command(&drive[0].id),
@@ -1035,7 +1049,7 @@ mod tests {
 
     #[test]
     fn starting_a_terminal_is_a_command_with_its_menu_items_key() {
-        let drive = drive_commands("en");
+        let drive = drive_commands(&keyed_bar(), "en");
         let start = drive.last().expect("the command");
         assert_eq!(start.title, "New session");
         assert_eq!(start.shortcut, crate::menus::START_TERMINAL_KEYS.text());
@@ -1095,7 +1109,7 @@ mod tests {
         );
         assert_eq!(sessions[1].keywords, ["Terminal", "Drive"]);
         assert_eq!(crate::menus::session_entry(&sessions[0].id), Some("o"));
-        let mut offered = drive_commands("en");
+        let mut offered = drive_commands(&keyed_bar(), "en");
         offered.extend(sessions);
         let found = |query: &str| -> Vec<String> {
             rank(&offered, query)
@@ -1133,7 +1147,7 @@ mod tests {
                 menus::Entry::item("connect-phone", "Connect Device…"),
             ],
         )];
-        let mut palette = Palette::open(drive_commands("en"));
+        let mut palette = Palette::open(drive_commands(&keyed_bar(), "en"));
         palette.find_menus(menu_commands(&bar));
         assert_eq!(
             palette.rows().len(),
@@ -1189,8 +1203,11 @@ mod tests {
 
     #[test]
     fn a_group_is_headed_in_capitals() {
-        assert_eq!(drive_commands("en")[0].heading(), "WORKSPACE");
-        assert_eq!(drive_commands("en")[0].title, "Show or Hide Hidden Files");
+        assert_eq!(drive_commands(&keyed_bar(), "en")[0].heading(), "WORKSPACE");
+        assert_eq!(
+            drive_commands(&keyed_bar(), "en")[0].title,
+            "Show or Hide Hidden Files"
+        );
         assert_eq!(placeholder("en"), "Search files, sessions and commands…");
     }
 

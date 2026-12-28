@@ -42,12 +42,11 @@ pub fn read(path: &Path) -> Result<Map<String, Value>, String> {
     }
     match serde_json::from_str::<Value>(&text) {
         Ok(Value::Object(settings)) => Ok(settings),
-        Ok(_) => Err(format!("{} is not a JSON object", path.display())),
+        // The file's place comes last: a notice cuts what is long, and where in it is what helps.
+        Ok(_) => Err(format!("{NAME} is not a JSON object ({})", path.display())),
         Err(error) => Err(format!(
-            "{} is not valid JSON (line {}, column {}): {error}",
-            path.display(),
-            error.line(),
-            error.column()
+            "{NAME} is not valid JSON: {error} ({})",
+            path.display()
         )),
     }
 }

@@ -12,6 +12,7 @@ pub const SEE_WIDGET: &str = "see_widget";
 pub const PIN_WIDGET: &str = "pin_widget";
 pub const UNPIN_WIDGET: &str = "unpin_widget";
 pub const ARRANGE_WIDGETS: &str = "arrange_widgets";
+pub const SETTINGS_GUIDE: &str = "settings_guide";
 
 /// What the agent is told as a conversation opens. It is read in every conversation, so it
 /// holds only what an agent must know before it knows to ask.
@@ -26,7 +27,26 @@ yourself with pin_widget. When they want one moved, resized or gone, use arrange
 unpin_widget. Change what is pinned only when they ask for something that needs it, and say what \
 you changed. To show them any other file you made, call open_file; it opens in Northroom. The tabs \
 of Northroom on their phone are in Phone tabs.json at the top of their folder: widget_guide says how \
-to change them.";
+to change them. Northroom's own settings (its keyboard shortcuts, theme, text size and the agents it \
+starts) are one JSON file: when they ask to change how Northroom looks or works, call settings_guide, \
+then edit it.";
+
+/// What the settings file takes, as `settings_guide` answers: what people are told of it too. The
+/// app's own answer follows: where the file is, the themes there are, the keys each command has now,
+/// and what is wrong with what the file says.
+pub const SETTINGS: &str = include_str!("../../../../../docs/settings.md");
+
+/// What an agent is told besides, between the two.
+pub const SETTINGS_NOW: &str = "
+## For an agent
+
+When you have changed `keys`, call settings_guide again: it says what each command has now, and what \
+could not be used and why. Ask before you change `drive`. Tell the person new shortcuts as they press \
+them.
+
+How it is now, with the settings `file` of this computer:
+
+";
 
 /// How a widget is made, as `widget_guide` answers.
 pub const GUIDE: &str = r#"# Making a Northroom widget

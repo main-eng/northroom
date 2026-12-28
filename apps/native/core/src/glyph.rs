@@ -102,10 +102,12 @@ pub enum Glyph {
     Reload,
     /// Shows or hides the sidebar: Lucide's panel-left.
     Sidebar,
+    /// Opens the app's menu: three lines, as in Firefox.
+    Menu,
 }
 
 impl Glyph {
-    pub const ALL: [Glyph; 71] = [
+    pub const ALL: [Glyph; 72] = [
         Glyph::ArrowLeft,
         Glyph::ArrowRight,
         Glyph::House,
@@ -177,6 +179,7 @@ impl Glyph {
         Glyph::Globe,
         Glyph::Reload,
         Glyph::Sidebar,
+        Glyph::Menu,
     ];
 
     /// The name a shell knows the glyph by.
@@ -216,6 +219,7 @@ impl Glyph {
             Glyph::Globe => "globe",
             Glyph::Reload => "reload",
             Glyph::Sidebar => "sidebar",
+            Glyph::Menu => "menu",
             Glyph::FolderOpen => "folderOpen",
             Glyph::PencilSimple => "pencilSimple",
             Glyph::Trash => "trash",
@@ -275,6 +279,7 @@ impl Glyph {
             Glyph::Reload => {
                 r##"<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>"##
             }
+            Glyph::Menu => r##"<path d="M4 6h16M4 12h16M4 18h16"/>"##,
             Glyph::Sidebar => {
                 r##"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>"##
             }

@@ -534,6 +534,7 @@ pub struct NrTitleBar {
     pub fade_before: NrRect,
     pub fade_after: NrRect,
     pub update: NrRect,
+    pub menu: NrRect,
     /// How far the tabs are scrolled.
     pub offset: f64,
     /// How many tabs `nr_title_bar_tab` returns.
@@ -560,6 +561,7 @@ fn bar_of(layout: &crate::window::title_bar::Layout, carried: Option<usize>) -> 
         fade_before: rect(fade_before),
         fade_after: rect(fade_after),
         update: rect(layout.update),
+        menu: rect(layout.menu),
         offset: layout.offset,
         tab_count: layout.tabs.len(),
         carried: carried.map_or(-1, |tab| tab as i64),
@@ -782,6 +784,8 @@ pub enum NrBarControl {
     Home,
     /// The update button.
     Update,
+    /// The menu button.
+    Menu,
     /// A tab's cross.
     Close,
     Tab,
@@ -879,6 +883,7 @@ pub extern "C" fn nr_title_bar_hit(x: f64, y: f64) -> NrTitleBarHit {
         Control::Forward => (NrBarControl::Forward, -1),
         Control::Home => (NrBarControl::Home, -1),
         Control::Update => (NrBarControl::Update, -1),
+        Control::Menu => (NrBarControl::Menu, -1),
         Control::Close(tab) => (NrBarControl::Close, tab as i64),
         Control::Tab(tab) => (NrBarControl::Tab, tab as i64),
     };

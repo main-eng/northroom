@@ -7,7 +7,7 @@
 use crate::columns::{Columns, WebAsk};
 use crate::dialog::keys::{Dialog, Focus};
 use crate::ffi::{text_of, watch_open_columns, with_columns, NrKey, NrKeyPress, NrRect, NrText};
-use crate::menus::{self, BarCommand, FolderCommand, Prompt};
+use crate::menus::{self, shortcuts, BarCommand, FolderCommand, Prompt};
 use crate::sessions::start::{self, Choice};
 use crate::strings::{self, key};
 use crate::window::text_size::{self, Step};
@@ -15,7 +15,7 @@ use crate::workspace::{DriveError, DriveResult, Entry, EntryKind};
 use crate::Relock;
 use std::collections::VecDeque;
 use std::ffi::c_char;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -237,6 +237,8 @@ pub enum NrMenu {
     Widget,
     /// The menu of the title bar's computer switcher (`menu_computers`).
     Computers,
+    /// The menu of the title bar's menu button (`menu_app`), of the menu bar's entries.
+    App,
 }
 
 /// Whether the window shows a drive, and not Settings in its place.
@@ -305,8 +307,19 @@ fn update_label() -> String {
     crate::update::ffi::menu_label().to_owned()
 }
 
-/// The menu bar's menus.
+/// The menu bar's menus, with the keys the person set.
 pub fn menu_bar() -> Vec<menus::Menu> {
+    keyed_bar().0
+}
+
+/// The menu bar's menus, and the keys of the settings file they can't have.
+fn keyed_bar() -> (Vec<menus::Menu>, Vec<shortcuts::Refused>) {
+    let mut bar = bar_as_it_comes();
+    let refused = shortcuts::set().give(&mut bar);
+    (bar, refused)
+}
+
+fn bar_as_it_comes() -> Vec<menus::Menu> {
     let label = update_label();
     let phones = crate::remote::app::devices();
     let (count, folder, icons) = bar_selection();
@@ -328,6 +341,45 @@ pub fn menu_tray() -> menus::Menu {
         &crate::sessions::ffi::running_now(),
         language(),
     )
+    .keyed_as(&menu_bar())
+}
+
+/// The menu of the title bar's menu button.
+pub fn menu_app() -> menus::Menu {
+    menus::app::menu(menu_bar())
+}
+
+/// Takes the keys the settings `file` gives the app's commands into use, and shows a notice of any
+/// that can't be used. Returns whether they changed.
+pub(crate) fn load_shortcuts(file: &Path) -> Result<bool, String> {
+    let changed = shortcuts::load(file)?;
+    let refused = if changed { keyed_bar().1 } else { Vec::new() };
+    if !refused.is_empty() {
+        let why: Vec<String> = refused.iter().map(|one| one.say(language())).collect();
+        let title = crate::strings::text(language(), key::SHORTCUTS_REFUSED);
+        leave_notice(title, why.join(" "));
+    }
+    Ok(changed)
+}
+
+/// The keys of every command as they are now, by what the settings file calls it, and what is
+/// wrong with the ones it gives, for an agent that is to change them.
+pub(crate) fn shortcuts_now() -> (serde_json::Map<String, serde_json::Value>, Vec<String>) {
+    let (mut bar, refused) = keyed_bar();
+    let wrong = refused.iter().map(|one| one.say(language())).collect();
+    (shortcuts::now(&mut bar), wrong)
+}
+
+/// Opens the settings file for the person to change the keys in, every command and its keys
+/// written there first: what the file did not say yet is what they have now.
+fn edit_shortcuts() -> Effect {
+    let file = crate::paths::get().settings_file;
+    let listed = shortcuts::set().listed(&mut menu_bar());
+    let keys = [(shortcuts::KEYS, serde_json::Value::Object(listed))];
+    match crate::settings::file::write_keys(&file, keys) {
+        Ok(()) => Effect::OpenWithSystem(file),
+        Err(why) => Effect::Toast(menus::update_failed(language()), why.to_string()),
+    }
 }
 
 /// The tooltip on the menu bar's Northroom icon.
@@ -347,6 +399,7 @@ fn run_bar(command: BarCommand) -> Effect {
             nr_settings_open();
             Effect::Changed
         }
+        BarCommand::EditShortcuts => edit_shortcuts(),
         BarCommand::ChooseDrive => Effect::ChooseDrive,
         BarCommand::ConnectPhone => connect_phone(),
         BarCommand::ConnectMachine => {
@@ -1082,7 +1135,7 @@ pub unsafe extern "C" fn nr_menu_run(which: NrMenu, id: *const c_char) -> NrMenu
     // SAFETY: the caller passes a NUL-terminated string.
     let id = unsafe { text_of(id) };
     let effect = match which {
-        NrMenu::Bar => run_bar_entry(&id),
+        NrMenu::Bar | NrMenu::App => run_bar_entry(&id),
         NrMenu::Computers => menus::computers::chosen(&id).map_or(Effect::Nothing, show_computer),
         // Tray entries are also what a session notification runs when clicked.
         NrMenu::Tray => match menus::session_entry(&id) {
@@ -1189,6 +1242,7 @@ pub fn menu_tab(x: f64, y: f64) -> menus::Menu {
                 menus::Desktop::this(),
                 language(),
             )
+            .keyed_as(&menu_bar())
         },
     )
 }

@@ -103,6 +103,10 @@ impl Overlay {
         let menu = again(cx);
         let workspace = cx.entity();
         let run: Run = Rc::new(move |entry, window, cx| {
+            if crate::menu_bar::is_system(entry) {
+                crate::menu_bar::run_system(entry.role, window, cx);
+                return;
+            }
             let id = c(&entry.id);
             // SAFETY: a NUL-terminated string.
             let said = Said::of(&unsafe { nr_menu_run(which, id.as_ptr()) });

@@ -27,6 +27,7 @@ use kit::menu_model::{Check, Kind};
 use kit::nr::*;
 use northroom_core::menus::Role;
 pub use northroom_core::menus::{Entry as BarEntry, Menu as BarMenu};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 /// Whether `entry` is one of the platform's own commands.
@@ -38,11 +39,14 @@ pub fn menus() -> Vec<BarMenu> {
     menu_bar()
 }
 
-/// A chosen core menu command, by entry id.
+/// A chosen core menu command, by entry id. The platform shows the keys bound to an item's action,
+/// and a binding can't be taken back, so the keys are part of the action: an entry given others
+/// (`menus::shortcuts`) has the ones bound for those, and one with none has none.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = northroom, no_json)]
 pub struct RunCommand {
     pub id: String,
+    pub keys: String,
 }
 
 /// A core command that is disabled right now. Nothing handles it, so the platform greys it out.
@@ -50,6 +54,7 @@ pub struct RunCommand {
 #[action(namespace = northroom, no_json)]
 pub struct CommandOff {
     pub id: String,
+    pub keys: String,
 }
 
 /// A platform command the app carries out itself (`menus::Role`).
@@ -57,16 +62,18 @@ pub struct CommandOff {
 #[action(namespace = northroom, no_json)]
 pub struct SystemCommand {
     pub role: Role,
+    pub keys: String,
 }
 
 /// Key context for the menu bar's bindings. No view has it, so the bindings only label shortcuts
 /// beside items; the key itself goes to the views, then the window (`keys::window_key`).
 const SHOWN_ONLY: &str = "NorthroomMenuBar";
 
-/// The menus as last set.
+/// The menus as last set, and the entries whose keys were ever bound, each with those keys.
 #[derive(Default)]
 struct Shown {
     menus: Vec<BarMenu>,
+    bound: HashSet<(String, String)>,
 }
 
 impl Global for Shown {}
@@ -98,11 +105,6 @@ pub fn install(handle: WindowHandle<Workspace>, cx: &mut App) {
             }
         });
     });
-    let mut bindings = Vec::new();
-    for menu in menus() {
-        named_keys(&menu, &mut bindings, cx);
-    }
-    cx.bind_keys(bindings);
     cx.set_global(Shown::default());
     refresh(cx);
     // Checks add no status icon, though the tray menu can still be reported. Linux has no tray
@@ -189,8 +191,13 @@ fn install_tray(handle: WindowHandle<Workspace>, cx: &mut App) {
     cx.set_global(TrayShown { _tray: tray });
 }
 
-/// Bindings that label the shortcuts of `menu`'s entries.
-fn named_keys(menu: &BarMenu, bindings: &mut Vec<KeyBinding>, cx: &App) {
+/// Bindings that label the shortcuts of `menu`'s entries, but those `bound` already.
+fn named_keys(
+    menu: &BarMenu,
+    bound: &mut HashSet<(String, String)>,
+    bindings: &mut Vec<KeyBinding>,
+    cx: &App,
+) {
     let context: Rc<KeyBindingContextPredicate> = KeyBindingContextPredicate::parse(SHOWN_ONLY)
         .expect("a context's name is a predicate")
         .into();
@@ -200,12 +207,15 @@ fn named_keys(menu: &BarMenu, bindings: &mut Vec<KeyBinding>, cx: &App) {
     };
     for entry in &menu.entries {
         if let Some(submenu) = &entry.submenu {
-            named_keys(submenu, bindings, cx);
+            named_keys(submenu, bound, bindings, cx);
         }
         if entry.key.is_empty() || (entry.hidden && !HIDDEN_KEPT) {
             continue;
         }
         let keys = keystroke(&entry.key, entry.held);
+        if !bound.insert((format!("{:?} {}", entry.role, entry.id), keys.clone())) {
+            continue;
+        }
         bindings.extend(
             named_actions(entry)
                 .into_iter()
@@ -218,16 +228,19 @@ fn named_keys(menu: &BarMenu, bindings: &mut Vec<KeyBinding>, cx: &App) {
 /// plus its disabled stand-in.
 fn named_actions(entry: &BarEntry) -> Vec<Box<dyn Action>> {
     if !is_system(entry) {
-        let id = entry.id.clone();
+        let (id, keys) = (entry.id.clone(), entry.shortcut.clone());
         return vec![
-            Box::new(RunCommand { id: id.clone() }),
-            Box::new(CommandOff { id }),
+            Box::new(RunCommand {
+                id: id.clone(),
+                keys: keys.clone(),
+            }),
+            Box::new(CommandOff { id, keys }),
         ];
     }
     // Field commands are labelled by the field's own bindings.
     match os_action(entry.role) {
         Some(_) => Vec::new(),
-        None => vec![system_action(entry.role)],
+        None => vec![system_action(entry)],
     }
 }
 
@@ -258,6 +271,14 @@ pub fn refresh(cx: &mut App) {
     {
         return;
     }
+    let mut bound = std::mem::take(&mut cx.global_mut::<Shown>().bound);
+    let mut bindings = Vec::new();
+    for menu in &described {
+        named_keys(menu, &mut bound, &mut bindings, cx);
+    }
+    if !bindings.is_empty() {
+        cx.bind_keys(bindings);
+    }
     cx.set_menus(described.iter().map(platform_menu));
     #[cfg(target_os = "macos")]
     {
@@ -278,7 +299,10 @@ pub fn refresh(cx: &mut App) {
         kit::platform::hide_items(&hidden);
         kit::platform::paste_items(&pasting);
     }
-    cx.set_global(Shown { menus: described });
+    cx.set_global(Shown {
+        menus: described,
+        bound,
+    });
 }
 
 /// Whether hidden entries stay in the menu as hidden items that keep their shortcuts. Only AppKit
@@ -348,19 +372,19 @@ fn platform_item(entry: &BarEntry) -> MenuItem {
             },
             None => MenuItem::Action {
                 name: title.into(),
-                action: system_action(entry.role),
+                action: system_action(entry),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
         };
     }
-    let id = entry.id.clone();
+    let (id, keys) = (entry.id.clone(), entry.shortcut.clone());
     let checked = entry.check == Check::On;
     if entry.enabled {
-        MenuItem::action(title, RunCommand { id }).checked(checked)
+        MenuItem::action(title, RunCommand { id, keys }).checked(checked)
     } else {
-        MenuItem::action(title, CommandOff { id })
+        MenuItem::action(title, CommandOff { id, keys })
             .checked(checked)
             .disabled(true)
     }
@@ -420,11 +444,13 @@ fn text_action(role: Role) -> Option<Box<dyn Action>> {
 
 /// The action for a system role without an `OsAction`: a field text command, or a command the
 /// app carries out.
-fn system_action(role: Role) -> Box<dyn Action> {
-    text_action(role).unwrap_or_else(|| Box::new(SystemCommand { role }))
+fn system_action(entry: &BarEntry) -> Box<dyn Action> {
+    let (role, keys) = (entry.role, entry.shortcut.clone());
+    text_action(role).unwrap_or_else(|| Box::new(SystemCommand { role, keys }))
 }
 
-fn run_system(role: Role, window: &mut Window, cx: &mut App) {
+/// Carries out a platform command chosen in a drawn menu or by its keys.
+pub fn run_system(role: Role, window: &mut Window, cx: &mut App) {
     match role {
         // A Mac's own. On Windows GPUI stops the app that asks for them.
         Role::Hide | Role::HideOthers | Role::ShowAll if !cfg!(target_os = "macos") => {
@@ -586,7 +612,8 @@ pub fn register(table: &mut crate::script::Table) {
     // A check chooses an item as the menu bar does: by the command the item sends.
     table.answer(Route::Kind(NrScriptKind::Bar), |step, _, window, cx| {
         let id = step.text.clone();
-        window.dispatch_action(Box::new(RunCommand { id }), cx);
+        let keys = String::new();
+        window.dispatch_action(Box::new(RunCommand { id, keys }), cx);
         Answer::Done
     });
     table.answer(Route::Kind(NrScriptKind::TrayMenu), |_, _, _, _| {

@@ -7,11 +7,13 @@
 //! Labels come from the message catalogs (`strings`) in the interface language (English,
 //! ADR-0001).
 
+pub mod app;
 pub mod computers;
 pub mod ffi;
 mod icons;
 pub mod keys;
 pub mod layout;
+pub mod shortcuts;
 pub mod slash;
 pub mod text;
 mod widgets;
@@ -135,6 +137,10 @@ pub enum Role {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuRole {
     None,
+    /// The app's own, by its name.
+    App,
+    /// What is done to text, which each text offers itself.
+    Edit,
     /// The platform lists the open windows in it.
     Window,
     Help,
@@ -194,9 +200,14 @@ impl Entry {
 
     /// A command the platform performs.
     pub fn system(role: Role, title: &str) -> Self {
+        Self::system_named("", role, title)
+    }
+
+    /// A command the platform performs whose keys can be set (`shortcuts`), so it has an id.
+    fn system_named(id: &str, role: Role, title: &str) -> Self {
         Self {
             role,
-            ..Self::item("", title)
+            ..Self::item(id, title)
         }
     }
 
@@ -324,6 +335,11 @@ impl Menu {
         }
     }
 
+    fn playing(mut self, role: MenuRole) -> Self {
+        self.role = role;
+        self
+    }
+
     pub(crate) fn wide(mut self, min_width: f64) -> Self {
         self.min_width = min_width;
         self
@@ -405,6 +421,8 @@ const FORGET_PHONE_ID: &str = "forget-phone:";
 pub enum BarCommand {
     CheckForUpdates,
     ShowSettings,
+    /// Opens the settings file with the keys of every command in it (`shortcuts::Keys::listed`).
+    EditShortcuts,
     /// Opens the system folder picker to choose another drive.
     ChooseDrive,
     /// Show the QR code a phone pairs with (ADR-0016).
@@ -502,6 +520,12 @@ pub const REOPEN_CLOSED_TAB_KEYS: Shortcut = Shortcut::with('t', COMMAND | SHIFT
 /// menu entry shows under View, and an empty tab names it, so the key can be found.
 pub const SEARCH_KEYS: Shortcut = Shortcut::command('k');
 
+/// The entry that opens the settings file at the keys of every command (`shortcuts`).
+const SHORTCUTS_ENTRY: &str = "keyboard-shortcuts";
+/// The entries of two of the platform's commands (`Entry::system_named`).
+const FULL_SCREEN_ENTRY: &str = "full-screen";
+const MINIMIZE_ENTRY: &str = "minimize";
+
 /// Finder's shortcut for showing hidden files, also listed in the command palette.
 pub const HIDDEN_FILES_KEYS: Shortcut = Shortcut::with('.', COMMAND | SHIFT);
 
@@ -541,17 +565,18 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
             Entry::system(Role::StopSpeaking, say(key::MENU_STOP_SPEAKING)),
         ],
     );
-    let mut window = Menu::new(
+    let window = Menu::new(
         say(key::MENU_WINDOW),
         vec![
-            Entry::system(Role::Minimize, say(key::MENU_MINIMIZE)).keys(Shortcut::command('m')),
+            Entry::system_named(MINIMIZE_ENTRY, Role::Minimize, say(key::MENU_MINIMIZE))
+                .keys(Shortcut::command('m')),
             Entry::system(Role::Zoom, say(key::MENU_ZOOM)),
             Entry::separator(),
             Entry::system(Role::BringAllToFront, say(key::MENU_BRING_ALL_TO_FRONT)),
         ],
-    );
-    window.role = MenuRole::Window;
-    let mut help = Menu::new(
+    )
+    .playing(MenuRole::Window);
+    let help = Menu::new(
         say(key::MENU_HELP),
         vec![
             Entry::item("logs", say(key::MENU_OPEN_DIAGNOSTIC_LOGS)),
@@ -559,8 +584,8 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
             Entry::separator(),
             Entry::item("help", say(key::MENU_NORTHROOM_HELP)),
         ],
-    );
-    help.role = MenuRole::Help;
+    )
+    .playing(MenuRole::Help);
     vec![
         Menu::new(
             "Northroom",
@@ -569,6 +594,7 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                 Entry::item("updates", state.update_label).enabled(state.update_enabled),
                 Entry::separator(),
                 Entry::item("settings", say(key::MENU_SETTINGS)).keys(Shortcut::command(',')),
+                Entry::item(SHORTCUTS_ENTRY, say(key::MENU_KEYBOARD_SHORTCUTS)),
                 Entry::item("change-drive", say(key::MENU_CHANGE_DRIVE_FOLDER))
                     .enabled(state.drive_changeable),
                 Entry::item("connect-phone", say(key::MENU_CONNECT_PHONE)),
@@ -599,7 +625,8 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                 Entry::item("quit", say(key::MENU_QUIT)).keys(Shortcut::command('q')),
             ])
             .collect(),
-        ),
+        )
+        .playing(MenuRole::App),
         file_bar(&state),
         Menu::new(
             say(key::MENU_EDIT),
@@ -627,7 +654,8 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                 Entry::submenu(say(key::MENU_SPEECH), speech),
             ])
             .collect(),
-        ),
+        )
+        .playing(MenuRole::Edit),
         Menu::new(
             say(key::MENU_VIEW),
             [
@@ -670,8 +698,12 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                 Entry::item("zoom-out", say(key::MENU_ZOOM_OUT)).keys(ZOOM_OUT_KEYS),
                 Entry::item("actual-size", say(key::MENU_ACTUAL_SIZE)).keys(ACTUAL_SIZE_KEYS),
                 Entry::separator(),
-                Entry::system(Role::FullScreen, say(key::MENU_TOGGLE_FULL_SCREEN))
-                    .keys(Shortcut::with('f', COMMAND | CONTROL)),
+                Entry::system_named(
+                    FULL_SCREEN_ENTRY,
+                    Role::FullScreen,
+                    say(key::MENU_TOGGLE_FULL_SCREEN),
+                )
+                .keys(Shortcut::with('f', COMMAND | CONTROL)),
                 Entry::item("hidden-files", say(key::MENU_HIDDEN_FILES))
                     .keys(HIDDEN_FILES_KEYS)
                     .hidden(),
@@ -870,6 +902,7 @@ pub fn bar_command(id: &str) -> Option<BarCommand> {
     Some(match id {
         "updates" => BarCommand::CheckForUpdates,
         "settings" => BarCommand::ShowSettings,
+        SHORTCUTS_ENTRY => BarCommand::EditShortcuts,
         "change-drive" => BarCommand::ChooseDrive,
         "connect-phone" => BarCommand::ConnectPhone,
         "connect-machine" => BarCommand::ConnectMachine,
@@ -1837,7 +1870,7 @@ mod tests {
 
     use super::*;
 
-    fn titles(menu: &Menu) -> Vec<String> {
+    pub(super) fn titles(menu: &Menu) -> Vec<String> {
         menu.entries
             .iter()
             .filter(|entry| !entry.hidden)
@@ -1897,7 +1930,7 @@ mod tests {
     }
 
     /// Whether no separator leads, trails or doubles up, in the menu or any submenu.
-    fn separators_are_tidy(menu: &Menu) -> bool {
+    pub(super) fn separators_are_tidy(menu: &Menu) -> bool {
         let separator = |entry: &Entry| entry.kind == Kind::Separator;
         let tidy = !menu.entries.first().is_some_and(separator)
             && !menu.entries.last().is_some_and(separator)
@@ -1912,7 +1945,7 @@ mod tests {
             .all(separators_are_tidy)
     }
 
-    const STATE: BarState = BarState {
+    pub(super) const STATE: BarState = BarState {
         update_label: "Check for Updates…",
         update_enabled: true,
         folder_shows: true,
@@ -2121,12 +2154,13 @@ mod tests {
             stays: Some(true),
             ..STATE
         };
-        // Only a Mac draws the bar: pairing, and all that goes with it, has to be here.
+        // A person who looks for pairing by name finds it and all that goes with it.
         assert_eq!(
-            titles(state)[..6],
+            titles(state)[..7],
             [
                 "Check for Updates…",
                 "Settings…",
+                "Keyboard Shortcuts…",
                 "Connect Device…",
                 "Connect Over SSH…",
                 "Stay Reachable When Closed",
@@ -2322,7 +2356,7 @@ mod tests {
         assert_eq!(
             shown,
             [
-                "Northroom: About Northroom | Check for Updates… | - | Settings… | Change Folder… | Connect Device… | Connect Over SSH… | - | Services | - | Hide Northroom | Hide Others | Show All | - | Quit Northroom",
+                "Northroom: About Northroom | Check for Updates… | - | Settings… | Keyboard Shortcuts… | Change Folder… | Connect Device… | Connect Over SSH… | - | Services | - | Hide Northroom | Hide Others | Show All | - | Quit Northroom",
                 "File: New page | New folder | New session | Import… | - | Open in New Tab | - | Rename | Change Icon | Compress | Duplicate | - | Share… | Show in Finder | - | Move to Trash",
                 "Edit: Undo | Redo | - | Cut | Copy | Paste | Paste and Match Style | Delete | Select All | - | Look Up | Translate | Share… | - | Speech",
                 view,
@@ -2334,7 +2368,7 @@ mod tests {
             (bar[4].role, bar[5].role),
             (MenuRole::Window, MenuRole::Help)
         );
-        assert_eq!(bar[0].entries[8].role, Role::Services);
+        assert_eq!(bar[0].entries[9].role, Role::Services);
     }
 
     #[test]

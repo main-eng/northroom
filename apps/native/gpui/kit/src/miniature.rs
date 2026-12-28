@@ -5,8 +5,8 @@
 //! frame the window last drew, before the themes cover it, and where its panes were. Each pixel
 //! is then sorted by what it is made of (`sorted`): so much text, so much accent, so much of a
 //! colour of its own. A tile lays the panes over its theme's painting and pours its colours into
-//! those shares (`Shot::painted`). Nothing is laid out or drawn twice, and nothing leaves the
-//! computer or is written down.
+//! those shares (`Shot::painted`). The window draws one frame for it, without the menu that opened
+//! the themes, and nothing leaves the computer or is written down.
 //!
 //! Live pages (Home's widgets, an HTML file) are WebKit's and not in the frame. Their pictures
 //! come a moment later and are laid under it, and the tiles are painted once more.

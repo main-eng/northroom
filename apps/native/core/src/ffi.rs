@@ -2267,12 +2267,12 @@ static PALETTE: std::sync::Mutex<Option<crate::commands::Palette>> = std::sync::
 
 /// The commands the palette offers: while a drive is open, the drive's and then one for each
 /// running session; none in Settings.
-fn palette_commands() -> Vec<crate::commands::Command> {
+fn palette_commands(bar: &[crate::menus::Menu]) -> Vec<crate::commands::Command> {
     if nr_settings_tab() >= 0 || with_columns(|_| ()).is_none() {
         return Vec::new();
     }
     let language = interface_language();
-    let mut offered = crate::commands::drive_commands(language);
+    let mut offered = crate::commands::drive_commands(bar, language);
     offered.extend(crate::commands::session_commands(
         &crate::sessions::ffi::running_now(),
         language,
@@ -2315,8 +2315,8 @@ fn palette_files() -> Option<crate::commands::Files> {
 /// the drive's files as they are walked. The commands stay as they are read here until it closes.
 #[no_mangle]
 pub extern "C" fn nr_palette_open() {
-    let mut palette = crate::commands::Palette::open(palette_commands());
     let bar = crate::menus::ffi::menu_bar();
+    let mut palette = crate::commands::Palette::open(palette_commands(&bar));
     palette.find_menus(crate::commands::menu_commands(&bar));
     if let Some(files) = palette_files() {
         palette.find_files(files);
@@ -5028,6 +5028,9 @@ pub(crate) fn open_look_for_host() {
 /// `system_is_dark` says which look the system is showing, for a person who follows it.
 #[no_mangle]
 pub extern "C" fn nr_appearance_start(system_is_dark: bool) {
+    if let Err(why) = crate::menus::ffi::load_shortcuts(&crate::paths::get().settings_file) {
+        settings_file_broken(why);
+    }
     let Some(check) = &crate::launch::get().theme else {
         let file = crate::paths::get().settings_file;
         open_look(&file, system_is_dark);
@@ -5081,8 +5084,30 @@ fn watch_settings_file(file: PathBuf) {
     let _ = WATCH.set(std::sync::Mutex::new(watch));
 }
 
-/// The settings file changed on disk: its appearance applies when it differs from the one in
-/// effect. A file broken by hand is logged and leaves the appearance as it was; the
+/// Why the settings file can't be read; empty while it can.
+static SETTINGS_BROKEN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// The settings file can't be read, for the reason `why`: what it set before stays in effect, and
+/// whoever broke it is told where, once: its folder changes for other files too.
+fn settings_file_broken(why: String) {
+    if std::mem::replace(&mut *SETTINGS_BROKEN.relock(), why.clone()) == why {
+        return;
+    }
+    crate::diagnostics::write_with(
+        crate::diagnostics::Level::Warn,
+        "the settings file was not applied",
+        &serde_json::json!({ "why": why }),
+    );
+    eprintln!("the settings file was not applied: {why}");
+    let title = crate::strings::text(
+        interface_language(),
+        crate::strings::key::SETTINGS_FILE_BROKEN,
+    );
+    crate::menus::ffi::leave_notice(title, why);
+}
+
+/// The settings file changed on disk: its appearance and the keys it gives the app's commands
+/// apply when they differ from those in effect. A file broken by hand leaves both as they were; the
 /// drive it names is read at the next start (`selection`), since changing the drive ends every
 /// terminal, the agent's that wrote it among them.
 fn settings_file_changed(file: &Path) {
@@ -5099,16 +5124,11 @@ fn settings_file_changed(file: &Path) {
     });
     let changed = match changed {
         Ok(changed) => changed,
-        Err(why) => {
-            crate::diagnostics::write_with(
-                crate::diagnostics::Level::Warn,
-                "the settings file was not applied",
-                &serde_json::json!({ "why": why }),
-            );
-            eprintln!("the settings file was not applied: {why}");
-            return;
-        }
+        Err(why) => return settings_file_broken(why),
     };
+    SETTINGS_BROKEN.relock().clear();
+    // It was read a moment ago, so it reads.
+    let keys_changed = crate::menus::ffi::load_shortcuts(file).unwrap_or(false);
     let icons_changed =
         places::with_own(|columns| columns.workspace().load_icons(file)).unwrap_or(false);
     if changed {
@@ -5117,7 +5137,7 @@ fn settings_file_changed(file: &Path) {
         look_at_the_day();
         crate::remote::app::look_changed();
     }
-    if changed || icons_changed {
+    if changed || icons_changed || keys_changed {
         crate::notify_changed();
     }
 }

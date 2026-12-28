@@ -1,5 +1,5 @@
 //! The title bar: the sidebar's button, the computer switcher, back, forward and home, the open
-//! tabs and the update button, laid out by the core (`nr_title_bar_lay_out`).
+//! tabs, the update button and the menu's, laid out by the core (`nr_title_bar_lay_out`).
 //!
 //! A press asks the core what is under it (`nr_title_bar_hit`); a press on the bar itself moves
 //! the window. A middle click closes the tab it releases on (`nr_title_bar_middle_up`), a right
@@ -10,8 +10,8 @@
 //! the row and reorders the tabs (`nr_title_bar_hold`, `nr_title_bar_carry`,
 //! `nr_title_bar_let_go`).
 //!
-//! Controls show tooltips (`nr_title_bar_tooltip`). The sidebar's button, back, forward, home
-//! and the update button fade their background on hover (`nr_hover_level`). A hovered tab shows
+//! Controls show tooltips (`nr_title_bar_tooltip`). The sidebar's button, back, forward, home, the
+//! update button and the menu's fade their background on hover (`nr_hover_level`). A hovered tab shows
 //! its close button over the end of its title, which fades out before it the way an overlong
 //! title fades at the tab's edge; the core says when and where (`nr_title_bar_tab`). A title
 //! that starts as another tab's does is cut in the middle instead, keeping the part that tells
@@ -211,6 +211,10 @@ impl TitleBar {
                 self.computers_menu(cx);
                 return;
             }
+            NrBarControl::Menu => {
+                self.app_menu(cx);
+                return;
+            }
             NrBarControl::Sidebar => toggle_sidebar(),
             NrBarControl::Back => nr_tab_back(),
             NrBarControl::Forward => nr_tab_forward(),
@@ -280,6 +284,19 @@ impl TitleBar {
             which: NrMenu::Computers,
             again,
             at: point(under.origin.x, under.origin.y + under.size.height),
+            below: true,
+        });
+    }
+
+    /// Hangs the app's menu (`menus::app`) under its button, their right edges in line.
+    fn app_menu(&self, cx: &mut Context<Self>) {
+        let under = self.in_window(&self.laid.bar.menu);
+        let wide = px(kit::menu::Menus::width_of(&menu_app()));
+        let again: kit::menu::Again = Rc::new(|_| menu_app());
+        cx.emit(Ask::Menu {
+            which: NrMenu::App,
+            again,
+            at: point(under.right() - wide, under.bottom()),
             below: true,
         });
     }
@@ -566,6 +583,7 @@ fn paint(
         }
     });
     paint_update(window, cx, read, rect(&bar.update), &place);
+    paint_menu(window, cx, rect(&bar.menu), &place);
     Laid { bar, tabs }
 }
 
@@ -907,6 +925,14 @@ fn paint_update(
     } else {
         icons::draw(window, cx, Glyph::ArrowCircleUp, glyph, color(Token::Cta));
     }
+}
+
+/// Paints the button that opens the app's menu, lit under the pointer.
+fn paint_menu(window: &mut Window, cx: &mut App, button: Bounds<Pixels>, place: &Placed) {
+    let level = fade(window, c"menu", place.lit(button));
+    place.light(window, button, 0.08 * level);
+    let glyph = place.at(kit::core::inset(button, 6.0, 6.0));
+    icons::draw(window, cx, Glyph::Menu, glyph, color(Token::Foreground));
 }
 
 // MARK: A check's steps

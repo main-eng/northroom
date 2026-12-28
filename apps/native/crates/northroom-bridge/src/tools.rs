@@ -1,5 +1,6 @@
 //! The app's own tools for the agent (ADR-0030): to open a file in a tab, to read how a widget
-//! is made, to see one as it will look, and to pin, arrange and take out the person's widgets.
+//! is made, to see one as it will look, to pin, arrange and take out the person's widgets, and to
+//! read what the app's settings file takes.
 //!
 //! The agent is given them as it is given any server of tools (the Model Context Protocol): as
 //! a conversation opens, the bridge names itself, started with `--tools <socket>`, as a server
@@ -23,7 +24,12 @@ const CALL_MOST_BYTES: u64 = 64 * 1024;
 /// each size; after it, the app is taken to be closed.
 const PATIENCE: Duration = Duration::from_secs(30);
 /// The tools that change nothing the person has arranged.
-const SHOWS: [&str; 3] = [guide::OPEN_FILE, guide::WIDGET_GUIDE, guide::SEE_WIDGET];
+const SHOWS: [&str; 4] = [
+    guide::OPEN_FILE,
+    guide::WIDGET_GUIDE,
+    guide::SEE_WIDGET,
+    guide::SETTINGS_GUIDE,
+];
 /// What the agent is told when the app did not answer.
 const AWAY: &str = "Northroom did not answer, so its window may be closed. The file is where you \
     saved it: tell the person its name.";
@@ -290,6 +296,14 @@ pub fn listed() -> Value {
                 &[],
             ),
         ),
+        tool(
+            guide::SETTINGS_GUIDE,
+            "Read Northroom's settings",
+            "Where Northroom's own settings file is and what it takes: its keyboard shortcuts, \
+             theme, colours, text size, fonts and the agents it starts, with every command's keys \
+             as they are now. Read it before you change how Northroom looks or works.",
+            takes(json!({}), &[]),
+        ),
     ])
 }
 
@@ -306,7 +320,7 @@ fn called(params: &Value, does: impl Fn(&str, &Value) -> Value) -> Value {
         .as_str()
         .is_some_and(|path| !path.trim().is_empty());
     let done = match tool {
-        guide::ARRANGE_WIDGETS => does(tool, with),
+        guide::ARRANGE_WIDGETS | guide::SETTINGS_GUIDE => does(tool, with),
         guide::OPEN_FILE | guide::SEE_WIDGET | guide::PIN_WIDGET | guide::UNPIN_WIDGET => {
             match names_file {
                 true => does(tool, with),
@@ -320,6 +334,10 @@ fn called(params: &Value, does: impl Fn(&str, &Value) -> Value) -> Value {
     }
     match tool {
         guide::SEE_WIDGET => seen(&done),
+        guide::SETTINGS_GUIDE => {
+            let (takes, now) = (guide::SETTINGS, guide::SETTINGS_NOW);
+            said(&format!("{takes}{now}{done}"), false)
+        }
         guide::OPEN_FILE => said(
             "It is open in a tab beside the one the person is in, marked as new.",
             false,
@@ -438,7 +456,8 @@ mod tests {
                 guide::SEE_WIDGET,
                 guide::PIN_WIDGET,
                 guide::UNPIN_WIDGET,
-                guide::ARRANGE_WIDGETS
+                guide::ARRANGE_WIDGETS,
+                guide::SETTINGS_GUIDE
             ]
         );
         // What it is told names each of them it has to call by itself.
