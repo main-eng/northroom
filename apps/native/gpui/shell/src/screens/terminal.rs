@@ -818,10 +818,10 @@ impl Terminal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Under a conversation they are attached to the next thing said, and the keys stay
-        // with the message box.
+        // Under a conversation they are attached to the next thing said, in its message box.
         if self.conversation.shows() {
             if conversation::Shown::attach(self.shown, dropped.paths()) {
+                window.focus(self.conversation.typing(), cx);
                 cx.notify();
             }
             return;
@@ -845,7 +845,10 @@ impl Terminal {
             return false;
         };
         if self.conversation.shows() {
-            conversation::Shown::refer(self.shown, &drag.ids);
+            // The press that took them up gave the list the keys, which would rename a file there.
+            if conversation::Shown::refer(self.shown, &drag.ids) {
+                window.focus(self.conversation.typing(), cx);
+            }
             window.refresh();
             return true;
         }

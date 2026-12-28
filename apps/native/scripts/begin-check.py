@@ -6,8 +6,9 @@ is typed in it must be the first thing said in the session Return starts, with t
 in it. A press on the agent's name in it must leave the menu open once it is let go, and the
 agent picked there must be the one that starts. With an agent that had a conversation before, a
 model picked in that menu and a command picked in the list for "/" or the plus must reach the
-session, with what was typed left alone. It needs FFmpeg and a desktop session, and keeps its
-pictures and logs under the printed scratch directory.
+session, with what was typed left alone. A file carried from the tree to a conversation must go
+with what is typed next. It needs FFmpeg and a desktop session, and keeps its pictures and logs
+under the printed scratch directory.
 """
 
 import importlib.util
@@ -156,6 +157,29 @@ def check_draft(folder, app):
         raise ValueError(f"Return did not say what was typed: {prompts}")
 
 
+def check_carried(folder, app):
+    """A file carried from the tree to a conversation goes with what is typed next: the message box
+    has the keys then, and not the tree, where Return renames the file."""
+    module = providers()
+    module.prepare(folder, "claude", "claude-acp")
+    (folder / "drive/plan.md").write_text("# Plan\n")
+    steps = (
+        "ev:wait,ev:wait,ev:wait,ev:click:700:762,ev:wait,ev:text:Begin,ev:key:return,"
+        "ev:wait,ev:wait,ev:wait,ev:wait,ev:drag:100:61:760:500,ev:wait,ev:shot:dropped,ev:text:Read_it,ev:wait,"
+        "ev:shot:carried,ev:key:return,ev:wait,ev:wait,ev:wait,ev:shot:said,ev:state"
+    )
+    start(folder, app, steps)
+    sent = [
+        call["params"]["prompt"]
+        for call in told(folder)[0]
+        if call["method"] == "session/prompt"
+    ]
+    if [prompt[0]["text"] for prompt in sent] != ["Begin", "Read it"]:
+        raise ValueError(f"what was typed after the file was not said: {sent}")
+    if "plan.md" not in json.dumps(sent[1][1:]):
+        raise ValueError(f"the file carried did not go with what was typed: {sent}")
+
+
 def check_known(folder, app):
     """That agent's model and commands, listed over the widget: a press on a row is the row's
     and not the widget's."""
@@ -245,6 +269,7 @@ def main():
         ("plain", lambda folder: check(folder, app, None)),
         ("known", lambda folder: check_known(folder, app)),
         ("draft", lambda folder: check_draft(folder, app)),
+        ("carried", lambda folder: check_carried(folder, app)),
     ]
     for name, run in checks:
         try:
