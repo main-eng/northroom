@@ -159,7 +159,8 @@ fn started_name(arguments: &[String]) -> Option<&str> {
     }
 }
 
-/// The name a program was started under: the last path component, minus any script extension.
+/// The name a program was started under: the last path component, minus any script extension,
+/// however that is written: Windows' own are `PING.EXE`.
 fn program_name(argument: &str) -> &str {
     let parts = |letter| letter == '/' || (cfg!(windows) && letter == '\\');
     let name = argument.rsplit(parts).next().unwrap_or(argument);
@@ -167,7 +168,10 @@ fn program_name(argument: &str) -> &str {
     SCRIPT_ENDINGS
         .iter()
         .chain(on_windows)
-        .find_map(|ending| name.strip_suffix(ending))
+        .find_map(|ending| {
+            let (own, last) = name.split_at_checked(name.len().checked_sub(ending.len())?)?;
+            last.eq_ignore_ascii_case(ending).then_some(own)
+        })
         .unwrap_or(name)
 }
 
@@ -510,6 +514,13 @@ mod tests {
             Agent::running(&words(&["node", "--no-warnings", "/x/bin/gemini.js"])),
             Some(Agent::Gemini)
         );
+        assert_eq!(program_name("/x/bin/Serve.JS"), "Serve");
+        let ping = r"C:\Windows\System32\PING.EXE";
+        assert_eq!(
+            program_name(ping),
+            if cfg!(windows) { "PING" } else { ping }
+        );
+        assert_eq!(program_name("\u{65e5}\u{672c}"), "\u{65e5}\u{672c}");
         assert_eq!(Agent::running(&words(&["agent"])), Some(Agent::Cursor));
         assert_eq!(Agent::running(&words(&["agy"])), Some(Agent::Antigravity));
         assert_eq!(Agent::running(&words(&["opencode"])), Some(Agent::OpenCode));

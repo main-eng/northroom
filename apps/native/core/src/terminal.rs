@@ -819,9 +819,10 @@ impl Terminal {
         self.shared.state.relock().session.busy
     }
 
-    /// The program's last title, for the sessions list; empty until it sets one.
+    /// What the program says it is or does (`Session::called`), for the sessions list; empty
+    /// until it does.
     pub fn title(&self) -> String {
-        self.shared.state.relock().session.title.clone()
+        self.shared.state.relock().session.called().to_owned()
     }
 
     /// The program the person started in the foreground, by the name it was started under

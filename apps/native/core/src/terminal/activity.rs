@@ -215,6 +215,8 @@ pub fn read_notification_activity(text: &str) -> Activity {
 pub struct Changes {
     /// The title set last, if any.
     pub title: Option<String>,
+    /// What the app's bridge calls the conversation, last (`Session::called`).
+    pub name: Option<String>,
     /// The text of the last notification, if any.
     pub notification: Option<String>,
     /// The activity a launch hook reported last, if any.
@@ -368,6 +370,7 @@ const SESSION_PREFIX: &str = "northroom;session=";
 const SESSION_FOLDER_PREFIX: &str = "northroom;session-dir=";
 const OPENED_PREFIX: &str = "northroom;opened=";
 /// A permission the agent asks for: the tool, a semicolon, then what it would run or touch.
+const NAME_PREFIX: &str = "northroom;name=";
 const ALLOW_PREFIX: &str = "northroom;allow=";
 const QUESTION_PREFIX: &str = "northroom;question=";
 const NOTICE_PREFIX: &str = "northroom;notice=";
@@ -438,6 +441,7 @@ fn hook_kind(text: &str) -> &'static str {
         (SESSION_PREFIX, "session"),
         (SESSION_FOLDER_PREFIX, "session-dir"),
         (OPENED_PREFIX, "opened"),
+        (NAME_PREFIX, "name"),
         (ALLOW_PREFIX, "asked"),
         (QUESTION_PREFIX, "asked"),
         (NOTICE_PREFIX, "asked"),
@@ -547,6 +551,8 @@ fn read_hook(text: &str, changes: &mut Changes) {
         changes.asked = Some(asked);
     } else if let Some(said) = text.strip_prefix(SAID_PREFIX) {
         changes.said = hook_text(said);
+    } else if let Some(name) = text.strip_prefix(NAME_PREFIX) {
+        changes.name = Some(name.chars().take(TITLE_MAX_CHARS).collect());
     } else if let Some(jobs) = text.strip_prefix(JOBS_PREFIX) {
         changes.jobs = Some(read_jobs(jobs));
     } else if let Some(asks) = text.strip_prefix(TOOL_PREFIX) {
@@ -622,7 +628,9 @@ pub struct Launched {
 /// One session's changing activity.
 pub struct Session {
     pub activity: Activity,
-    pub title: String,
+    title: String,
+    /// What the app's bridge calls the conversation it is in, once it has said.
+    name: Option<String>,
     /// The agent in the terminal's foreground, when one is (`terminal::agent`).
     pub agent: Option<crate::terminal::agent::Agent>,
     /// Something the person started, an agent or any other program, holds the foreground, so the
@@ -660,6 +668,7 @@ impl Default for Session {
         Self {
             activity: Activity::Starting,
             title: String::new(),
+            name: None,
             agent: None,
             busy: false,
             hooked: false,
@@ -691,7 +700,7 @@ impl Session {
                 session.activity,
                 session.asked.clone(),
                 session.jobs().to_vec(),
-                crate::sessions::doing_of(&session.title),
+                crate::sessions::doing_of(session.called()),
                 session.conversation.clone(),
             )
         };
@@ -740,6 +749,7 @@ impl Session {
         };
         if self.conversation.as_ref().is_some_and(|held| held != id) {
             self.said = None;
+            self.name = None;
         }
         self.conversation = Some(id.clone());
     }
@@ -756,6 +766,9 @@ impl Session {
         let read = self.read(changes);
         if let Some(title) = &changes.title {
             self.title.clone_from(title);
+        }
+        if changes.name.is_some() {
+            self.name.clone_from(&changes.name);
         }
         let Some(mut next) = read else {
             return;
@@ -915,6 +928,18 @@ impl Session {
     /// a conversation the app draws.
     pub fn bridged(&self) -> bool {
         !self.ended && crate::terminal::agent::Agent::runs_bridge(&self.launched.arguments)
+    }
+
+    /// What the program says it is or does: the title it set, or in a conversation the name the
+    /// bridge gives it. On Windows any program in a terminal can set its title, and npm, which
+    /// starts most agents, sets it to its own command. Elsewhere only the bridge writes to it, so
+    /// the title names a conversation that a bridge from before it said so still runs.
+    pub fn called(&self) -> &str {
+        if !self.bridged() {
+            return &self.title;
+        }
+        let title = if cfg!(windows) { "" } else { &self.title };
+        self.name.as_deref().unwrap_or(title)
     }
 
     /// The conversation the app's bridge keeps a log of for this session, whether or not
@@ -1339,6 +1364,44 @@ mod tests {
             title: Some(title.to_owned()),
             ..Changes::default()
         }
+    }
+
+    #[test]
+    fn a_conversation_is_called_what_its_bridge_says_and_nothing_else_names_it() {
+        let mut session = Session::default();
+        let mut signals = Signals::default();
+        session.observe(&titled("PowerShell"), false);
+        assert_eq!(session.called(), "PowerShell");
+        session.launched(Launched {
+            arguments: vec![northroom_bridge::PROGRAM.to_owned()],
+            folder: None,
+        });
+        // As npm titles the terminal it starts an agent in, which it only can on Windows.
+        let npm = titled("npm exec @agentclientprotocol/claude-agent-acp@0.116.0");
+        session.observe(&npm, false);
+        let unnamed = if cfg!(windows) {
+            ""
+        } else {
+            session.title.as_str()
+        };
+        assert_eq!(session.called(), unnamed);
+        let named = signals.observe("\u{1b}]6973;northroom;name=Plan the week\u{7}");
+        assert!(session.observe(&named, false), "its row is called so");
+        assert_eq!(session.called(), "Plan the week");
+        assert!(!session.observe(&npm, false), "its row stays as it is");
+        assert_eq!(session.called(), "Plan the week");
+        // It is said again to an app that comes back, and another conversation has its own.
+        assert!(signals.again().contains("name=Plan the week"));
+        session.observe(
+            &signals.observe("\u{1b}]6973;northroom;session=1a2b\u{7}"),
+            false,
+        );
+        assert_eq!(session.called(), "Plan the week");
+        session.observe(
+            &signals.observe("\u{1b}]6973;northroom;session=3c4d\u{7}"),
+            false,
+        );
+        assert_ne!(session.called(), "Plan the week");
     }
 
     #[test]

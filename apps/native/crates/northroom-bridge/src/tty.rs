@@ -13,15 +13,19 @@ pub use unix::{orders, quiet};
 #[cfg(windows)]
 pub use windows::{orders, quiet};
 
-/// Names the session `title`, as any program names its terminal (OSC 2). A character that
-/// would end the name early is left out.
+/// Names the session `title`, as any program names its terminal (OSC 2), and says so to the app
+/// as its bridge: on Windows whatever runs in the terminal can name it. A character that would
+/// end the name early is left out.
 pub fn title(title: &str) {
     let title: String = title
         .chars()
         .filter(|letter| !letter.is_control())
         .collect();
     let mut out = io::stdout().lock();
-    let _ = write!(out, "\x1b]2;{title}\x07");
+    let _ = write!(
+        out,
+        "\x1b]2;{title}\x07\x1b]6973;northroom;name={title}\x07"
+    );
     let _ = out.flush();
 }
 
