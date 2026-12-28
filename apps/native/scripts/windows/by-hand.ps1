@@ -10,6 +10,7 @@
 #   drag <x> <y> <x> <y>    type <words>           key <as SendKeys writes it: {ENTER}, ^n>
 #   place                   says where the window is and how it is shown
 #   start                   starts the app again, when it was closed
+#   run <command>           runs a line of PowerShell
 param(
     [Parameter(Mandatory)][string]$Setup,
     [Parameter(Mandatory)][string]$Out
@@ -106,6 +107,7 @@ function Invoke-Step([string]$step) {
         'type' { [System.Windows.Forms.SendKeys]::SendWait(($rest -replace '([+^%~(){}\[\]])', '{$1}')) }
         'key' { [System.Windows.Forms.SendKeys]::SendWait($rest) }
         'place' { }
+        'run' { Invoke-Expression $rest | Out-String }
         'start' { if ($app.HasExited) { Start-App } }
         'drag' {
             Move-Hand $at[0] $at[1]
