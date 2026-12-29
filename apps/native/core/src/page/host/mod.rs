@@ -627,10 +627,21 @@ struct Log {
     range_requests: u64,
     /// Every served file, by its path in the folder.
     served: BTreeSet<String>,
-    /// The databases the page queried, each with its version after the page's last query.
-    asked: BTreeMap<PathBuf, Version>,
+    /// The databases the page queried.
+    asked: BTreeMap<PathBuf, Queried>,
     /// Something else changed a queried database, and the page has not been told yet.
     asked_changed: bool,
+}
+
+/// A database the page queried.
+#[derive(Debug)]
+struct Queried {
+    /// Its version, as the page's queries left it or found it.
+    known: Version,
+    /// How many of the page's queries of it run now. Until they end, a change may be their own.
+    running: usize,
+    /// It was looked at meanwhile, and is to be again.
+    looked: bool,
 }
 
 // The scheme.
@@ -1417,31 +1428,57 @@ impl Host {
             }
             _ => {}
         }
-        // Changes made by others since the page's last query are still reported after this
-        // call; the call's own changes are not.
-        let before = Version::of(&file);
         let (runs_on, access) = match &self.copies {
             Some(copies) => copies.of(&file)?,
             None => (file.clone(), Access::Creates),
         };
+        let before = self.begins(&file);
         let answer = database::ask(&runs_on, &statements, access);
-        let mut log = self.log();
-        if log.asked.get(&file).is_some_and(|known| *known != before) {
-            log.asked_changed = true;
-        }
-        // A call that wrote nothing leaves a change made while it ran to be told.
-        let now = Version::of(&file);
-        let known = if now.is_written_since(&before) {
-            now
-        } else {
-            before
-        };
-        log.asked.insert(file.clone(), known);
-        drop(log);
+        self.ends(&file, &before);
         if let Some(told) = &self.database_asked {
             told(&file);
         }
         answer
+    }
+
+    /// A query of the database `file` is about to run. Returns its version before. What others
+    /// changed since the page's last query is still reported after this one.
+    fn begins(&self, file: &Path) -> Version {
+        let mut log = self.log();
+        let before = Version::of(file);
+        let queried = log.asked.entry(file.to_owned()).or_insert_with(|| Queried {
+            known: before.clone(),
+            running: 0,
+            looked: false,
+        });
+        let changed = queried.running == 0 && queried.known != before;
+        if changed {
+            queried.known = before.clone();
+        }
+        queried.running += 1;
+        log.asked_changed |= changed;
+        before
+    }
+
+    /// The query of `file` that began at its version `before` ran. What it wrote is not reported;
+    /// one that wrote nothing leaves a change made while it ran to be.
+    fn ends(&self, file: &Path, before: &Version) {
+        let mut log = self.log();
+        let Some(queried) = log.asked.get_mut(file) else {
+            return;
+        };
+        let now = Version::of(file);
+        if now.is_written_since(before) {
+            queried.known = now.clone();
+        }
+        queried.running -= 1;
+        // Nothing else may draw the window again for a change that was put off.
+        let again =
+            queried.running == 0 && std::mem::take(&mut queried.looked) && queried.known != now;
+        drop(log);
+        if again {
+            crate::notify_changed();
+        }
     }
 
     /// Whether something other than the page changed a queried database since the page's last
@@ -1452,10 +1489,14 @@ impl Host {
         }
         let mut log = self.log();
         let mut changed = std::mem::take(&mut log.asked_changed);
-        for (file, known) in &mut log.asked {
+        for (file, queried) in &mut log.asked {
+            if queried.running > 0 {
+                queried.looked = true;
+                continue;
+            }
             let now = Version::of(file);
-            if now != *known {
-                *known = now;
+            if now != queried.known {
+                queried.known = now;
                 changed = true;
             }
         }

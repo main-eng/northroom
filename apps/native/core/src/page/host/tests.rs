@@ -992,6 +992,27 @@ fn a_page_is_told_once_when_something_else_changes_a_database_it_asked() {
     assert!(!page.data_changed());
 }
 
+/// The window, or a link, may look while the page's own write is being made.
+#[test]
+fn a_page_s_own_write_is_no_change_even_while_it_is_made() {
+    let fixture = fixture();
+    let page = Host::page(&fixture.root.join("scenes/a.html"), &fixture.resources);
+    asked(&page, "live.sqlite", json!([["CREATE TABLE t (i)", []]]));
+    let many = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000) \
+                INSERT INTO t SELECT i FROM n";
+    std::thread::scope(|threads| {
+        let writes = threads.spawn(|| {
+            for _ in 0..20 {
+                asked(&page, "live.sqlite", json!([[many, []]]));
+            }
+        });
+        while !writes.is_finished() {
+            assert!(!page.data_changed());
+        }
+    });
+    assert!(!page.data_changed());
+}
+
 /// A job says it has begun and then what came of it, some milliseconds apart: the second write
 /// lands while the page reads the first.
 #[test]
