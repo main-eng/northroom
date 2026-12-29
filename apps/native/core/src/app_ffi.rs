@@ -1000,27 +1000,34 @@ pub unsafe extern "C" fn nr_html_page_loaded(id: u64, served: *const c_char) {
     crate::ffi::watch_open_columns();
 }
 
-/// Handles a message the live page of `file` posted (`window.__nrPost`). Returns whether it opened
-/// a file in a tab (`Columns::open_from_page`), so the window catches up. `shown` says where the page
-/// is.
-///
-/// # Safety
-/// `file` and `message` are NUL-terminated strings.
-#[no_mangle]
-pub unsafe extern "C" fn nr_html_page_said(
-    file: *const c_char,
-    message: *const c_char,
-    shown: crate::columns::PageIn,
-) -> bool {
-    // SAFETY: the caller passes NUL-terminated strings.
-    let (file, message) = unsafe { (text_of(file), text_of(message)) };
-    let Some(named) = crate::page::host::asks_to_open(&message) else {
-        return false;
+/// What came of a message a live page posted (`html_page_said`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageSaid {
+    /// It opened a file in a tab, so the window catches up.
+    Tab,
+    /// It opens this website, which the shell hands to the person's browser.
+    Site(String),
+    Nothing,
+}
+
+/// Handles a message the live page of `file` posted (`window.__nrPost`): it may ask to open a file
+/// in a tab (`Columns::open_from_page`), or a website (`Columns::site_from_page`). `shown` says
+/// where the page is.
+pub fn html_page_said(file: &Path, message: &str, shown: crate::columns::PageIn) -> PageSaid {
+    let Some(named) = crate::page::host::asks_to_open(message) else {
+        return PageSaid::Nothing;
     };
-    let opened =
-        crate::ffi::with_columns(|columns| columns.open_from_page(Path::new(&file), &named, shown));
+    let said = crate::ffi::with_columns(|columns| {
+        if columns.site_from_page(file, &named, shown) {
+            PageSaid::Site(named)
+        } else if columns.open_from_page(file, &named, shown) {
+            PageSaid::Tab
+        } else {
+            PageSaid::Nothing
+        }
+    });
     crate::ffi::watch_open_columns();
-    opened.unwrap_or(false)
+    said.unwrap_or(PageSaid::Nothing)
 }
 
 /// Whether page `id` should reload because its file or a file it read changed on disk.

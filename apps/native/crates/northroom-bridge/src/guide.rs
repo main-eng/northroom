@@ -109,7 +109,8 @@ addEventListener('nr:change', load); // something else changed it
 ```
 
 A press can open a file of theirs in a tab: `window.__nr.open('/Plans/Board.html')`, from the top of
-their folder, or without the slash from the widget's own. Call it only from a press or a key.
+their folder, or without the slash from the widget's own. An `https://` address opens in their
+browser. Call it only from a press or a key.
 
 Save as they go, with no Save button. See_widget runs the page for real: do not fill it with
 made-up entries. Start empty, with a line that says what to do.

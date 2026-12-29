@@ -31,13 +31,14 @@ use kit::core::c;
 #[cfg(target_os = "macos")]
 use kit::hosted_input::Forward;
 use kit::nr::*;
+use northroom_core::app_ffi::{PageSaid, html_page_said};
 use northroom_core::columns::PageIn;
 use northroom_core::page::faults::{self, Faults, Shown};
 use northroom_core::window::widgets::Background;
 use std::cell::Cell;
 #[cfg(target_os = "macos")]
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use webhost::HtmlPage;
@@ -174,6 +175,7 @@ impl Html {
         };
         let focus = cx.focus_handle();
         let acted = Rc::<Acts>::default();
+        let file = PathBuf::from(path);
         let (did, holds, shown_in) = (acted.clone(), focus.clone(), window.window_handle());
         page.on_said(move |message| {
             #[cfg(not(target_os = "macos"))]
@@ -193,11 +195,8 @@ impl Html {
             {
                 return;
             }
-            let message = c(message);
-            // SAFETY: NUL-terminated strings.
-            if unsafe { nr_html_page_said(named.as_ptr(), message.as_ptr(), shown) } {
-                let _ = woken.update(&mut async_cx.clone(), |_, cx| cx.emit(Ask::Changed));
-            }
+            let said = html_page_said(&file, message, shown);
+            let _ = woken.update(&mut async_cx.clone(), |_, cx| Self::open_said(said, cx));
         });
         let starting = page.clone();
         webhost::run::spawn(async move { starting.start().await });
@@ -233,6 +232,15 @@ impl Html {
             notice: None,
             #[cfg(target_os = "macos")]
             forward: Forward::default(),
+        }
+    }
+
+    /// Shows what the page opened: a file has its tab, and a website goes to the person's browser.
+    fn open_said(said: PageSaid, cx: &mut Context<Self>) {
+        match said {
+            PageSaid::Tab => cx.emit(Ask::Changed),
+            PageSaid::Site(address) => kit::platform::open_address(&address, cx),
+            PageSaid::Nothing => {}
         }
     }
 

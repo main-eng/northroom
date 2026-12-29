@@ -2,7 +2,8 @@
 
 Home is no tab: a file opened from it has a tab of its own, the house goes back with the tabs as
 they were, and closing the last tab, or one come to from Home, shows it. A press in a widget opens
-a file of the drive in front (`window.__nr.open`), and a page that asks with no press opens nothing.
+a file of the drive in front, or a website in the browser (`window.__nr.open`), and a page that asks
+with no press opens nothing.
 
 Usage: home-check.py [app]    (a copy from snapshot-app.sh; without one the build is copied)
 """
@@ -17,8 +18,10 @@ HERE = Path(__file__).resolve().parent
 PAGE = """<!doctype html><style>body{margin:0;background:green;height:100vh}</style>
 <script>
 window.__nrPost({ type: 'open', path: '/Plan.md' })
+window.__nrPost({ type: 'open', path: 'https://example.com/unasked' })
 try { window.__nr.open('/Plan.md') } catch (error) {}
-document.addEventListener('click', () => window.__nr.open('/Films/Notes.md'))
+document.addEventListener('click', (press) =>
+  window.__nr.open(press.clientY > innerHeight / 2 ? 'https://example.com/pressed' : '/Films/Notes.md'))
 </script>"""
 # Points of the 1280 x 800 window: the tree's rows are 30 apart from y 61, the widget fills Home's
 # left third, and the house is the fourth button of the bar.
@@ -28,6 +31,7 @@ STEPS = [
     ("pinned", "ev:rclick:80:91,ev:click:146:159,ev:wait,ev:wait,ev:wait"),
     ("pressed", "ev:click:420:200,ev:wait,ev:wait,ev:shot:pressed"),
     ("house", f"{HOUSE},ev:wait,ev:wait,ev:shot:home"),
+    ("pressed for a website", "ev:click:420:340,ev:wait,ev:wait"),
     ("from the tree", "ev:click:100:151,ev:wait"),
     ("house again", f"{HOUSE},ev:wait"),
     ("close on Home", "ev:key:w:cmd,ev:wait"),
@@ -43,6 +47,7 @@ EXPECTED = [
     ([], ""),
     ([], ""),
     (["Notes"], "Notes"),
+    (["Notes"], ""),
     (["Notes"], ""),
     (["Notes", "Plan"], "Plan"),
     (["Notes", "Plan"], ""),
@@ -85,7 +90,10 @@ def main():
             raise SystemExit(f"{name}: tabs {state['tabs']}, showing {state['opened']!r}; expected {tabs}, {opened!r}")
     if len(seen) != len(STEPS):
         raise SystemExit(f"{len(seen)} of {len(STEPS)} steps ran; see {log}")
-    print("Home stays as files open, the house and the last tab closed go to it, and a press in a widget opens a file.")
+    sites = [line for line in log.read_text().splitlines() if line.startswith("address\t")]
+    if sites != ["address\thttps://example.com/pressed"]:
+        raise SystemExit(f"websites opened: {sites}; expected the one that was pressed")
+    print("Home stays as files open, the house and the last tab closed go to it, and a press in a widget opens a file or a website.")
 
 
 main()

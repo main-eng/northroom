@@ -67,7 +67,7 @@ pub const PAGE_SCRIPT: &str = concat!(
     include_str!("../../../assets/host/page-open.js")
 );
 
-/// The file a page's message asks to open in a tab (`page-open.js`), as the page named it.
+/// The file, or the website, a page's message asks to open (`page-open.js`), as the page named it.
 pub fn asks_to_open(message: &str) -> Option<String> {
     let body: Value = serde_json::from_str(message).ok()?;
     let path = (body.get("type")?.as_str()? == "open").then(|| body.get("path")?.as_str())?;

@@ -84,7 +84,7 @@ beach.jpg as the background of my to-do list". It can use any
 or a picture in the widget's folder. Each widget has its own, and the page's file is not changed.
 A page that paints a box of its own inside keeps the box; ask the agent to change the page.
 
-## Open files from a widget
+## Open files and websites from a widget
 
 A widget can hold links to your files. `window.__nr.open(path)` opens a file of your drive in a
 tab, in front. The path is from the widget's folder, or from the top of your drive when it starts
@@ -94,9 +94,12 @@ with `/`. Call it from a press or a key; a page can't open tabs by itself.
 button.onclick = () => window.__nr.open("/Plans/Board.html");
 ```
 
-On your phone it opens there. In a widget on the phone's Home, a web address opens too, in that site's
-app or in the browser: `window.__nr.open("https://example.com/")`. On a computer a web address opens
-nothing yet. The address can carry anything the page read, so pin only pages you trust.
+A widget on Home can open a website too: `window.__nr.open("https://example.com/")`. On a computer it
+opens in your browser, and on your phone in that site's app or in the browser. The address must start
+with `https`, and it opens nothing from a page in a tab. It can carry anything the page read, so pin
+only pages you trust.
+
+Both open where you press: on your phone when you press there, not on your computer.
 
 ## On your phone
 

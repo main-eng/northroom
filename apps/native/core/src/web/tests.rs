@@ -153,6 +153,27 @@ fn a_link_opens_in_a_web_tab_and_with_option_in_the_systems_browser() {
 }
 
 #[test]
+fn a_widget_opens_a_secure_address_with_a_host() {
+    for site in ["https://example.com", "HTTPS://example.com/a?b#c"] {
+        assert!(is_site(site), "{site}");
+    }
+    for other in [
+        "http://example.com",
+        "https://",
+        "https:///a",
+        "https://ada@/a",
+        "https:example.com",
+        " https://example.com",
+        "file:///etc/hosts",
+        "mailto:ada@example.com",
+        "/https://example.com",
+        "",
+    ] {
+        assert!(!is_site(other), "{other}");
+    }
+}
+
+#[test]
 fn a_page_zooms_by_safaris_steps_and_stops_at_the_ends() {
     use Step::{Actual, Closer, Farther};
     assert_eq!(zoomed(1.0, Closer), 1.15);

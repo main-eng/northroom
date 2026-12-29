@@ -467,6 +467,13 @@ fn host_of(rest: &str) -> &str {
         .map_or(authority, |(_, host)| host)
 }
 
+/// Whether `asked` is a website, which a widget may open where it opens files
+/// (`Columns::site_from_page`): a secure address with a host, as on the phone.
+pub fn is_site(asked: &str) -> bool {
+    let rest = asked.split_once("://").map_or("", |(_, rest)| rest);
+    scheme_of(asked) == "https" && !host_of(rest).is_empty()
+}
+
 /// The name a web tab shows: the page's title, else its host (`shown`), else `untitled`.
 pub fn title(page: &str, url: &str, untitled: &str) -> String {
     let page: Vec<&str> = page.split_whitespace().collect();

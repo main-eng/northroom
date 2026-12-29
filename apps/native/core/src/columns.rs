@@ -1459,17 +1459,29 @@ impl Columns {
         opened.together.iter().map(|(id, _)| id.clone()).collect()
     }
 
-    /// Opens the file a live page names (`window.__nr.open`) in a tab in front: a press in the
-    /// page asked for it. `named` is a path from the page's folder, or from the drive's top when
-    /// it starts with a slash. Only the page the person is in may ask: a widget on Home while
-    /// they are not being moved, or the page the active tab shows. False when it may not, or
-    /// the drive has no such file the window can show.
-    pub fn open_from_page(&mut self, page: &std::path::Path, named: &str, shown: PageIn) -> bool {
-        let asks = match (shown, self.opened().map(|opened| opened.id.clone())) {
+    /// Whether the person is in the live page `page`, so it may open something: a widget on Home
+    /// while they are not being moved, or the page the active tab shows.
+    fn is_in_page(&mut self, page: &std::path::Path, shown: PageIn) -> bool {
+        match (shown, self.opened().map(|opened| opened.id.clone())) {
             (PageIn::Widget, _) => self.at_home && self.widgets_show() && !self.widgets_edited(),
             (PageIn::Tab, Some(id)) => self.workspace.path_of(&id).is_ok_and(|path| path == page),
             (PageIn::Tab, None) => false,
-        };
+        }
+    }
+
+    /// Whether a press in the live page `page` may open the website `named`
+    /// (`window.__nr.open`). Only a widget may, as on the phone: the address can carry what the
+    /// page read, so this is for the pages the person chose to keep.
+    pub fn site_from_page(&mut self, page: &std::path::Path, named: &str, shown: PageIn) -> bool {
+        shown == PageIn::Widget && crate::web::is_site(named) && self.is_in_page(page, shown)
+    }
+
+    /// Opens the file a live page names (`window.__nr.open`) in a tab in front: a press in the
+    /// page asked for it. `named` is a path from the page's folder, or from the drive's top when
+    /// it starts with a slash. False when the person is not in the page, or the drive has no such
+    /// file the window can show.
+    pub fn open_from_page(&mut self, page: &std::path::Path, named: &str, shown: PageIn) -> bool {
+        let asks = self.is_in_page(page, shown);
         let path = match named.strip_prefix('/') {
             Some(from_top) => self
                 .workspace
@@ -4119,6 +4131,27 @@ mod tests {
         assert!(columns.open_from_page(&links, "Links.html", PageIn::Widget));
         assert!(columns.open_from_page(&links, "../AGENTS.md", PageIn::Tab));
         assert_eq!(opened_title(&columns), Some("AGENTS"));
+    }
+
+    #[test]
+    fn a_widget_opens_a_website_only_while_the_person_is_in_it() {
+        let (root, _metadata, mut columns) = columns();
+        let links = root.path().join("Links.html");
+        fs::write(&links, b"hello").expect("written");
+        columns.refresh().expect("refreshed");
+        let at = columns.workspace.id_at(&links).expect("an id");
+        assert!(columns.pin_widget(&at, None));
+        let links = columns.workspace.path_of(&at).expect("a path");
+        let site = "https://example.com/";
+        assert!(columns.site_from_page(&links, site, PageIn::Widget));
+        assert!(!columns.site_from_page(&links, "file:///etc/hosts", PageIn::Widget));
+        columns.edit_widgets(true);
+        assert!(!columns.site_from_page(&links, site, PageIn::Widget));
+        columns.edit_widgets(false);
+        // Out of sight; and a page in a tab never, though it may open files.
+        assert!(columns.open_from_page(&links, "Links.html", PageIn::Widget));
+        assert!(!columns.site_from_page(&links, site, PageIn::Widget));
+        assert!(!columns.site_from_page(&links, site, PageIn::Tab));
     }
 
     #[test]
