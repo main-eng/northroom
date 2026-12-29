@@ -7,14 +7,15 @@
 
 mod account;
 mod agents;
+mod aloud;
 mod asked;
 mod back;
 mod plans;
 mod steps;
 
 use super::{did, with_names, Call, Command, Earlier, Held, Kind, Leaving, Log, Part, Picture};
+use super::{Aloud, Voice, SWITCHED_OFF, SWITCHED_ON};
 use super::{Limit, Role, Setting, Stands, Value as Offered, LIMIT_NEAR_PERCENT};
-use super::{Voice, SWITCHED_OFF, SWITCHED_ON};
 use super::{STEP_MOST_CHARS, TEXT_MOST_CHARS};
 use crate::sessions::shortened;
 use crate::strings;
@@ -643,16 +644,11 @@ fn noted(note: &Value, held: &mut Held) {
     }
 }
 
-/// Something of the agent's voice: whether it has one, how a call stands, or what was said aloud,
-/// which is said in the conversation as what is typed there is.
+/// Something of the agent's voice: whether it has one, how a call stands, or what is said aloud
+/// (`aloud`).
 fn voiced(voice: &Value, held: &mut Held) {
-    if let Some(text) = text_at(voice, "/you") {
-        let (text, pictures) = (text.to_owned(), Vec::new());
-        return said(Part::You { text, pictures }, held);
-    }
-    if let Some(text) = text_at(voice, "/said") {
-        let text = text.to_owned();
-        return held.log.parts.push(Part::Said { text });
+    if aloud::said(voice, held) {
+        return;
     }
     let text = |at: &str| text_at(voice, at).map(str::to_owned);
     if let Some(offers) = voice.get("offers").and_then(Value::as_bool) {
@@ -663,6 +659,9 @@ fn voiced(voice: &Value, held: &mut Held) {
             answer: text("/answer"),
             over: text("/over"),
         });
+        if voice.get("over").is_some() {
+            held.log.aloud = Aloud::default();
+        }
     }
     held.live.revision += 1;
 }
@@ -719,6 +718,7 @@ fn begun(held: &mut Held) {
     stay(held);
     back::begun(&mut held.log);
     (held.again, held.log.thinks) = (None, None);
+    held.log.aloud = Aloud::default();
     held.log.plans.clear();
     agents::gone(held);
 }

@@ -16,13 +16,12 @@ use std::thread;
 /// one answer.
 const SPEAKS: &str = "app-server";
 /// What the bridge is told that Codex said, besides the answers to its own requests.
-const TOLD: [&str; 9] = [
+const TOLD: [&str; 8] = [
     "account/updated",
     "turn/started",
     "turn/completed",
     "thread/realtime/sdp",
-    "thread/realtime/item/started",
-    "thread/realtime/itemAdded",
+    "thread/realtime/transcript/delta",
     "thread/realtime/transcript/done",
     "thread/realtime/error",
     "thread/realtime/closed",

@@ -46,6 +46,12 @@ fn you(text: &str) -> Part {
 }
 
 /// What the person said with `pictures`, each by its path and its name.
+fn said_part(text: &str) -> Part {
+    Part::Said {
+        text: text.to_owned(),
+    }
+}
+
 fn sent(text: &str, pictures: &[(&str, &str)]) -> Part {
     let picture = |(path, name): &(&str, &str)| Picture {
         path: (*path).to_owned(),
@@ -262,6 +268,53 @@ fn a_call_is_told_of_as_it_stands_and_what_is_said_in_it_is_said_in_the_conversa
     // The next bridge says for itself whether there is a voice.
     log.note(&json!({ "ended": 0 }));
     assert_eq!(voice(), Voice::default());
+}
+
+#[test]
+fn what_is_said_aloud_grows_word_by_word_for_both_at_once() {
+    let (folder, mut log) = kept();
+    let voice = |note: Value| json!({ "voice": note });
+    log.note(&voice(json!({ "call": "c-1", "answer": "v=0" })));
+    log.note(&voice(json!({ "says": " On the" })));
+    log.note(&voice(json!({ "says": " edge" })));
+    let mut reading = reading(&folder);
+    assert_eq!(reading.parts(), [said_part("On the edge")]);
+    let (_, seen) = reading.changed_since(0);
+
+    // The person speaks over it: both grow, and who shows them is told of the first.
+    log.note(&voice(json!({ "hears": " Stop" })));
+    log.note(&voice(json!({ "says": " of" })));
+    log.note(&voice(json!({ "hears": " .What" })));
+    reading.catch_up();
+    let both = [said_part("On the edge of"), you("Stop. What")];
+    assert_eq!(reading.parts(), both);
+    assert_eq!(reading.log().grows_from(), 0);
+    let (changed, seen) = reading.changed_since(seen);
+    assert_eq!(changed, [0, 1]);
+
+    // What each said whole stands in place of the pieces, and what is said next is a part of its own.
+    log.note(&voice(json!({ "said": "On the edge of a town" })));
+    log.note(&voice(json!({ "says": " Four." })));
+    log.note(&voice(json!({ "you": "" })));
+    log.note(&voice(json!({ "said": "Four." })));
+    log.got(&chunk("Done."));
+    reading.catch_up();
+    let all = [
+        said_part("On the edge of a town"),
+        you("Stop. What"),
+        said_part("Four."),
+        said_part("Done."),
+    ];
+    assert_eq!(reading.parts(), all);
+    assert_eq!(reading.log().grows_from(), 3);
+    assert_eq!(reading.changed_since(seen).0, [0, 2]);
+
+    // A call that is over leaves off what was being said, and the next begins anew.
+    log.note(&voice(json!({ "hears": " And" })));
+    log.note(&voice(json!({ "call": "c-1", "over": "" })));
+    log.note(&voice(json!({ "hears": " Hello" })));
+    reading.catch_up();
+    assert_eq!(reading.parts()[4..], [you("And"), you("Hello")]);
 }
 
 #[test]

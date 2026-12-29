@@ -83,46 +83,107 @@ fn a_voice_is_offered_to_a_chatgpt_account_whose_codex_has_one() {
     assert!(matches!(&refused[..], [Does::Note(over)] if over["voice"]["over"] != ""));
 }
 
+/// A few words more of what `role` says, and the whole of it.
+fn more(role: &str, words: &str) -> Value {
+    let said = json!({ "role": role, "delta": words });
+    says("thread/realtime/transcript/delta", said)
+}
+
+fn whole(role: &str, words: &str) -> Value {
+    let said = json!({ "role": role, "text": words });
+    says("thread/realtime/transcript/done", said)
+}
+
+/// What the adapter passes on as the agent of `conversation` writes.
+fn writes(conversation: &str) -> Value {
+    let update = json!({ "sessionUpdate": "agent_message_chunk", "content": { "text": "I" } });
+    json!({ "method": "session/update",
+        "params": { "sessionId": conversation, "update": update } })
+}
+
 #[test]
-fn what_is_asked_aloud_is_written_once_before_the_agent_begins_on_it() {
+fn what_is_said_aloud_is_written_as_it_is_said_by_both_at_once() {
+    // As Codex told of a story that was interrupted (0.180.0).
     let mut voice = on_a_call();
-    let words = "How many files are here?";
-    let begins = |role: &str| {
-        let item = json!({ "type": "transcriptSegment", "role": role, "text": "" });
-        says("thread/realtime/item/started", json!({ "item": item }))
-    };
-    let done = |role: &str, text: &str| {
-        let said = json!({ "role": role, "text": text });
-        says("thread/realtime/transcript/done", said)
-    };
-    let hands = json!({ "item": { "type": "handoff_request", "input_transcript": words } });
+    let mut hears = |message: Value| voice.heard(&message, false);
+    let story = "On the edge of a town";
+    assert_eq!(
+        hears(more("assistant", " On the")),
+        [note(json!({ "says": " On the" }))]
+    );
+    assert_eq!(
+        hears(more("user", " Stop")),
+        [note(json!({ "hears": " Stop" }))]
+    );
+    assert_eq!(
+        hears(whole("assistant", " On the edge of a town")),
+        [note(json!({ "said": story }))]
+    );
+    assert_eq!(
+        hears(more("user", ". What")),
+        [note(json!({ "hears": ". What" }))]
+    );
+    assert_eq!(
+        hears(more("assistant", " Two")),
+        [note(json!({ "says": " Two" }))]
+    );
+    // A pause in what is being said is part of it.
+    assert_eq!(hears(more("user", " ")), [note(json!({ "hears": " " }))]);
+    assert_eq!(
+        hears(whole("user", " Stop. What ?")),
+        [note(json!({ "you": "Stop. What ?" }))]
+    );
+    assert_eq!(
+        hears(whole("assistant", " Two.")),
+        [note(json!({ "said": "Two." }))]
+    );
+    // One with nothing said around it is none, and nor is the end of nothing.
+    assert_eq!(hears(more("user", " .")), []);
+    assert_eq!(hears(whole("user", " .")), []);
+    // One whose pieces never came is written whole.
+    let thanks = [note(json!({ "you": "Thanks." }))];
+    assert_eq!(hears(whole("user", " Thanks.")), thanks);
+    // After the call nothing is.
+    voice.hang_up("c-1");
+    assert_eq!(voice.heard(&more("user", " Bye"), false), []);
+    assert_eq!(voice.heard(&whole("user", " Bye"), false), []);
+}
+
+#[test]
+fn what_the_agent_wrote_is_not_written_again_as_its_voice_says_it() {
+    let mut voice = on_a_call();
     let turn = |method: &str| says(method, json!({ "turn": { "id": "turn-1" } }));
-
-    assert_eq!(voice.heard(&begins("user"), false), []);
-    let hands = says("thread/realtime/itemAdded", hands);
-    assert_eq!(voice.heard(&hands, false), [note(json!({ "you": words }))]);
+    voice.heard(&more("user", " How many files are here?"), false);
     assert_eq!(voice.heard(&turn("turn/started"), false), [Does::Works]);
+    voice.heard(&whole("user", " How many files are here?"), false);
+    // Until the agent writes, the voice alone answers, and one begun is written to its end.
+    let looks = [note(json!({ "says": " I'll" }))];
+    assert_eq!(voice.heard(&more("assistant", " I'll"), false), looks);
+    voice.reads(&writes("another"));
+    voice.reads(&writes("t-1"));
+    let looks = [note(json!({ "said": "I'll look." }))];
     assert_eq!(
-        voice.heard(&done("user", " How many files are here?"), false),
-        []
+        voice.heard(&whole("assistant", " I'll look."), false),
+        looks
     );
-    // The agent writes what the voice says of its work.
-    assert_eq!(voice.heard(&done("assistant", " I'll look."), false), []);
     assert_eq!(voice.heard(&turn("turn/completed"), false), [Does::Rests]);
-    assert_eq!(
-        voice.heard(&done("assistant", " There are three."), false),
-        []
-    );
+    assert_eq!(voice.heard(&more("assistant", " There"), false), []);
+    let three = whole("assistant", " There are three.");
+    assert_eq!(voice.heard(&three, false), []);
 
-    // What the voice answers by itself is written nowhere else.
-    assert_eq!(voice.heard(&begins("user"), false), []);
+    // What the person says next, the voice answers by itself.
+    voice.heard(&more("user", " Thanks."), false);
     assert_eq!(
-        voice.heard(&done("user", " Thanks."), false),
-        [note(json!({ "you": "Thanks." }))]
+        voice.heard(&more("assistant", " Any"), false),
+        [note(json!({ "says": " Any" }))]
     );
+    // What another conversation's agent writes, one that this one started, is none of it.
+    voice.heard(&whole("assistant", " Any time."), false);
+    voice.reads(&writes("another"));
+    let more = more("assistant", " Bye.");
     assert_eq!(
-        voice.heard(&done("assistant", " Any time."), false),
-        [note(json!({ "said": "Any time." }))]
+        voice.heard(&more, false),
+        [note(json!({ "says": " Bye." }))]
     );
 }
 

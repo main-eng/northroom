@@ -136,12 +136,33 @@ struct Call {
     id: String,
     /// The number of the request that began it.
     asked: String,
-    /// What the person is saying is in the log already: Codex says it as it hands it to the agent,
-    /// and again once it has been written down whole.
-    written: bool,
-    /// The agent took up what the person last said. What the voice says meanwhile is what the
-    /// agent writes, in other words.
-    handed: bool,
+    /// The person is saying something. The voice may be at the same time.
+    hears: bool,
+    /// The voice is saying something, and whether the log says what.
+    says: Option<bool>,
+    /// The agent wrote something since the person last began to speak. What the voice says after is
+    /// that in other words.
+    wrote: bool,
+}
+
+impl Call {
+    /// Whether `words` are for the log, said by the person or by the voice. That is settled as they
+    /// begin, which they do with a word: a pause is told as a space or a full stop.
+    fn logs(&mut self, by_person: bool, words: &str) -> bool {
+        let begun = if by_person {
+            self.hears
+        } else {
+            self.says.is_some()
+        };
+        if !begun && !words.contains(char::is_alphanumeric) {
+            return false;
+        }
+        if by_person {
+            self.wrote &= std::mem::replace(&mut self.hears, true);
+            return true;
+        }
+        *self.says.get_or_insert(!self.wrote)
+    }
 }
 
 /// Whether there is a voice, while that is asked: the number of each request, and what was answered
@@ -250,8 +271,9 @@ impl Voice {
         self.call = Some(Call {
             id: id.to_owned(),
             asked,
-            written: false,
-            handed: false,
+            hears: false,
+            says: None,
+            wrote: false,
         });
         vec![begins]
     }
@@ -304,9 +326,8 @@ impl Voice {
             "turn/started" => self.took_up(params, answers),
             "turn/completed" => self.finished(params),
             "thread/realtime/sdp" => self.connects(params),
-            "thread/realtime/item/started" => self.begins_to_say(params),
-            "thread/realtime/itemAdded" => self.hands_over(params),
-            "thread/realtime/transcript/done" => self.said(params),
+            "thread/realtime/transcript/delta" => self.goes_on(params).into_iter().collect(),
+            "thread/realtime/transcript/done" => self.said(params).into_iter().collect(),
             "thread/realtime/error" => {
                 let why = in_words(params["message"].as_str().unwrap_or(""));
                 let ends = self.call.is_some().then(|| self.stop());
@@ -353,10 +374,9 @@ impl Voice {
 
     /// The agent began a turn. One nobody typed, while a call is on, is what was asked aloud.
     fn took_up(&mut self, params: &Value, answers: bool) -> Vec<Does> {
-        let Some(call) = self.call.as_mut().filter(|_| !answers) else {
+        if answers || self.call.is_none() {
             return Vec::new();
-        };
-        call.handed = true;
+        }
         self.turn = params["turn"]["id"].as_str().map(str::to_owned);
         self.turn.iter().map(|_| Does::Works).collect()
     }
@@ -371,49 +391,38 @@ impl Voice {
             .collect()
     }
 
-    /// Someone began to say something. The person's is another request.
-    fn begins_to_say(&mut self, params: &Value) -> Vec<Does> {
-        let item = &params["item"];
-        let by_person = item["type"] == "transcriptSegment" && item["role"] == "user";
-        if let Some(call) = self.call.as_mut().filter(|_| by_person) {
-            (call.written, call.handed) = (false, false);
+    /// The adapter passed on `message`. The words the agent writes in this conversation are what the
+    /// voice says next.
+    pub fn reads(&mut self, message: &Value) {
+        let params = &message["params"];
+        let writes = params["update"]["sessionUpdate"] == "agent_message_chunk";
+        if let Some(call) = self.call.as_mut().filter(|_| writes) {
+            call.wrote |= params["sessionId"] == *self.thread;
         }
-        Vec::new()
     }
 
-    /// The voice hands the agent what the person said, before the agent begins on it.
-    fn hands_over(&mut self, params: &Value) -> Vec<Does> {
-        let item = &params["item"];
-        let words = item["input_transcript"].as_str();
-        self.writes(words.filter(|_| item["type"] == "handoff_request"))
+    /// Someone said a few words more: each comes as it is said.
+    fn goes_on(&mut self, params: &Value) -> Option<Does> {
+        let (call, words) = (self.call.as_mut()?, params["delta"].as_str()?);
+        let by_person = params["role"] == "user";
+        let who = if by_person { "hears" } else { "says" };
+        let logs = call.logs(by_person, words);
+        logs.then(|| Does::Note(json!({ "voice": { who: words } })))
     }
 
-    /// Something said aloud was written down whole.
-    fn said(&mut self, params: &Value) -> Vec<Does> {
-        let words = params["text"].as_str();
-        if params["role"] == "user" {
-            return self.writes(words);
-        }
-        let own = self.call.as_ref().is_some_and(|call| !call.handed);
-        let words = words
-            .map(str::trim)
-            .filter(|words| own && !words.is_empty());
-        words
-            .map(|words| Does::Note(json!({ "voice": { "said": words } })))
-            .into_iter()
-            .collect()
-    }
-
-    /// Writes down what the person said, once.
-    fn writes(&mut self, words: Option<&str>) -> Vec<Does> {
-        let words = words.map(str::trim).filter(|words| !words.is_empty());
-        let Some((call, words)) = self.call.as_mut().zip(words) else {
-            return Vec::new();
+    /// What someone said was written down whole.
+    fn said(&mut self, params: &Value) -> Option<Does> {
+        let (call, words) = (self.call.as_mut()?, params["text"].as_str()?);
+        let by_person = params["role"] == "user";
+        let logs = call.logs(by_person, words);
+        let who = if by_person {
+            call.hears = false;
+            "you"
+        } else {
+            call.says = None;
+            "said"
         };
-        if std::mem::replace(&mut call.written, true) {
-            return Vec::new();
-        }
-        vec![Does::Note(json!({ "voice": { "you": words } }))]
+        logs.then(|| Does::Note(json!({ "voice": { who: words.trim() } })))
     }
 
     /// The call closed: the one that was being ended, else the one that is on. One that waited for

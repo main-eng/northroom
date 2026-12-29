@@ -988,6 +988,7 @@ impl Desk for AppDesk {
                 from,
                 total: all.len(),
                 parts: parts.to_vec(),
+                grows_from: reading.log().grows_from(),
                 voice,
             })
         });
@@ -1000,6 +1001,7 @@ impl Desk for AppDesk {
                 from,
                 total: 1,
                 parts: parts.to_vec(),
+                grows_from: 0,
                 voice: Voice::default(),
             })
         })

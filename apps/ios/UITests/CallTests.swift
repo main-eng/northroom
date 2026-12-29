@@ -6,7 +6,9 @@ import XCTest
 /// voice; a call uses a little of that plan. Pass the pairing link as `TEST_RUNNER_NR_PAIR_LINK`, the
 /// question as `TEST_RUNNER_NR_MICROPHONE_HEARS` (raw 16-bit samples, one channel, 48 kHz), what the
 /// answer has to say as `TEST_RUNNER_NR_CALL_EXPECT`, and where to keep what the agent said as
-/// `TEST_RUNNER_NR_SPEAKER_SAYS`. Without them the test is skipped.
+/// `TEST_RUNNER_NR_SPEAKER_SAYS`. Without them the test is skipped. With some of the first words of a
+/// question of ten seconds as `TEST_RUNNER_NR_CALL_BEGINS` and some of its last as
+/// `TEST_RUNNER_NR_CALL_ENDS`, it is seen to be written as it is said.
 final class CallTests: XCTestCase {
     @MainActor
     func testAnAgentIsAskedAloudAndAnswersInTheConversation() throws {
@@ -37,8 +39,16 @@ final class CallTests: XCTestCase {
         XCTAssertFalse(message.exists, "the call is in the message box's place")
         keep("2 the call is on")
 
-        let answer = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label CONTAINS[c] %@", expected)).firstMatch
+        let saying = { (words: String) in
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS[c] %@", words)).firstMatch
+        }
+        if let begins = given["NR_CALL_BEGINS"], let ends = given["NR_CALL_ENDS"] {
+            XCTAssertTrue(saying(begins).waitForExistence(timeout: 15), "what is said shows")
+            XCTAssertFalse(saying(ends).exists, "it shows while it is said, not once it all was")
+            keep("2 it is being said")
+        }
+        let answer = saying(expected)
         XCTAssertTrue(answer.waitForExistence(timeout: 60), "what was asked aloud is answered in the conversation")
         keep("3 it answered")
 

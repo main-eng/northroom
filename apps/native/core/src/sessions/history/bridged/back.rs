@@ -7,7 +7,7 @@
 //! Once it compacts its context it goes back to nothing said before that.
 
 use super::{step_of, text_at};
-use crate::sessions::history::{did, Going, Held, Log, Part};
+use crate::sessions::history::{did, Aloud, Going, Held, Log, Part};
 use crate::strings;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -165,6 +165,10 @@ fn moved(log: &mut Log, now_at: &dyn Fn(usize) -> Option<usize>) {
         Some((id, now_at(part)?))
     });
     log.plans.clear();
+    log.aloud = Aloud {
+        person: log.aloud.person.and_then(now_at),
+        voice: log.aloud.voice.and_then(now_at),
+    };
     (log.thinks, log.saying, log.parted) = (None, None, true);
 }
 

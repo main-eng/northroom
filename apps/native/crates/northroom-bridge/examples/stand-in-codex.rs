@@ -20,36 +20,25 @@ fn tell(thread: &Value, method: &str, mut params: Value) {
     say(&json!({ "method": method, "params": params }));
 }
 
-/// The person's words `text` begin, and once they are whole are written down.
-fn hears(thread: &Value, text: &str, meanwhile: impl Fn()) {
-    let item = json!({ "type": "transcriptSegment", "role": "user", "text": "" });
-    tell(
-        thread,
-        "thread/realtime/item/started",
-        json!({ "item": item }),
-    );
-    meanwhile();
-    let whole = json!({ "role": "user", "text": text });
+/// `role` says `text`, a word at a time as Codex tells it and then whole.
+fn said(thread: &Value, role: &str, text: &str) {
+    for word in text.split_whitespace() {
+        let more = json!({ "role": role, "delta": format!(" {word}") });
+        tell(thread, "thread/realtime/transcript/delta", more);
+    }
+    let whole = json!({ "role": role, "text": format!(" {text}") });
     tell(thread, "thread/realtime/transcript/done", whole);
 }
 
 fn called(thread: &Value, offer: &Value) {
     let answer = format!("answer to {}", offer.as_str().unwrap_or(""));
     tell(thread, "thread/realtime/sdp", json!({ "sdp": answer }));
-    hears(thread, "Hello", || {
-        let hands = json!({ "type": "handoff_request", "input_transcript": "Hello" });
-        tell(
-            thread,
-            "thread/realtime/itemAdded",
-            json!({ "item": hands }),
-        );
-        let turn = json!({ "turn": { "id": "turn-1" } });
-        tell(thread, "turn/started", turn.clone());
-        tell(thread, "turn/completed", turn);
-    });
-    hears(thread, "Thanks", || {});
-    let voice = json!({ "role": "assistant", "text": "Any time." });
-    tell(thread, "thread/realtime/transcript/done", voice);
+    said(thread, "user", "Hello");
+    let turn = json!({ "turn": { "id": "turn-1" } });
+    tell(thread, "turn/started", turn.clone());
+    tell(thread, "turn/completed", turn);
+    said(thread, "user", "Thanks");
+    said(thread, "assistant", "Any time.");
 }
 
 fn main() {

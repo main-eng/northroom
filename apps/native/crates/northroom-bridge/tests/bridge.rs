@@ -275,8 +275,12 @@ fn codex_is_called_in_its_conversation_through_its_adapter() {
     let said = [
         json!({ "offers": true }),
         json!({ "call": "c-1", "answer": "answer to v=0\r\n" }),
+        json!({ "hears": " Hello" }),
         json!({ "you": "Hello" }),
+        json!({ "hears": " Thanks" }),
         json!({ "you": "Thanks" }),
+        json!({ "says": " Any" }),
+        json!({ "says": " time." }),
         json!({ "said": "Any time." }),
         over.clone(),
     ];

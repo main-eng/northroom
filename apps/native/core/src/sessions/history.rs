@@ -507,9 +507,19 @@ pub struct Log {
     backs: BTreeMap<usize, String>,
     /// The agent is asked to go back, and has not answered.
     going: Option<Going>,
+    /// The parts that hold what is being said aloud in a call (`bridged::aloud`).
+    aloud: Aloud,
     /// The log was too long to read from its beginning: its first part is not the first of
     /// the conversation.
     begins_later: bool,
+}
+
+/// The part that holds what the person is saying aloud, and the one that holds what the agent's
+/// voice is, while they are. The two may speak at once.
+#[derive(Default)]
+struct Aloud {
+    person: Option<usize>,
+    voice: Option<usize>,
 }
 
 /// The agent is asked to go back: by which request of the bridge's, and the parts that go
@@ -551,6 +561,14 @@ impl Log {
             changes: self.changes,
             ..Self::default()
         }
+    }
+
+    /// The first part that may have more words yet: the last one, or one before it while what it
+    /// holds is being said aloud.
+    pub fn grows_from(&self) -> usize {
+        let last = self.parts.len().saturating_sub(1);
+        let aloud = [self.aloud.person, self.aloud.voice];
+        aloud.into_iter().flatten().fold(last, usize::min)
     }
 
     /// The steps of part `part` that hold more than their line, by their places among the

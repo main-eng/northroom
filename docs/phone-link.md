@@ -112,7 +112,7 @@ northroom://pair?key=<64 hex>&code=<code>&name=<computer's name>&relay=<relay UR
 | `{"type":"turn","file":"<id>","clockwise":true}` | Turn a picture or a film a quarter turn: to the right, or to the left when `clockwise` is false. |
 | `{"type":"notify","token":"<hex>","sandbox":false,"key":"<64 hex>"}` | Send this device notices while it is not connected (see Notices). With no `token`, send none. Answered with `notifying`. Only for a computer whose `can` lists `notify`. |
 | `{"type":"history","session":"<id>","count":40}` | Ask what was said in a session (see What was said in a session): its newest `count` parts (at most 100), or with `"before":<part>` the ones just before that part, or with `"from":<part>` the ones from that part on. With `"agent":"<id>"`, the log of an agent the session's agent started, which is kept no more (ADR-0026): always answered with a `no-history` that names the same `agent`. Otherwise answered with `history` or `no-history`. Only for a computer whose `can` lists `history`. |
-| `{"type":"hear","session":"<id>","from":51,"count":40}` | Ask what was said in a session as `history` does, and be told each time more is, for the conversation on the device's screen: answered with `history` or `no-history` at once, and again with the last part once it has grown and those after it. One session at a time: it takes the place of the one before, and with no `session` none is heard any more. Takes `grounds` as `history` does. Only for a computer whose `can` lists `hear`. |
+| `{"type":"hear","session":"<id>","from":51,"count":40}` | Ask what was said in a session as `history` does, and be told each time more is, for the conversation on the device's screen: answered with `history` or `no-history` at once, and again with the last part once it has grown and those after it, or from an earlier part that is still being said in a call. One session at a time: it takes the place of the one before, and with no `session` none is heard any more. Takes `grounds` as `history` does. Only for a computer whose `can` lists `hear`. |
 | `{"type":"call","token":"<uuid>","session":"<id>","conversation":"<bridge>","offer":"<sdp>"}` | Call the session's agent by its own voice (see A call). `conversation` is the session's `bridge`. Answered with a `receipt`; what connects the call comes in the `voice` of a `history`. Only for a computer whose `can` lists `call`. |
 | `{"type":"hang-up","token":"<uuid>","session":"<id>","conversation":"<bridge>"}` | End the call `token`. Nothing answers it. |
 | `{"type":"live","file":"<id>"}` | Run an HTML file a `list` gave as a live page whose web view is on the device (see Live pages). Answered with `live`, or `no-live` when it is no HTML file of the drive. Only for a computer whose `can` lists `live`. |
@@ -739,7 +739,9 @@ is Codex, for a person signed in with ChatGPT.
 - A call that is over has `over` in place of the wait: why, or an empty string when it just ended. One
   the computer never answers is given up by the device (the app waits 25 seconds) with a `hang-up`.
 - A session has one call at a time. Another `call` ends the one before it.
-- What was said aloud is in the conversation's parts, as `you` and `said`.
+- What is said aloud is in the conversation's parts, as `you` and `said`, a few words more at a time
+  as they are said. The two may speak at once, so a device that hears the conversation is told again
+  from the first part that is still being said, which may not be the last it has.
 
 ## Following a session from another computer
 

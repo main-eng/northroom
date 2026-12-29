@@ -340,6 +340,8 @@ pub struct Said {
     /// How many parts the history holds now.
     pub total: usize,
     pub parts: Vec<Part>,
+    /// The first part of the history that may have more words yet.
+    pub grows_from: usize,
     /// The voice its agent has now.
     pub voice: Voice,
 }
@@ -354,13 +356,13 @@ struct Hearing {
     told: Option<Option<Reached>>,
 }
 
-/// How far a device was told of a conversation: its name, the number after the last part told, and
-/// that part, which may grow.
+/// How far a device was told of a conversation: its name, and the parts told that may grow, from
+/// the number of the first of them on.
 #[derive(PartialEq)]
 struct Reached {
     conversation: String,
-    end: usize,
-    last: Option<Part>,
+    from: usize,
+    grow: Vec<Part>,
     voice: Voice,
 }
 
@@ -373,9 +375,9 @@ impl Hearing {
             count,
         };
         let told = self.told.as_ref().and_then(Option::as_ref);
-        let from = told.map_or(self.from, |told| Some(told.end.saturating_sub(1)));
-        // The first of them is the last part it was told of, so one alone would hold no news.
-        let count = told.map_or(self.count, |_| self.count.max(2));
+        let from = told.map_or(self.from, |told| Some(told.from));
+        // The first of them are parts it was told of, which alone may hold no news.
+        let count = told.map_or(self.count, |told| self.count.max(told.grow.len() + 1));
         let mut said = desk.history(&self.session, window(from, count));
         // Another conversation, or one cut short, is told from its own end.
         let goes_on = said.as_ref().is_none_or(|said| {
@@ -385,11 +387,20 @@ impl Hearing {
         if !goes_on {
             said = desk.history(&self.session, window(None, self.count));
         }
-        let reached = said.as_ref().map(|said| Reached {
-            conversation: said.conversation.clone(),
-            end: said.from + said.parts.len(),
-            last: said.parts.last().cloned(),
-            voice: said.voice.clone(),
+        // What is still being said is told from where it begins, whatever follows it.
+        let grows = said.as_ref().filter(|said| said.grows_from < said.from);
+        if let Some(from) = grows.map(|said| said.grows_from) {
+            said = desk.history(&self.session, window(Some(from), count));
+        }
+        let reached = said.as_ref().map(|said| {
+            let last = said.parts.len().saturating_sub(1);
+            let grow = said.grows_from.saturating_sub(said.from).min(last);
+            Reached {
+                conversation: said.conversation.clone(),
+                from: said.from + grow,
+                grow: said.parts[grow..].to_vec(),
+                voice: said.voice.clone(),
+            }
         });
         if self.told.as_ref() == Some(&reached) {
             return None;
@@ -879,6 +890,7 @@ fn said_told(
             total,
             parts,
             voice,
+            ..
         }) => Tell::History {
             session,
             conversation,

@@ -8,7 +8,7 @@ use crate::sessions::history::Call;
 use crate::terminal::activity::Activity;
 use crate::terminal::input::Key as Pressable;
 use crate::Relock;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -34,6 +34,8 @@ struct FakeDesk {
     said: RefCell<Option<(String, Vec<Part>)>>,
     /// The voice of every session's agent.
     voice: RefCell<Voice>,
+    /// The first part that may have more words yet, where that is not the last.
+    grows_from: Cell<Option<usize>>,
 }
 
 impl FakeDesk {
@@ -166,6 +168,7 @@ impl Desk for FakeDesk {
             from,
             total: all.len(),
             parts: parts.to_vec(),
+            grows_from: self.grows_from.get().unwrap_or(all.len().saturating_sub(1)),
             voice: self.voice.borrow().clone(),
         })
     }
@@ -1499,9 +1502,10 @@ fn a_conversation_on_screen_is_told_as_it_is_said_and_only_what_is_new() {
     assert_eq!(fixture.service.changes(&fixture.desk), [], "nothing new");
 
     // The last part grows, and then others follow it.
-    all[2] = Part::Said {
-        text: "Sorted 41. All of them are in order.".to_owned(),
+    let said = |text: &str| Part::Said {
+        text: text.to_owned(),
     };
+    all[2] = said("Sorted 41. All of them are in order.");
     says(&fixture, "c1", &all);
     let grown = fixture.service.changes(&fixture.desk);
     assert_eq!(grown, [told("c1", 2, &all)]);
@@ -1532,6 +1536,24 @@ fn a_conversation_on_screen_is_told_as_it_is_said_and_only_what_is_new() {
     all = short;
     says(&fixture, "c1", &all);
     fixture.ask(1, hear);
+
+    // While two speak at once, the part before the last grows too, and is told to its end.
+    fixture.desk.grows_from.set(Some(2));
+    let from_there = fixture.service.changes(&fixture.desk);
+    assert_eq!(from_there, [told("c1", 2, &all)]);
+    all[2] = said("Sorted 41. All of");
+    says(&fixture, "c1", &all);
+    let both = fixture.service.changes(&fixture.desk);
+    assert_eq!(both, [told("c1", 2, &all)]);
+    all[2] = said("Sorted 41. All of them.");
+    says(&fixture, "c1", &all);
+    fixture.desk.grows_from.set(None);
+    let ended = fixture.service.changes(&fixture.desk);
+    assert_eq!(ended, [told("c1", 2, &all)]);
+    all[3] = said("Good.");
+    says(&fixture, "c1", &all);
+    let last = fixture.service.changes(&fixture.desk);
+    assert_eq!(last, [told("c1", 3, &all)]);
 
     // One cut short, and another in its place, are told whole.
     says(&fixture, "c1", &all[..1]);
