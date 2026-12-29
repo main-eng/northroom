@@ -18,8 +18,9 @@ use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-/// The most live pages one device runs at once: opening one more closes the oldest.
-const PAGES_MOST: usize = 8;
+/// The most live pages one device runs at once: opening one more closes the oldest. Set past what
+/// another computer shows of this one's drive: a Home full of widgets, and tabs.
+const PAGES_MOST: usize = 64;
 /// The most bytes of a body one `fetched` carries: as base64 it stays well inside the link's
 /// longest message.
 pub const PIECE_BYTES: u64 = 1024 * 1024;

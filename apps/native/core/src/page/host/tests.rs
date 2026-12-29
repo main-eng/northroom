@@ -1022,6 +1022,21 @@ fn a_change_made_while_a_page_s_query_runs_is_in_its_answer_or_told() {
     assert!(seen || page.data_changed(), "{answer}");
 }
 
+/// What stands in for another computer's file is empty: no page takes it for a database, or makes
+/// one of it.
+#[test]
+fn a_page_asks_nothing_of_what_stands_in_for_a_database() {
+    let fixture = fixture();
+    let page = Host::page(&fixture.root.join("scenes/a.html"), &fixture.resources);
+    let file = fixture.root.join("scenes/live.sqlite");
+    crate::remote::reach::make_stand_in(&file, 4096);
+    let answer = asked(&page, "live.sqlite", json!([["CREATE TABLE t (i)", []]]));
+    let why = "live.sqlite is on a computer that is out of reach";
+    assert_eq!(answer, json!({ "error": why }));
+    let still = std::fs::metadata(&file).expect("it is there");
+    assert!(crate::remote::reach::stands_in(&still));
+}
+
 /// An agent's look at a widget runs the page, which often writes as it starts.
 #[test]
 fn a_page_that_is_only_looked_at_changes_no_database() {

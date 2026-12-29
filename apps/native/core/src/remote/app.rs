@@ -7,7 +7,9 @@ use crate::columns::DriveLook;
 use crate::commands::files::Walk;
 use crate::remote::alike::{Kept, Wearer};
 use crate::remote::devices::{key_hex, parse_key_hex, Devices, Key, FILE};
-use crate::remote::reach::{Awaited, Events, Failed, Family, FarSession, Reach, Seen, Standing};
+use crate::remote::reach::{
+    Awaited, Events, Failed, Family, FarPage, FarSession, Reach, Seen, Standing,
+};
 use crate::remote::run::Link;
 use crate::remote::set::Set;
 use crate::sessions::begin::First;
@@ -366,6 +368,12 @@ pub fn row_picture_awaited(path: &Path) -> bool {
 pub fn whole(path: &Path) -> bool {
     const PATIENCE: Duration = Duration::from_secs(60);
     reach_if_open().is_none_or(|reach| reach.whole(path, PATIENCE))
+}
+
+/// The page of the HTML file at `path` when it is another computer's, which then answers what the
+/// page asks of its databases.
+pub fn page(path: &Path) -> Option<FarPage> {
+    reach_if_open()?.page(path)
 }
 
 /// Where the file at `there` on the computer with `key` is here.

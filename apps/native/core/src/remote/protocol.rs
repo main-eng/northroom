@@ -628,9 +628,9 @@ impl From<Given> for GivenFields {
 /// The messages this computer takes that the first devices did not know (`Tell::Welcome`).
 /// `compose` is last: a computer with no bridge takes all but it.
 pub const CAN: &[&str] = &[
-    "end", "start-in", "write", "change", "notify", "history", "decide", "message", "upload",
-    "live", "resolve", "answer", "blocks", "source", "colours", "charts", "models", "log", "order",
-    LANES, FOLDERS, "hear", CHANGES, "call", SET, "compose",
+    "end", "start-in", "write", "change", "notify", "history", "decide", "message", "upload", LIVE,
+    "resolve", "answer", "blocks", "source", "colours", "charts", "models", "log", "order", LANES,
+    FOLDERS, "hear", CHANGES, "call", SET, "compose",
 ];
 
 /// That a computer says when a page a device has open changed (`Tell::BlocksChanged`), so the
@@ -643,6 +643,9 @@ pub const LANES: &str = "lanes";
 /// That a computer shows its drive to another: the folders in view are listed as they change,
 /// files are read and written by their paths, and the drive is arranged (`folders`, `arrange`).
 pub const FOLDERS: &str = "folders";
+
+/// That a computer runs the HTML files of its drive as live pages (`remote::live`).
+pub const LIVE: &str = "live";
 
 /// That a computer keeps the person's devices as one set (`remote::set`).
 pub const SET: &str = "set";

@@ -395,10 +395,13 @@ impl Desk for OneTerminal {
     }
 
     fn live(&self, file: &str) -> Option<PathBuf> {
-        if file != "h1" {
-            return None;
+        if file == "h1" {
+            return self.live_page.relock().clone();
         }
-        self.live_page.relock().clone()
+        // By its path, as another computer names it.
+        let path = PathBuf::from(file);
+        let drive = self.drive.relock().clone()?;
+        (path.starts_with(drive) && path.is_file()).then_some(path)
     }
 }
 

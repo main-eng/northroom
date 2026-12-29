@@ -22,6 +22,7 @@
 mod drive;
 mod look;
 mod orders;
+mod pages;
 
 use crate::columns::DriveLook;
 use crate::commands::files::{Finds, Found, Kind, Walk};
@@ -31,7 +32,7 @@ use crate::remote::host::{MISSING, OLDER};
 use crate::remote::install::{self, Ssh};
 use crate::remote::logs::Copies;
 use crate::remote::pairing::Invite;
-use crate::remote::protocol::{Ask, Match, Stamp, FOLDERS, LANES, SET};
+use crate::remote::protocol::{Ask, Match, Stamp, FOLDERS, LANES, LIVE, SET};
 use crate::remote::set::{At, Member, Set};
 use crate::sessions::conversation::gap::Checks;
 use crate::sessions::starts::Starts;
@@ -45,6 +46,8 @@ use look::Look;
 use northroom_bridge::order::Order;
 use northroom_link::{Address, Client, Heard, Networks, Relays, Secret, Sending};
 use orders::{pieces, Due, Lost, Orders};
+pub use pages::FarPage;
+use pages::{Pages, Piece};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -342,6 +345,25 @@ enum Told {
     NoLog {
         session: String,
     },
+    Live {
+        file: String,
+        live: String,
+    },
+    NoLive {
+        file: String,
+    },
+    Fetched {
+        live: String,
+        request: u64,
+        #[serde(default)]
+        status: Option<u16>,
+        from: u64,
+        size: u64,
+        data: String,
+    },
+    LiveChanged {
+        live: String,
+    },
     Receipt {
         token: String,
         ok: bool,
@@ -487,6 +509,8 @@ struct Linked {
     /// Who waits for how a session's work is checked, by the session.
     checking: Mutex<HashMap<String, Checked>>,
     drive: Drive,
+    /// The pages of its drive shown here, and what they ask of its databases.
+    pages: Mutex<Pages>,
     /// What an agent there opened before it said where its drive is, to open once it did.
     opened_early: Mutex<Vec<(String, Stamp)>>,
     /// The copies kept here of its conversations' logs, and the conversation each session's
@@ -534,6 +558,7 @@ impl Linked {
             Self {
                 drive: Drive::open(kept, inner.name.clone(), hands),
                 copies,
+                pages: Mutex::default(),
                 logs: Mutex::default(),
                 opened_early: Mutex::default(),
                 listings: Mutex::default(),
@@ -578,6 +603,17 @@ impl Linked {
         if let Some(sending) = self.sending.relock().as_ref() {
             say(sending, ask);
         }
+    }
+
+    /// Does `what` to the pages shown here, and says there what comes of it, in the order it does.
+    fn say_of_pages<T>(&self, what: impl FnOnce(&mut Pages) -> (T, Vec<Ask>)) -> T {
+        // Held while they are sent, so what two threads say keeps its order.
+        let mut pages = self.pages.relock();
+        let (out, asks) = what(&mut pages);
+        for ask in asks {
+            self.ask(&ask);
+        }
+        out
     }
 
     /// Follows the log of each conversation shown here that is not followed yet, from where
@@ -746,6 +782,7 @@ impl Linked {
         self.listings.relock().clear();
         self.orders.relock().link_went();
         self.look.relock().link_went();
+        self.pages.relock().link_went();
         *self.alike.relock() = Exchange::default();
         *self.set_told.relock() = None;
         self.listed.store(false, Ordering::Relaxed);
@@ -1082,6 +1119,12 @@ struct Inner {
 /// size and date, and holds nothing yet.
 pub fn stands_in(details: &std::fs::Metadata) -> bool {
     drive::is_stand_in(details)
+}
+
+/// Makes `path` stand in for a file of `size` bytes, for a test of what reads one.
+#[cfg(test)]
+pub fn make_stand_in(path: &Path, size: u64) {
+    drive::stand_in(path, Stamp { size, changed: 1 }).expect("a stand-in is made");
 }
 
 /// How a file of another computer, by that one's name, stands while it is not here.
@@ -1516,6 +1559,12 @@ impl Reach {
         linked.is_none_or(|linked| linked.drive.whole(here, patience))
     }
 
+    /// The page of the HTML file `here`, when it is of another computer's drive: what it asks of
+    /// its databases goes there.
+    pub fn page(&self, here: &Path) -> Option<FarPage> {
+        FarPage::of(&self.kept_of(here)?, here)
+    }
+
     /// What was at `from` here was moved to `to`, in one computer's drive: it is moved there too.
     pub fn moved(&self, from: &Path, to: &Path) {
         if let Some(linked) = self.kept_of(from) {
@@ -1861,9 +1910,45 @@ impl Inner {
                     self.open_early(linked);
                 }
             }
-            other => Self::told_of_drive(linked, other),
+            other => self.told_of_page(linked, other),
         }
         None
+    }
+
+    /// Hands what the computer said of a page of its drive that is shown here to that page.
+    fn told_of_page(&self, linked: &Linked, told: Told) {
+        match told {
+            Told::Live { file, live } => {
+                linked.say_of_pages(|pages| ((), pages.runs_as(&file, live)));
+            }
+            Told::NoLive { file } => linked.pages.relock().does_not_run(&file),
+            Told::Fetched {
+                live,
+                request,
+                status,
+                from,
+                size,
+                data,
+            } => {
+                let piece = Piece {
+                    live: &live,
+                    request,
+                    status,
+                    from,
+                    size,
+                    data: &data,
+                };
+                linked.say_of_pages(|pages| ((), pages.came(&piece)));
+            }
+            Told::LiveChanged { live } => {
+                // Let go before it is told: the window looks at the page then.
+                let shown = linked.pages.relock().changed(&live);
+                if shown {
+                    (self.events.changed)();
+                }
+            }
+            other => Self::told_of_drive(linked, other),
+        }
     }
 
     /// `linked`'s computer did what goes by `token`, or did not (`ok`). `value` is where a file is
@@ -2056,6 +2141,9 @@ impl Inner {
             for starting in linked.starting.relock().iter() {
                 linked.ask(&starting.ask);
             }
+        }
+        if linked.can(LIVE) {
+            linked.say_of_pages(|pages| ((), pages.link_came()));
         }
         self.stands(linked, Standing::Connected);
     }

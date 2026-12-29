@@ -13,6 +13,7 @@
 
 pub mod ffi;
 
+use crate::remote::reach::FarPage;
 use crate::sheets::database::{self, Access, Failure, Version};
 use crate::Relock;
 
@@ -23,7 +24,7 @@ use std::fs::File;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// The scheme, and single origin, that serves every file a page reads.
@@ -963,6 +964,8 @@ fn asked_bytes(asked: &str, count: i128) -> (i128, i128) {
 /// libraries and fonts under `/__nr/`, and its entry document. A page has no other way to read
 /// files, and no request leaves the machine. Shared across the shell's request threads.
 pub struct Host {
+    /// The page's own HTML file.
+    file: PathBuf,
     /// The served folder, normalized, and with symlinks resolved (`None` when they cannot be, in
     /// which case nothing is served).
     root: PathBuf,
@@ -976,6 +979,8 @@ pub struct Host {
     database_asked: Option<DatabaseAsked>,
     /// For a page that is only looked at (`Host::changing_nothing`).
     copies: Option<Copies>,
+    /// Set once the page of another computer's drive asked a database: that computer answers.
+    far: OnceLock<FarPage>,
 }
 
 /// Copies of the databases a page asks, which it reads and writes in their place. They go with
@@ -1077,10 +1082,11 @@ impl Drop for Copied {
 pub type DatabaseAsked = Box<dyn Fn(&Path) + Send + Sync>;
 
 impl Host {
-    fn new(root: &Path, resources: &Path, entry: String) -> Self {
-        let root = normalize(root);
+    fn new(file: PathBuf, resources: &Path, entry: String) -> Self {
+        let root = normalize(file.parent().unwrap_or(&file));
         let real_root = resolve(&root);
         Self {
+            file,
             root,
             real_root,
             resources: normalize(resources),
@@ -1088,6 +1094,7 @@ impl Host {
             log: Mutex::new(Log::default()),
             database_asked: None,
             copies: None,
+            far: OnceLock::new(),
         }
     }
 
@@ -1113,8 +1120,7 @@ impl Host {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let folder = file.parent().unwrap_or(&file).to_path_buf();
-        Self::new(&folder, resources, address_of(&name))
+        Self::new(file, resources, address_of(&name))
     }
 
     /// The URL the web view loads first.
@@ -1351,9 +1357,11 @@ impl Host {
             }
             Found::Missing => self.missing(&address),
             Found::Database => {
-                let answer = self
-                    .ask(&address.query)
-                    .unwrap_or_else(|why| json!({ "error": why }).to_string());
+                let answer = match self.far() {
+                    Some(far) => far.ask(url),
+                    None => self.ask(&address.query),
+                };
+                let answer = answer.unwrap_or_else(|why| json!({ "error": why }).to_string());
                 self.respond(Content::Bytes(answer.into_bytes()), JSON, None)
             }
             Found::Text(text, mime) => self.respond(Content::Bytes(text.into_bytes()), mime, range),
@@ -1367,6 +1375,16 @@ impl Host {
                 None => self.missing(&address),
             },
         }
+    }
+
+    /// The page as one of another computer's drive, which answers what it asks of its databases.
+    /// One that is only looked at asks copies here, so that it changes nothing there.
+    fn far(&self) -> Option<&FarPage> {
+        if self.far.get().is_none() && self.copies.is_none() {
+            let page = crate::remote::app::page(&self.file)?;
+            return Some(self.far.get_or_init(|| page));
+        }
+        self.far.get()
     }
 
     /// A page's query of a database in the served folder (`window.__nr.sql`, `page-data.js`). The
@@ -1389,8 +1407,15 @@ impl Host {
         let file = self
             .confined(name.trim_start_matches('/'))
             .ok_or_else(|| format!("{name} is outside the page's folder"))?;
-        if std::fs::metadata(&file).is_ok_and(|stat| !stat.is_file()) {
-            return Err(format!("{name} is not a file"));
+        // As for a file that is served. Only a page that is looked at asks one that was not here.
+        crate::remote::app::whole(&file);
+        match std::fs::metadata(&file) {
+            Ok(stat) if !stat.is_file() => return Err(format!("{name} is not a file")),
+            // It is empty, and what is written to it would be taken for the file.
+            Ok(stat) if crate::remote::reach::stands_in(&stat) => {
+                return Err(format!("{name} is on a computer that is out of reach"));
+            }
+            _ => {}
         }
         // Changes made by others since the page's last query are still reported after this
         // call; the call's own changes are not.
@@ -1422,6 +1447,9 @@ impl Host {
     /// Whether something other than the page changed a queried database since the page's last
     /// query. Each change is reported once.
     pub fn data_changed(&self) -> bool {
+        if let Some(far) = self.far.get() {
+            return far.changed();
+        }
         let mut log = self.log();
         let mut changed = std::mem::take(&mut log.asked_changed);
         for (file, known) in &mut log.asked {

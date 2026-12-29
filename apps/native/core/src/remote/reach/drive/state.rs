@@ -156,7 +156,7 @@ fn written_at(stamp: Stamp) -> std::time::SystemTime {
 /// Makes `path` stand in for a file of `stamp`, or gives the one there that stamp. It takes no
 /// room, and keeps being the same file once it is filled (`fill`), so what shows it stays on it.
 #[cfg(unix)]
-fn stand_in(path: &Path, stamp: Stamp) -> std::io::Result<()> {
+pub fn stand_in(path: &Path, stamp: Stamp) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     if path.exists() {
         allow(path, 0o200)?;
@@ -175,7 +175,7 @@ fn stand_in(path: &Path, stamp: Stamp) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
-fn stand_in(path: &Path, stamp: Stamp) -> std::io::Result<()> {
+pub fn stand_in(path: &Path, stamp: Stamp) -> std::io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
     // Only a new file is given the mark: one emptied in its place would pass for an empty file.
     if path.symlink_metadata().is_ok() {

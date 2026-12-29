@@ -509,10 +509,11 @@ works on the device as it does on the computer, and the device reads no file and
   that a database it asked changed: a page shown in a frame (a tab of a page that frames its
   others) asks again as the top does. Before 2026-12-19 `told` reached the top window alone.
 
-The computer runs a device's live pages only while its link lasts, and at most eight at once:
-one more closes the oldest. A device asks again with `live` after it connects again. The device is
-not told which was closed, so Northroom's phone closes one of its own before it asks for a ninth: the
-widget of Home that came into sight longest ago.
+The computer runs a device's live pages only while its link lasts, and at most 64 at once (eight
+before 2026-12-29): one more closes the oldest. A device asks again with `live` after it connects
+again. The device is not told which was closed, so Northroom's phone, which shows eight at most,
+closes one of its own before it asks for a ninth: the widget of Home that came into sight longest
+ago.
 
 A page posts `{"type":"open","path":"…"}` when it asks to open a file (`window.__nr.open`). The device
 opens it over the page, found with `resolve` from the page's folder, or from the top of the drive when
@@ -868,6 +869,13 @@ What the computer sends:
 - `started` has the `token` of the `start` it answers. `welcome` has `home`, the person's own folder,
   and a session's row has `works_in`, the folders its programs work in, so that a file its text
   names can be found.
+
+A page of that drive is shown on the asking computer from the files that came, and asks its
+databases of the computer they are on: a copy of a database lacks what a program that has it open
+wrote last, and a page's write would replace the whole file. The device asks for the page with
+`live`, by its path, and passes on only what the page asks of `__nr/sql`, with `fetch`. A
+`live-changed` tells the page to ask again, and so does a link that came back. Northroom sends a
+question once: one whose answer a lost link kept may have written something.
 
 ### Both computers look alike
 

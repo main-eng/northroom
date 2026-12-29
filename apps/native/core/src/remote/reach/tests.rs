@@ -338,6 +338,57 @@ fn the_drive_of_a_computer_is_a_folder_here_and_what_changes_in_either_changes_i
     assert!(reach.whole(folder.path(), Duration::ZERO));
 }
 
+/// A page here asks the database there, not a copy: a program that has it open keeps what it wrote
+/// last in a log beside it, which a copy of the file lacks.
+#[cfg(unix)]
+#[test]
+fn a_page_of_its_drive_shown_here_asks_the_databases_there() {
+    use crate::sheets::database::Access;
+    let told = Arc::new(AtomicBool::new(false));
+    let tells = Arc::clone(&told);
+    let events = Events {
+        changed: Box::new(move || tells.store(true, Ordering::Relaxed)),
+        ..quiet()
+    };
+    let desk = OneTerminal::default();
+    let (folder, _link, reach, seen) = with_drive(&desk, events);
+    let there = folder.path().canonicalize().unwrap().join("Work");
+    let file = there.join("tasks.db");
+    let writer = crate::sheets::sqlite::Connection::open(&file, Access::Creates, WAIT).unwrap();
+    for sql in [
+        "PRAGMA journal_mode = WAL",
+        "CREATE TABLE tasks (name)",
+        "INSERT INTO tasks VALUES ('Milk')",
+    ] {
+        assert!(writer.run(sql).is_ok(), "{sql}");
+    }
+    std::fs::write(there.join("Tasks.html"), "<h1>Tasks</h1>").unwrap();
+    let shown = found("the page is listed", || {
+        let page = reach.drive(&seen.key)?.0.join("Tasks.html");
+        page.exists().then_some(page)
+    });
+    assert!(reach.page(&there.join("Tasks.html")).is_none(), "its own");
+
+    let page = reach.page(&shown).unwrap();
+    let ask = |sql: &str| {
+        let call = serde_json::json!({ "file": "tasks.db", "run": [[sql, []]] }).to_string();
+        let call: String = call.bytes().map(|byte| format!("%{byte:02X}")).collect();
+        page.ask(&format!("nr://files/__nr/sql?q={call}")).unwrap()
+    };
+    assert!(ask("SELECT name FROM tasks").contains("Milk"));
+    // What the page writes is there at once, and is no change it is told of.
+    assert!(!ask("INSERT INTO tasks VALUES ('Bread')").contains("error"));
+    assert!(ask("SELECT count(*) AS had FROM tasks").contains("\"had\":2"));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!page.changed());
+
+    told.store(false, Ordering::Relaxed);
+    assert!(writer.run("INSERT INTO tasks VALUES ('Eggs')").is_ok());
+    found("the page is told", || page.changed().then_some(()));
+    assert!(told.load(Ordering::Relaxed), "the window looks at the page");
+    assert!(ask("SELECT name FROM tasks").contains("Eggs"));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_drive_looks_here_as_it_does_there_and_there_as_it_does_here() {

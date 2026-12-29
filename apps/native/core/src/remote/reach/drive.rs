@@ -20,6 +20,8 @@ use crate::drive::watch::FolderWatch;
 use crate::remote::folders::UNWATCHED_EVERY;
 use crate::remote::protocol::{Ask, Stamp};
 use crate::Relock;
+#[cfg(test)]
+pub(super) use state::stand_in;
 pub(super) use state::{is_stand_in, UNSENT};
 use state::{Places, State};
 use std::collections::HashSet;

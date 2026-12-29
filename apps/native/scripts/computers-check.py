@@ -4,7 +4,8 @@ Three computers are stood in for on this one, each with its own folders: one wit
 `northroom-host` serves; one whose window goes to it (Command-2) through a stand-in for `ssh`; and
 one just like the first, with a window of its own. The same steps are taken in both windows, over
 Home, a conversation, what its agent names, a table, a page, a picture, a live page, a search, a
-copied file and a session not yet begun. Under the title bar, which says whose drive it is, the
+copied file and a session not yet begun. A widget on Home keeps its data in a database that a program
+there has open: what that program writes, the widget must hear of within HEARD_MS. Under the title bar, which says whose drive it is, the
 pictures must be the same, in the dark and in the light. Going to the other computer and back must
 draw within SWITCHED_MS.
 
@@ -24,6 +25,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -54,6 +56,8 @@ DIFFER_MOST = 0.0005
 SWITCHED_MS = 100
 # How long a look changed on one computer may take until the other has it.
 FOLLOWED_MS = 1000
+# How long a row a program there writes may take until a widget here wrote that it heard.
+HEARD_MS = 1500
 PLAN = """# Plan
 
 A page with **bold** words, a [link](Numbers.csv) and `code`.
@@ -73,8 +77,14 @@ fn main() { println!("there"); }
 ```
 """
 BOARD = """<!doctype html><title>Board</title><style>body{font:16px sans-serif}</style>
-<h2>Sold</h2><p id=sold></p><script>
+<h2>Sold</h2><p id=sold></p><p id=first></p><script>
+const fault = e => first.textContent = e.message
+const asks = sql => __nr.sql("sold.db", sql)
 fetch("sold.txt").then(r => r.text()).then(t => sold.textContent = t)
+asks("SELECT name FROM sold WHERE rowid = 1").then(a => first.textContent = a.rows[0].name, fault)
+const hears = () => asks("INSERT INTO heard SELECT count(*) FROM sold").catch(fault)
+addEventListener("nr:change", hears)
+hears()
 </script>"""
 BOARD_AT = {"x": 3, "y": 3, "width": 18, "height": 12}
 # An agent that says one thing: the files it names are on the computer it runs on.
@@ -136,6 +146,9 @@ def fill(folder):
     # A widget on its Home, which reads the file beside it, and stands on the picture there.
     (drive / "Films/Board.html").write_text(BOARD)
     (drive / "Films/sold.txt").write_text("37 this month")
+    with sqlite3.connect(drive / "Films/sold.db") as sold:
+        sold.execute("PRAGMA journal_mode = WAL")
+        sold.executescript("CREATE TABLE sold (name); CREATE TABLE heard (rows)")
     stands_on = 'url("Dusk.png") center / cover'
     pinned = {"path": str(drive / "Films/Board.html"), "cells": BOARD_AT, "background": stands_on}
     kept = {"widgets": {"space": 8, "pages": [pinned]}}
@@ -220,6 +233,29 @@ def follows(here, there, app, ssh):
     return took
 
 
+def hears(folder):
+    """How long the widget took to hear of a row that a program on `folder`'s computer wrote, which
+    has the database open all the while; None when it never did."""
+    sold = sqlite3.connect(folder / "drive/Films/sold.db", isolation_level=None)
+    sold.execute("INSERT INTO sold VALUES ('The Kid')")
+    heard = "SELECT count(*) FROM heard WHERE rows = ?"
+
+    def told(rows, seconds):
+        began = time.monotonic()
+        while time.monotonic() < began + seconds:
+            if sold.execute(heard, [rows]).fetchone()[0]:
+                return (time.monotonic() - began) * 1000
+            time.sleep(0.005)
+        return None
+
+    if told(1, 40) is None:
+        return None
+    # Past the look at what it wrote itself, which it is not told of.
+    time.sleep(1)
+    sold.execute("INSERT INTO sold VALUES ('City Lights')")
+    return told(2, 5)
+
+
 def steps_there():
     """The steps taken on that drive, wherever the window is."""
     steps = f"{WAIT},ev:shot:home,ev:click:{BOX},ev:wait,ev:text:Show,ev:key:return"
@@ -300,6 +336,7 @@ def check(root, look, app):
     away += f",{steps_there()},ev:key:1:cmd,ev:wait,ev:key:2:cmd,ev:wait,ev:key:1:cmd,ev:shot:back"
     host = Path(app).with_name("northroom-host")
     with ThreadPoolExecutor() as both:
+        hearing = both.submit(hears, there), both.submit(hears, alone)
         ours = both.submit(run, here, app, away, 44, NR_SSH=str(ssh), NR_HOST_DEBUG="1", NR_STEPS_TIMED="1")
         theirs = both.submit(run, alone, app, f"{WAIT},{WAIT},{steps_there()}", 44)
         try:
@@ -307,6 +344,10 @@ def check(root, look, app):
         finally:
             subprocess.run([host, "stop"], env=environment(there), check=False)
     wrong = compare(look, here, alone)
+    heard = hearing[0].result()
+    print(f"{look:5} a widget heard of a row written there after {heard} ms, and at its own computer after {hearing[1].result()} ms")
+    if heard is None or heard > HEARD_MS:
+        wrong.append(f"{look}: a widget heard of a change there after {heard} ms, over {HEARD_MS}")
     took = switches((here / "app.log").read_text())[-3:]
     print(f"{look:5} going to the other computer and back: {took} ms")
     if len(took) < 3 or max(took) > SWITCHED_MS:
