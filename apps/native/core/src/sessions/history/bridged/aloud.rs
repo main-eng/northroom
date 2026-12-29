@@ -6,6 +6,10 @@
 use super::{said as says, text_at, Held, Log, Part, TEXT_MOST_CHARS};
 use serde_json::Value;
 
+/// How many parts of what was said aloud may follow the one the agent is writing, for it to go on
+/// with that one: whoever shows them is told all of them again with each word (`Log::grows_from`).
+const OVER_MOST: usize = 8;
+
 /// Takes in what the note `voice` says was said aloud. False when it says something else.
 pub(super) fn said(voice: &Value, held: &mut Held) -> bool {
     let text = |at: &str| text_at(voice, at);
@@ -35,25 +39,36 @@ fn goes_on(person: bool, more: &str, log: &mut Log) {
     }
     if !log.parted && matches!(log.parts.last(), Some(Part::Said { .. })) {
         log.aloud.writes = log.parts.len().checked_sub(1);
-    } else if log.aloud.person.or(log.aloud.voice).is_none() {
-        log.aloud.writes = None;
     }
     log.parts.push(part(person, begins));
     *part_of(person, log) = log.parts.len().checked_sub(1);
+    let_go(log);
     // What the agent writes next is no more of what its voice says.
     log.parted |= !person;
 }
 
 /// The agent writes `more` of its `message`. True when it was writing that as someone began to
-/// speak: it goes on where it is, before what they say.
+/// speak: it goes on where it is, before what was said aloud since.
 pub(super) fn writes_on(more: &str, message: Option<&str>, log: &mut Log) -> bool {
     let same = message.is_some() && message == log.saying.as_deref();
     log.aloud.writes.take_if(|_| !same);
+    let_go(log);
     let Some(at) = log.aloud.writes else {
         return false;
     };
     grows(at, more, log);
     true
+}
+
+/// The part the agent was writing is gone on with no more once something else than words followed
+/// it, a step say, or too much did.
+fn let_go(log: &mut Log) {
+    let parts = &log.parts;
+    log.aloud.writes.take_if(|at| {
+        let since = parts.get(*at + 1..).unwrap_or_default();
+        let words = |part: &Part| matches!(part, Part::You { .. } | Part::Said { .. });
+        since.len() > OVER_MOST || !since.iter().all(words)
+    });
 }
 
 /// Adds `more` to the words of part `at`.

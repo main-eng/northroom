@@ -94,7 +94,7 @@ def start(folder, app, steps, seconds=24):
         NR_METADATA=str(folder / "metadata"),
         NR_TRASH=str(folder / "trash"),
         NR_SNAPSHOT_DIR=str(folder / "shots"),
-        # The box has its microphone, which nothing here presses.
+        # The box has its microphone, which nothing here is to turn on.
         NR_MICROPHONE_HEARS=str(silence),
     )
     run = ["sh", HERE / "native-run.sh", str(seconds), folder / "app.log"]
@@ -115,6 +115,18 @@ def sends(shot, least=10):
     """Whether the box has the button that sends: its ground is at least `least` from the box's,
     also when it is dim."""
     return apart(colour(shot, SENDS), colour(shot, IN_BOX[0])) > least
+
+
+def apart_in_words(one, other):
+    """How far the words in the empty box, past its caret, are from those of another shot: next to
+    nothing where they are the same."""
+    command = ["-vf", "scale=1280:800,crop=280:26:450:749,format=gray", "-frames:v", "1"]
+    command += ["-f", "rawvideo", "-"]
+    words = [
+        subprocess.check_output(["ffmpeg", "-loglevel", "error", "-i", str(shot), *command])
+        for shot in (one, other)
+    ]
+    return max(abs(a - b) for a, b in zip(*words))
 
 
 def told(folder):
@@ -233,7 +245,9 @@ def check_mode(folder, app):
 def check_sends(folder, app):
     """A session's box has the button that sends while something is typed in it and while the agent
     works, where it stops it, and no such button otherwise. The effort's handle goes along its scale
-    with the pointer, and the agent is told of it once, where it is let go; a key steps it."""
+    with the pointer, and the agent is told of it once, where it is let go; a key steps it, and that
+    is told as the menu closes. The second press of two on the button is not the microphone's, which
+    is there once the first took the button away."""
     module = providers()
     module.prepare(folder, "claude", "claude-acp")
     steps = (
@@ -245,22 +259,27 @@ def check_sends(folder, app):
         "ev:drag:855:701:1200:640,ev:wait,ev:shot:slid,ev:key:left,ev:wait,ev:shot:stepped,"
         "ev:key:return,ev:wait,"
         # The agent works on this until it is stopped.
-        "ev:click:600:762,ev:text:steer,ev:key:return,ev:wait,ev:shot:works,"
+        # Said by the button, this sets the effort and leaves the agent at rest, so the button goes.
+        "ev:click:600:762,ev:text:/effort_high,ev:wait,ev:dclick:1098:762,ev:move:600:600,ev:wait,"
+        "ev:shot:set,ev:click:600:762,ev:text:steer,ev:key:return,ev:wait,ev:shot:works,"
         "ev:click:1098:762,ev:move:600:600,ev:wait,ev:wait,ev:shot:stopped,ev:state"
     )
-    start(folder, app, steps, 30)
+    start(folder, app, steps, 34)
     shots = ("rests", "typed", "emptied", "works", "stopped")
     has = {shot: sends(folder / f"shots/{shot}.png") for shot in shots}
     if has != {"rests": False, "typed": True, "emptied": False, "works": True, "stopped": False}:
         raise ValueError(f"the box had the button that sends at the wrong time: {has}")
+    # Listening, or getting the voice model, the box says so in place of what it takes.
+    if apart_in_words(folder / "shots/emptied.png", folder / "shots/set.png") > 40:
+        raise ValueError("two presses on the button turned the microphone on")
     calls, _ = told(folder)
     sets = [
         (call["params"]["configId"], call["params"]["value"])
         for call in calls
         if call["method"] == "session/set_config_option"
     ]
-    if sets != [("effort", "high"), ("effort", "medium")]:
-        raise ValueError(f"sliding the effort did not set it as it was let go: {sets}")
+    if sets != [("effort", "high"), ("effort", "medium"), ("effort", "high")]:
+        raise ValueError(f"sliding the effort did not set it as it was let go, or its command: {sets}")
     if not any(call["method"] == "session/cancel" for call in calls):
         raise ValueError("the button did not stop the agent")
 

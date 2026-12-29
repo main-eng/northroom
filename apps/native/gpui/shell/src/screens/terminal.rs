@@ -440,16 +440,21 @@ impl Terminal {
     }
 
     /// The word in the message box at `word` that says `which` of what the agent is set to was
-    /// pressed: a menu over the box lists what else it could be.
+    /// pressed: a menu over the box lists what else it could be. The second press of two in a row
+    /// opens none: the first may have been on the button that goes as it is pressed.
     fn press_options(
         &mut self,
         (which, word): (Which, Bounds<Pixels>),
+        press: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let number = self.shown;
         let pressed = &mut self.conversation;
-        if let Some((menu, top)) = pressed.press_options(number, which, self.frame, cx) {
+        let opens = (press.click_count <= 1)
+            .then(|| pressed.press_options(number, which, self.frame, cx))
+            .flatten();
+        if let Some((menu, top)) = opens {
             let screen = cx.entity();
             let run: Run = Rc::new(move |entry, _, cx| {
                 if conversation_option_picked(number, &entry.id) {
@@ -525,11 +530,11 @@ impl Terminal {
     /// The pointer pressed the microphone, which is not a press on the box under it.
     fn press_microphone(
         &mut self,
-        _: &MouseDownEvent,
+        press: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        conversation::Shown::press_microphone(self.shown);
+        conversation::Shown::press_microphone(self.shown, press);
         window.prevent_default();
         cx.stop_propagation();
         cx.emit(Ask::Tooltip(None));
@@ -1727,8 +1732,8 @@ impl Render for Terminal {
                 };
                 Self::control(name, Control::Options(which), word, cx).on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |screen, _: &MouseDownEvent, window, cx| {
-                        screen.press_options((which, word), window, cx);
+                    cx.listener(move |screen, press: &MouseDownEvent, window, cx| {
+                        screen.press_options((which, word), press, window, cx);
                     }),
                 )
             });

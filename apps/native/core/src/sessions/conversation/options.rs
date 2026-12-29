@@ -142,13 +142,11 @@ pub fn said(settings: &[Setting]) -> String {
 }
 
 /// What the pointer resting on the model in a conversation is told: all that `settings` are set to,
-/// and what new sessions keep of it, or that the hardest thinking is not kept.
-pub fn hint(settings: &[Setting], language: &str) -> String {
+/// and what new sessions keep of it, or that the hardest thinking is not kept, where a new one opens
+/// with `usual`.
+pub fn hint(settings: &[Setting], usual: &[Setting], language: &str) -> String {
     let set = said(settings);
-    let effort = of(settings, Role::Effort);
-    let most = effort.filter(|effort| MOST.contains(&effort.current.as_str()));
-    let most = most.and_then(|_| current(settings, Role::Effort));
-    match most {
+    match alone(settings, usual, Role::Effort) {
         Some(most) => strings::format(
             language,
             key::SESSIONS_OPTIONS_HINT_MOST,
@@ -494,10 +492,13 @@ mod tests {
         // The pointer resting on the words is told all of it.
         assert_eq!(said(&live.settings), "Fable 5.2 · High · Auto");
         assert_eq!(
-            hint(&hardest, "en"),
+            hint(&hardest, &live.settings, "en"),
             "Fable 5.2 · Max · Auto. Max is for this session only."
         );
-        assert!(hint(&live.settings, "en").ends_with("the model and effort you pick."));
+        let kept = "the model and effort you pick.";
+        assert!(hint(&live.settings, &live.settings, "en").ends_with(kept));
+        // Where a new session has it too, it is not for this one only.
+        assert!(hint(&hardest, &hardest, "en").ends_with(kept));
         assert_eq!(said(&live.settings[2..3]), "");
     }
 

@@ -429,13 +429,16 @@ fn steps_of(entry: &Entry) -> Option<&[(String, String)]> {
     entry.slide.as_ref().map(|slide| slide.steps.as_slice())
 }
 
-/// A row whose handle the pointer holds: how deep its menu is, which row it is, and the step it was
-/// at before.
+/// A row whose handle is held: how deep its menu is, which row it is, and the step it was at before.
+/// The pointer holds it until the button comes up, and the keys until the menu closes or something
+/// else in it is picked: a step gone through on the way to another is never set.
 #[derive(Clone, Copy, Debug)]
 struct Held {
     depth: usize,
     index: usize,
     from: Option<usize>,
+    /// Whether the pointer holds it, which takes the handle along.
+    pulled: bool,
 }
 
 /// The open menus, deepest last, plus those leaving.
@@ -452,7 +455,7 @@ pub struct Menus {
     /// Where the pointer was as the menu opened, until the button is pressed again or let go:
     /// the release of the press that opened it picks nothing (`opens_with`).
     opened_at: Option<Point<Pixels>>,
-    /// The handle the pointer holds, until the button comes up.
+    /// The handle that is held, whose step is not set yet.
     held: Option<Held>,
     /// The letters typed lately, which light the first row they start.
     typed: Typed,
@@ -646,7 +649,7 @@ impl Menus {
     pub fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_submenu = None;
         self.hears = None;
-        self.held = None;
+        self.let_go(0, window, cx);
         if self.panels.is_empty() {
             return;
         }
@@ -703,6 +706,7 @@ impl Menus {
             deeper_is_rows,
         );
         if answer.close_deeper {
+            self.let_go(depth + 1, window, cx);
             let deeper: Vec<Panel> = self.panels.drain(depth + 1..).collect();
             deeper.into_iter().for_each(|panel| self.dismiss(panel));
         }
@@ -746,6 +750,7 @@ impl Menus {
         let (Some(run), Some(again)) = (self.run.clone(), self.again.clone()) else {
             return;
         };
+        self.let_go(0, window, cx);
         let menus = cx.entity();
         if entry.keeps_open {
             // Run the entry, then redraw the menu as it now stands.
@@ -762,9 +767,12 @@ impl Menus {
         window.defer(cx, move |window, cx| run(&entry, window, cx));
     }
 
-    /// The handle `held` was let go, or a key stepped it: runs the step it is at now, when that is
-    /// not the one it came from. The menu stays open, with the row as the person left it.
-    fn slid(&mut self, held: Held, window: &mut Window, cx: &mut Context<Self>) {
+    /// The handle that is held in a menu at least `depth` deep, if one is, is let go: runs the step
+    /// it is at now, when that is not the one it came from. The row stays as the person left it.
+    fn let_go(&mut self, depth: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(held) = self.held.take_if(|held| held.depth >= depth) else {
+            return;
+        };
         let Some(panel) = self.panels.get_mut(held.depth) else {
             return;
         };
@@ -787,42 +795,65 @@ impl Menus {
         window.defer(cx, move |window, cx| run(&chosen, window, cx));
     }
 
+    /// Row `index` of the menu at `depth` is held from now on, by the pointer (`pulled`) or the keys:
+    /// from where it was before either held it. Another row that was held is let go.
+    fn take_hold(
+        &mut self,
+        (depth, index): (usize, usize),
+        pulled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let same = |held: &&mut Held| (held.depth, held.index) == (depth, index);
+        if let Some(held) = self.held.as_mut().filter(same) {
+            held.pulled = pulled;
+            return;
+        }
+        self.let_go(0, window, cx);
+        let slide = self.panels[depth].entry(index).slide.as_ref();
+        self.held = Some(Held {
+            depth,
+            index,
+            from: slide.and_then(|slide| slide.at),
+            pulled,
+        });
+    }
+
     /// Steps row `index` of the deepest menu along its scale, `up` it or down. From no step it
-    /// goes to the first.
+    /// goes to the first. A handle the pointer holds stays with the pointer.
     fn step(&mut self, index: usize, up: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(depth) = self.panels.len().checked_sub(1) else {
             return;
         };
-        let panel = &mut self.panels[depth];
-        let Some(slide) = &panel.entry(index).slide else {
+        let slide = self.panels[depth].entry(index).slide.as_ref();
+        let Some(slide) = slide.filter(|_| !self.held.is_some_and(|held| held.pulled)) else {
             return;
         };
-        let (from, last) = (slide.at, slide.steps.len().saturating_sub(1));
-        let to = match (from, up) {
+        let last = slide.steps.len().saturating_sub(1);
+        let to = match (slide.at, up) {
             (Some(at), true) => (at + 1).min(last),
             (Some(at), false) => at.saturating_sub(1),
             (None, _) => 0,
         };
-        if panel.slide(index, to) {
-            self.slid(Held { depth, index, from }, window, cx);
-        }
+        self.take_hold((depth, index), false, window, cx);
+        self.panels[depth].slide(index, to);
     }
 
     /// The button went down on, or came up over, the scale under `at`: the handle goes there and is
     /// held, and its row is lit, so → and ← go on from there.
-    fn hold(&mut self, at: Point<Pixels>) -> bool {
+    fn hold(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(depth) = self.panel_at(at) else {
             return false;
         };
-        let panel = &mut self.panels[depth];
+        let panel = &self.panels[depth];
         let found = panel.index_at(at);
         let Some(index) = found.filter(|&index| panel.on_scale(index, at)) else {
             return false;
         };
-        let from = panel.entry(index).slide.as_ref().and_then(|slide| slide.at);
+        self.take_hold((depth, index), true, window, cx);
+        let panel = &mut self.panels[depth];
         panel.pull(index, at);
         panel.lit = Some(index);
-        self.held = Some(Held { depth, index, from });
         true
     }
 
@@ -835,9 +866,14 @@ impl Menus {
         let mut laid = lay_out(&menu);
         old.go_on_in(&menu, &mut laid.rows);
         let depth = self.panels.len();
+        // A scale of other steps, or none, is not the one that is held.
         self.held = self.held.filter(|held| {
-            let row = laid.rows.get(held.index);
-            held.depth != depth || row.is_some_and(|row| row.glide.is_some())
+            let now = laid
+                .rows
+                .get(held.index)
+                .map(|row| &menu.entries[row.entry]);
+            let steps = now.and_then(steps_of);
+            held.depth != depth || (steps.is_some() && steps == steps_of(old.entry(held.index)))
         });
         let view_height = f64::from(window.viewport_size().height);
         let top = view_height - f64::from(old.at.y);
@@ -902,7 +938,7 @@ impl Menus {
     }
 
     fn mouse_move(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Held { depth, index, .. }) = self.held {
+        if let Some(Held { depth, index, .. }) = self.held.filter(|held| held.pulled) {
             if let Some(panel) = self.panels.get_mut(depth) {
                 panel.pull(index, at);
                 cx.notify();
@@ -932,7 +968,7 @@ impl Menus {
         self.opened_at = None;
         if self.panel_at(event.position).is_none() {
             self.close_all(window, cx);
-        } else if event.button == MouseButton::Left && self.hold(event.position) {
+        } else if event.button == MouseButton::Left && self.hold(event.position, window, cx) {
             cx.notify();
         }
     }
@@ -942,11 +978,12 @@ impl Menus {
             return;
         }
         // A press on another control that came to a scale and was let go there sets it too.
-        if self.held.is_none() {
-            self.hold(at);
+        let pulled = |held: Held| held.pulled;
+        if !self.held.is_some_and(pulled) {
+            self.hold(at, window, cx);
         }
-        if let Some(held) = self.held.take() {
-            self.slid(held, window, cx);
+        if self.held.is_some_and(pulled) {
+            self.let_go(0, window, cx);
             cx.notify();
             return;
         }
@@ -973,6 +1010,7 @@ impl Menus {
     /// the next row's X is under the pointer. A dialog the entry asks for closes it.
     fn end(&mut self, ending: Entry, window: &mut Window, cx: &mut Context<Self>) {
         let Some(run) = self.run.clone() else { return };
+        self.let_go(0, window, cx);
         let menus = cx.entity();
         window.defer(cx, move |window, cx| {
             run(&ending, window, cx);
@@ -1045,6 +1083,7 @@ impl Menus {
             }
             NrMenuIntent::Choose => self.choose(depth, row, window, cx),
             NrMenuIntent::CloseSubmenu => {
+                self.let_go(depth, window, cx);
                 let deepest = self.panels.pop().expect("a menu is open");
                 self.dismiss(deepest);
             }
@@ -1527,6 +1566,7 @@ impl Menus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::VisualTestContext;
 
     fn entry(kind: Kind) -> Entry {
         Entry {
@@ -1563,27 +1603,70 @@ mod tests {
         Menu::new("", rows)
     }
 
-    #[gpui::test]
-    fn a_scale_follows_the_pointer_and_sets_its_step_once_as_it_is_let_go(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use std::cell::RefCell;
+    /// The entries run, by their ids.
+    type Ran = Rc<std::cell::RefCell<Vec<String>>>;
+
+    /// A window's menus, with none open, and what they run once one is (`open_effort`).
+    fn in_window(cx: &mut gpui::TestAppContext) -> (Entity<Menus>, Ran, &mut VisualTestContext) {
         crate::nr::nr_app_start();
         cx.update(|cx| crate::text::install(cx.text_system().clone()));
-        let ran = Rc::new(RefCell::new(Vec::new()));
-        let runs = ran.clone();
         let (menus, cx) = cx.add_window_view(|_, cx| Menus::new(cx));
+        (menus, Ran::default(), cx)
+    }
+
+    /// Opens the menu with the scale, drawn.
+    fn open_effort(menus: &Entity<Menus>, ran: &Ran, cx: &mut VisualTestContext) {
+        let runs = ran.clone();
         cx.update(|window, cx| {
             let run: Run = Rc::new(move |entry, _, _| runs.borrow_mut().push(entry.id.clone()));
             let again: Again = Rc::new(|_| effort("abcde"));
             menus.update(cx, |menus, cx| {
                 menus.open_below(effort("abcde"), Point::default(), run, again, window, cx);
             });
+            window.draw(cx).clear(cx);
         });
-        let draw = |cx: &mut gpui::VisualTestContext| {
+    }
+
+    #[gpui::test]
+    fn a_step_gone_to_is_set_as_the_menu_closes_or_before_what_else_is_picked(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (menus, ran, cx) = in_window(cx);
+        let none = gpui::Modifiers::default();
+        let left = MouseButton::Left;
+        open_effort(&menus, &ran, cx);
+        cx.simulate_keystrokes("down down right right");
+        cx.run_until_parked();
+        assert!(ran.borrow().is_empty());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(*ran.borrow(), ["to d"]);
+        // Closed with the button still down on it, it is set once.
+        open_effort(&menus, &ran, cx);
+        let track = cx.read(|cx| menus.read(cx).panels[0].track(1));
+        cx.simulate_mouse_down(track.center(), left, none);
+        cx.simulate_keystrokes("escape");
+        cx.simulate_mouse_up(track.center(), left, none);
+        cx.run_until_parked();
+        assert_eq!(*ran.borrow(), ["to d", "to c"]);
+        // Another entry picked runs after it.
+        open_effort(&menus, &ran, cx);
+        cx.simulate_keystrokes("down down left up enter");
+        cx.run_until_parked();
+        assert_eq!(*ran.borrow(), ["to d", "to c", "to a", "model"]);
+        assert!(!cx.read(|cx| menus.read(cx).is_open()));
+    }
+
+    #[gpui::test]
+    fn a_scale_follows_the_pointer_and_sets_its_step_once_as_it_is_let_go(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (menus, ran, cx) = in_window(cx);
+        open_effort(&menus, &ran, cx);
+        let draw = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| window.draw(cx).clear(cx));
         };
-        let at = |cx: &mut gpui::VisualTestContext| {
+        let at = |cx: &mut VisualTestContext| {
             cx.read(|cx| {
                 let panel = &menus.read(cx).panels[0];
                 panel.entry(1).slide.as_ref().and_then(|slide| slide.at)
@@ -1613,10 +1696,17 @@ mod tests {
         );
         cx.run_until_parked();
         assert_eq!(*ran.borrow(), ["to e"]);
-        cx.simulate_keystrokes("left");
+        // The keys hold it too: what they go through on the way is not set.
+        cx.simulate_keystrokes("left left right");
         cx.run_until_parked();
-        assert_eq!(*ran.borrow(), ["to e", "to d"]);
+        assert_eq!((at(cx), ran.borrow().len()), (Some(3), 1));
         assert!(cx.read(|cx| menus.read(cx).is_open()));
+        // Nor is it when the pointer takes it on from there, which the keys then leave alone.
+        cx.simulate_mouse_down(track.center(), left, none);
+        cx.simulate_keystrokes("left");
+        cx.simulate_mouse_up(track.center(), left, none);
+        cx.run_until_parked();
+        assert_eq!(*ran.borrow(), ["to e", "to c"]);
         // Read again with other rows while it is held, it is held no longer.
         cx.simulate_mouse_down(track.center(), left, none);
         cx.update(|window, cx| {

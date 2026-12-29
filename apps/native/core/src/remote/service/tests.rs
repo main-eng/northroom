@@ -1497,8 +1497,9 @@ fn a_conversation_on_screen_is_told_as_it_is_said_and_only_what_is_new() {
         *fixture.desk.said.borrow_mut() = Some((conversation.to_owned(), all.to_vec()));
     };
     let mut all = said_parts();
+    // What a device has may have grown while it was away, and not in its last part alone.
     let hear = r#"{"type":"hear","session":"one","from":2,"count":40}"#;
-    assert_eq!(fixture.ask(1, hear), [first(2, &all)]);
+    assert_eq!(fixture.ask(1, hear), [first(0, &all)]);
     assert_eq!(fixture.service.changes(&fixture.desk), [], "nothing new");
 
     // The last part grows, and then others follow it.
@@ -1567,6 +1568,31 @@ fn a_conversation_on_screen_is_told_as_it_is_said_and_only_what_is_new() {
     assert_eq!(fixture.ask(1, r#"{"type":"hear"}"#), []);
     says(&fixture, "c2", &all);
     assert_eq!(fixture.service.changes(&fixture.desk), []);
+}
+
+#[test]
+fn a_device_that_comes_back_is_told_the_last_parts_it_has_again_and_no_more() {
+    let mut fixture = fixture(&[("one", Activity::Working)]);
+    fixture.paired(1);
+    let of = |count: usize| {
+        let part = |number| Part::Said {
+            text: format!("Part {number}"),
+        };
+        Some(("c1".to_owned(), (0..count).map(part).collect::<Vec<_>>()))
+    };
+    let told = |fixture: &mut Fixture, ask: &str| match &fixture.ask(1, ask)[..] {
+        [Out::Tell(1, Tell::History { from, parts, .. })] => (*from, parts.len()),
+        out => panic!("{out:?}"),
+    };
+    let hear = r#"{"type":"hear","session":"one","from":29,"count":40}"#;
+    *fixture.desk.said.borrow_mut() = of(32);
+    assert_eq!(told(&mut fixture, hear), (21, 11));
+    // Cut short meanwhile, what is left of it is told from its own end.
+    *fixture.desk.said.borrow_mut() = of(25);
+    assert_eq!(told(&mut fixture, hear), (0, 25));
+    // One with nothing of it here is told as many as it asks for.
+    let few = r#"{"type":"hear","session":"one","count":4}"#;
+    assert_eq!(told(&mut fixture, few), (21, 4));
 }
 
 #[test]

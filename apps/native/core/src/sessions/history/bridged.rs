@@ -284,6 +284,7 @@ pub(super) fn answered(result: &Value, held: &mut Held) {
 fn turn_ended(held: &mut Held) {
     held.log.plans.clear();
     (held.log.thinks, held.log.parted) = (None, true);
+    held.log.aloud.writes = None;
     if held.live.asks.iter().any(|ask| ask.by.is_none()) {
         held.live.asks.retain(|ask| ask.by.is_some());
         held.live.revision += 1;
@@ -377,6 +378,8 @@ fn says(more: Option<&str>, message: Option<&str>, log: &mut Log) {
         return;
     }
     let begins = more.trim_start();
+    // A part that has only blanks yet begins with the words that come after them.
+    log.parted = begins.is_empty();
     if !begins.is_empty() {
         let text = begins.to_owned();
         log.parts.push(Part::Said { text });

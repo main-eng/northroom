@@ -216,6 +216,15 @@ impl Dictation {
         }
     }
 
+    /// The second press of two in a row where box `number`'s microphone is, at `now`: it ends
+    /// listening, and begins none. The first may have been on the button that says what is in the
+    /// box or stops the agent, which goes as it is pressed and leaves its place to the microphone.
+    pub fn pressed_again(&mut self, number: u64, now: f64) {
+        if matches!(self.state(number), State::Listening { .. }) {
+            self.finish(now);
+        }
+    }
+
     /// The press on box `number` was let go at `now`: listening ends if it was held to talk.
     pub fn released(&mut self, number: u64, now: f64) {
         let State::Listening { since, held: true } = self.state(number) else {
@@ -564,6 +573,20 @@ mod tests {
         assert_eq!(dictation.hears(3), Hears::Done);
         dictation.released(3, 14.1);
         assert_eq!(dictation.state(3), State::Working { given: false });
+    }
+
+    #[test]
+    fn the_second_press_of_two_in_a_row_ends_listening_and_begins_none() {
+        // The first was on the button whose place the microphone took.
+        let mut dictation = Dictation::default();
+        dictation.pressed_again(3, 10.0);
+        dictation.released(3, 10.1);
+        assert_eq!(dictation.state(3), State::Idle);
+        // Both were on the microphone.
+        let mut dictation = listening(3, 10.0);
+        dictation.released(3, 10.1);
+        dictation.pressed_again(3, 10.3);
+        assert_eq!(dictation.state(3), State::Idle);
     }
 
     #[test]

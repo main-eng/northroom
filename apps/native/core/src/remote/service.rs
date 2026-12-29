@@ -346,6 +346,10 @@ pub struct Said {
     pub voice: Voice,
 }
 
+/// How many of the parts before the last one a device has are told again as it comes back: of those,
+/// one may have been growing still as the link broke (`Said::grows_from`).
+const TOLD_AGAIN: usize = 8;
+
 /// The conversation a device has on screen (`Ask::Hear`), and how far it was told of it.
 struct Hearing {
     session: String,
@@ -375,14 +379,19 @@ impl Hearing {
             count,
         };
         let told = self.told.as_ref().and_then(Option::as_ref);
-        let from = told.map_or(self.from, |told| Some(told.from));
+        let again = self.from.map(|last| last.saturating_sub(TOLD_AGAIN));
+        let from = told.map_or(again, |told| Some(told.from));
         // The first of them are parts it was told of, which alone may hold no news.
-        let count = told.map_or(self.count, |told| self.count.max(told.grow.len() + 1));
+        let known = told.map_or(again.map_or(0, |_| TOLD_AGAIN), |told| told.grow.len());
+        let count = self.count.max(known + 1);
         let mut said = desk.history(&self.session, window(from, count));
         // Another conversation, or one cut short, is told from its own end.
         let goes_on = said.as_ref().is_none_or(|said| {
             from.is_none_or(|from| from == said.from)
-                && told.is_none_or(|told| told.conversation == said.conversation)
+                && match told {
+                    Some(told) => told.conversation == said.conversation,
+                    None => self.from.is_none_or(|last| last < said.total),
+                }
         });
         if !goes_on {
             said = desk.history(&self.session, window(None, self.count));

@@ -350,6 +350,88 @@ fn what_the_agent_writes_stays_whole_while_someone_speaks() {
 }
 
 #[test]
+fn what_the_agent_writes_after_its_voice_is_never_added_to_what_the_voice_said() {
+    let (folder, mut log) = kept();
+    let voice = |note: Value| json!({ "voice": note });
+    let writes = |text: &str, message: &str| {
+        update(
+            json!({ "sessionUpdate": "agent_message_chunk", "messageId": message,
+            "content": { "type": "text", "text": text } }),
+        )
+    };
+    // A message may begin with blanks, which are no part yet.
+    log.note(&voice(json!({ "says": "One" })));
+    log.got(&writes("\n", "m1"));
+    log.got(&writes("Three files", "m1"));
+    log.note(&voice(json!({ "said": "One moment." })));
+    log.got(&writes(" changed.", "m1"));
+    // So may one that comes after another.
+    log.got(&writes("\n\n", "m2"));
+    log.got(&writes("Done.", "m2"));
+    let all = [
+        said_part("One moment."),
+        said_part("Three files changed."),
+        said_part("Done."),
+    ];
+    assert_eq!(reading(&folder).parts(), all);
+}
+
+#[test]
+fn a_message_is_gone_on_with_after_several_spoke_but_not_after_a_step() {
+    let (folder, mut log) = kept();
+    let voice = |note: Value| json!({ "voice": note });
+    let writes = |text: &str| {
+        update(
+            json!({ "sessionUpdate": "agent_message_chunk", "messageId": "m1",
+            "content": { "type": "text", "text": text } }),
+        )
+    };
+    // The person is done before the voice begins, with the message half written.
+    log.got(&writes("There are"));
+    log.note(&voice(json!({ "hears": "Thanks" })));
+    log.note(&voice(json!({ "you": "Thanks." })));
+    log.note(&voice(json!({ "says": "Any" })));
+    log.got(&writes(" three"));
+    let mut reading = reading(&folder);
+    let spoken = [
+        said_part("There are three"),
+        you("Thanks."),
+        said_part("Any"),
+    ];
+    assert_eq!(reading.parts(), spoken);
+    assert_eq!(reading.log().grows_from(), 0);
+    // What it writes once it did something comes after that.
+    log.note(&voice(json!({ "said": "Any time." })));
+    log.got(&update(
+        json!({ "sessionUpdate": "tool_call", "toolCallId": "t1",
+        "title": "Read a.txt", "kind": "read", "status": "completed" }),
+    ));
+    log.got(&writes("And a fourth."));
+    reading.catch_up();
+    let last = reading.parts().last().cloned();
+    assert_eq!(last, Some(said_part("And a fourth.")));
+    assert_eq!(reading.parts()[0], spoken[0]);
+    assert_eq!(reading.log().grows_from(), reading.parts().len() - 1);
+}
+
+#[test]
+fn a_long_talk_lets_go_of_what_the_agent_was_writing_before_it() {
+    let (folder, mut log) = kept();
+    let voice = |note: Value| json!({ "voice": note });
+    log.got(&update(
+        json!({ "sessionUpdate": "agent_message_chunk", "messageId": "m1",
+        "content": { "type": "text", "text": "There are" } }),
+    ));
+    for _ in 0..20 {
+        log.note(&voice(json!({ "hears": "More" })));
+        log.note(&voice(json!({ "you": "More." })));
+    }
+    // Else each word said is sent with all that was said before it.
+    let reading = reading(&folder);
+    assert_eq!(reading.log().grows_from(), reading.parts().len() - 1);
+}
+
+#[test]
 fn modes_and_config_options_can_be_offered_together() {
     let (folder, mut log) = kept();
     let options = json!([

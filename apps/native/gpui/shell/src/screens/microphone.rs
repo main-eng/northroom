@@ -3,14 +3,14 @@
 //! this records, with the kit's microphone, and draws. A box dictates as a number: its
 //! terminal's, or `begin::NUMBER`.
 
-use gpui::{App, Bounds, Context, Keystroke, Pixels, Window, point, px, size};
+use gpui::{App, Bounds, Context, Keystroke, MouseDownEvent, Pixels, Window, point, px, size};
 use kit::controls::input::{Field, Placeholder};
 use kit::microphone::{self, Leave, Recording};
 use kit::nr::NrRect;
 use kit::theme::{CONTROL_RADIUS, Token, color};
 use northroom_core::dictation::ffi::{
-    dictation_cancelled, dictation_given, dictation_placed, dictation_pressed, dictation_refused,
-    dictation_released,
+    dictation_cancelled, dictation_given, dictation_placed, dictation_pressed,
+    dictation_pressed_again, dictation_refused, dictation_released,
 };
 use northroom_core::dictation::{BARS, Heard, Hears, Unrecorded};
 use northroom_core::glyph::Glyph;
@@ -34,6 +34,14 @@ pub fn is_key(keystroke: &Keystroke) -> bool {
         held.platform && held.shift && !held.alt
     };
     keystroke.key == "space" && chord && !held.control
+}
+
+/// The pointer pressed the microphone of box `number`.
+pub fn press(number: u64, press: &MouseDownEvent) {
+    match press.click_count {
+        0 | 1 => dictation_pressed(number),
+        _ => dictation_pressed_again(number),
+    }
 }
 
 /// Puts the `words` heard in `field` at the caret.

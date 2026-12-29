@@ -646,7 +646,8 @@ impl OnScreen {
 
     /// What the pointer resting on the model is told (`options::hint`).
     pub fn options_hint(&self) -> String {
-        options::hint(&self.live.settings, interface_language())
+        let usual = self.usual.as_deref().unwrap_or_default();
+        options::hint(&self.live.settings, usual, interface_language())
     }
 
     /// What the agent is set to, laid out in at most `room` of the message box

@@ -65,9 +65,7 @@ use kit::nr::{NrCardMark, NrRect};
 use kit::text_menu;
 use kit::theme::{CONTROL_RADIUS, Face, Token, color};
 use northroom_core::dictation::Then;
-use northroom_core::dictation::ffi::{
-    dictation_cancelled, dictation_ended, dictation_pressed, dictation_released,
-};
+use northroom_core::dictation::ffi::{dictation_cancelled, dictation_ended, dictation_released};
 use northroom_core::glyph::Glyph;
 use northroom_core::menus::Menu;
 use northroom_core::page::layout::Diagram;
@@ -1860,8 +1858,8 @@ impl Shown {
     }
 
     /// The microphone of terminal `number`'s box was pressed by the pointer.
-    pub fn press_microphone(number: u64) {
-        dictation_pressed(number);
+    pub fn press_microphone(number: u64, press: &MouseDownEvent) {
+        microphone::press(number, press);
     }
 
     /// That press was let go.

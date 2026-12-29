@@ -34,7 +34,7 @@ use northroom_core::board::Frame;
 use northroom_core::columns::Opening;
 use northroom_core::dictation::Then;
 use northroom_core::dictation::ffi::{
-    dictation_cancelled, dictation_ended, dictation_offered, dictation_pressed, dictation_released,
+    dictation_cancelled, dictation_ended, dictation_offered, dictation_released,
 };
 use northroom_core::glyph::Glyph;
 use northroom_core::sessions::begin::{self, Begins, Does, NUMBER, Placed};
@@ -653,7 +653,7 @@ impl Render for Begin {
                 "begin-microphone",
                 Control::Microphone,
                 bounds(square),
-                |_, _, _, _| dictation_pressed(NUMBER),
+                |_, press, _, _| microphone::press(NUMBER, press),
                 |screen, window, cx| {
                     let lit = screen.over == Some(Control::Microphone);
                     let window_whole = screen.arrival.aside(Bounds::default(), window);
@@ -732,7 +732,12 @@ impl Begin {
             "begin-options",
             Control::Options,
             word,
-            move |screen, _, _, cx| screen.press_options(word, &placed, cx),
+            move |screen, press, _, cx| {
+                // The second press of two may have begun on the button that goes as it is pressed.
+                if press.click_count <= 1 {
+                    screen.press_options(word, &placed, cx);
+                }
+            },
             move |screen, window, cx| {
                 let over = (screen.over == Some(Control::Options)).then_some(Which::Model);
                 let whole = Bounds::from_corners(point(px(0.0), px(0.0)), word.bottom_right());

@@ -255,6 +255,11 @@ pub fn dictation_pressed(number: u64) {
     pressed_in(&KEPT, number, now());
 }
 
+/// The pointer pressed there again at once (`Dictation::pressed_again`).
+pub fn dictation_pressed_again(number: u64) {
+    KEPT.relock().rules.pressed_again(number, now());
+}
+
 /// That press was let go.
 pub fn dictation_released(number: u64) {
     KEPT.relock().rules.released(number, now());
