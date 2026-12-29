@@ -33,11 +33,11 @@ const BUFFER_BYTES: u32 = 64 * 1024;
 const BUSY_MOST: Duration = Duration::from_secs(5);
 
 /// What a program that came in is spoken to over.
-pub(crate) type Stream = Call;
+pub type Stream = Call;
 
 /// One end of the pipe. What was written to it is read by the other end before it closes: the
 /// system may drop what is still in a pipe that closes.
-pub(crate) struct Call(File);
+pub struct Call(File);
 
 impl io::Read for &Call {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
@@ -72,20 +72,26 @@ impl io::Write for Call {
 }
 
 /// A pipe that is listened at, closed when this is dropped.
-pub(crate) struct Door {
+pub struct Door {
     pub address: PathBuf,
     closed: Arc<AtomicBool>,
 }
 
+/// Where the pipe named `name` is, which `keeps_in` has no part in: pipes are in a folder of the
+/// system's own.
+pub fn address(_keeps_in: &Path, name: &str) -> io::Result<PathBuf> {
+    Ok(PathBuf::from(format!(r"\\.\pipe\northroom-{name}")))
+}
+
 impl Door {
-    /// Listens at a pipe named `name`, which `keeps_in` has no part in: pipes are in a folder of
-    /// the system's own.
+    /// Listens at the pipe named `name` (`address`). Where a running program listens it is an
+    /// error.
     pub fn open(
-        _keeps_in: &Path,
+        keeps_in: &Path,
         name: &str,
         enters: impl Fn(Stream) + Send + 'static,
     ) -> io::Result<Self> {
-        let address = PathBuf::from(format!(r"\\.\pipe\northroom-{name}"));
+        let address = address(keeps_in, name)?;
         // Made as the first of its name: were there one, it would be another program's.
         let mut waits = instance(&address, FILE_FLAG_FIRST_PIPE_INSTANCE)?;
         let closed = Arc::new(AtomicBool::new(false));
@@ -163,7 +169,8 @@ fn connected(pipe: &File) -> windows::core::Result<()> {
     }
 }
 
-pub(crate) fn enter(address: &Path) -> io::Result<Stream> {
+/// Comes in at `address`.
+pub fn enter(address: &Path) -> io::Result<Stream> {
     let until = Instant::now() + BUSY_MOST;
     loop {
         // Whoever made the pipe is told who this is, and can do nothing as them.

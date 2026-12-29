@@ -22,6 +22,7 @@ mod news;
 mod overlay;
 mod screens;
 mod script;
+mod second_start;
 mod sessions;
 mod transport;
 mod updates;
@@ -36,6 +37,7 @@ use gpui::{
 use kit::core::{c, text};
 use kit::nr::*;
 use kit::platform;
+use northroom_core::second_start::{Listening, Start, start as start_or_hand_over};
 
 static INTER: &[u8] = include_bytes!("../../../core/assets/fonts/Inter-latin.woff2");
 static GEIST_MONO: &[u8] = include_bytes!("../../../core/assets/fonts/GeistMono-latin.woff2");
@@ -48,6 +50,12 @@ fn main() {
     };
     // Start the steady clock now so time to first window is measured from launch.
     kit::motion::now();
+    // Before anything of the drive is touched, which an open window of this app has in hand.
+    let said = std::env::args_os().nth(1);
+    let said = said.as_ref().map(|said| said.to_string_lossy());
+    let Start::Opens(listening) = start_or_hand_over(said.as_deref(), news::wake) else {
+        return;
+    };
     #[cfg(target_os = "macos")]
     platform::draw_glyphs_unsmoothed();
     nr_app_start();
@@ -55,17 +63,14 @@ fn main() {
     start_log();
     let attendance = Attendance::of(&nr_launch());
     // What the app is launched with (`northroom <path>`) opens once the drive is ready.
-    if let Some(said) = std::env::args_os().nth(1) {
-        let said = said.to_string_lossy();
-        if !northroom_core::ffi::open_address_here(&said) {
-            open_path(&said);
-        }
+    if let Some(said) = said.filter(|said| !northroom_core::ffi::open_address_here(said)) {
+        open_path(&said);
     }
     let app = kit::zoom::application();
     // What other programs ask us to open: a path (`open -a Northroom <path>` on a Mac), or a web
     // address, which the system hands to the default browser.
     app.on_open_urls(|urls| urls.iter().for_each(|url| open_url(url)));
-    app.run(move |cx: &mut App| start(attendance, cx));
+    app.run(move |cx: &mut App| start(attendance, listening, cx));
 }
 
 /// Opens the file or the web page `url` names. Nothing handed to the app is dropped unsaid.
@@ -187,7 +192,7 @@ fn installed(bundle: &str) -> bool {
 }
 
 /// Starts the app inside GPUI: the drive, the window and everything that keeps it current.
-fn start(attendance: Attendance, cx: &mut App) {
+fn start(attendance: Attendance, listening: Option<Listening>, cx: &mut App) {
     #[cfg(target_os = "macos")]
     if attendance == Attendance::Unattended {
         platform::keep_out_of_the_dock();
@@ -216,7 +221,9 @@ fn start(attendance: Attendance, cx: &mut App) {
     updates::start(cx);
     // A paired phone can reconnect from now on (ADR-0016).
     northroom_core::remote::app::nr_phone_link_start();
+    second_start::install(listening, cx);
     cx.on_app_quit(|cx| {
+        second_start::close(cx);
         // What a page's field holds, before typing paused.
         screens::page::save_before_quit(cx);
         updates::install_on_quit();
@@ -356,7 +363,10 @@ fn window_options(attendance: Attendance, size_wanted: &NrWindowSize, cx: &App) 
 /// Handles each window wake-up for the life of the app.
 fn follow_news(mut woken: Receiver<()>, handle: WindowHandle<workspace::Workspace>, cx: &mut App) {
     cx.spawn(async move |cx| {
+        // A start that came before there was a window woke nobody.
+        cx.update(|cx| second_start::take_in(handle, cx));
         while woken.next().await.is_some() {
+            cx.update(|cx| second_start::take_in(handle, cx));
             // A loaded picture only needs a redraw; core news is taken in first.
             let news = news::take_news();
             let _ = handle.update(cx, |workspace, window, cx| {

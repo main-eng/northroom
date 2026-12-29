@@ -54,6 +54,23 @@ fn replaced(program: &Path, appimage: Option<PathBuf>) -> Option<PathBuf> {
     }
 }
 
+/// The file the person starts to run this program: the AppImage it runs from on Linux, whose
+/// programs are at another place each time, and else the program itself.
+pub fn started_from() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
+    Some(file_started(program, appimage))
+}
+
+/// The file started to run `program`, by its one name: a shortcut may write it in other letters or
+/// name a link to it. A build started in one of the app's own terminals has the app's `appimage` in
+/// its environment too, and is not from it.
+fn file_started(program: PathBuf, appimage: Option<PathBuf>) -> PathBuf {
+    let packaged = cfg!(target_os = "linux") && release_beside(&program).is_some();
+    let started = appimage.filter(|_| packaged).unwrap_or(program);
+    std::fs::canonicalize(&started).unwrap_or(started)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +114,23 @@ mod tests {
         } else {
             assert_eq!(replaced(&program, None), Some(dir.path().join("app")));
         }
+    }
+
+    #[test]
+    fn a_program_is_known_by_one_name_and_a_package_by_its_appimage() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(dir.path()).unwrap();
+        let (program, appimage) = (dir.join("Northroom.exe"), dir.join("Northroom.AppImage"));
+        for file in [&program, &appimage] {
+            std::fs::write(file, "").unwrap();
+        }
+        let started = |program: &Path| file_started(program.to_owned(), Some(appimage.clone()));
+        std::fs::create_dir(dir.join("Resources")).unwrap();
+        let by_another_name = dir.join("Resources").join("..").join("Northroom.exe");
+        assert_eq!(started(&by_another_name), program, "a build of one's own");
+        let release = r#"{"version":"0.3.1","identifier":"com.northroom.app"}"#;
+        std::fs::write(dir.join("Resources/release.json"), release).unwrap();
+        let on_linux = cfg!(target_os = "linux");
+        assert_eq!(started(&program) == appimage, on_linux);
     }
 }

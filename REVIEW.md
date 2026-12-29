@@ -98,6 +98,9 @@ The Mac a review runs on never runs this code.
   test only where it can exist (1.6.1).
 - Windows hides by a mark and the other systems by a dot: the tree and search leave out both, by one
   rule (`workspace::is_listed`; 1.10.0: AppData, 1.22.0: Documents' `desktop.ini`).
+- Something a Mac's system does for every app, taken for granted elsewhere: that a file goes to the
+  window that is open, and that the icon brings it forward. Windows and Linux start the program
+  again (1.25.0: a second window on the same drive for each file; `scripts/second-start-check.py`).
 - An event given to another program's window on Windows. A window of another process inside ours
   shares its input with ours, so a press posted to it takes the pointer and the keys from the app
   (1.22.0: a widget was picked up and never moved).

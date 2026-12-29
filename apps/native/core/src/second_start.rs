@@ -1,0 +1,451 @@
+//! A second start of the app while its window is open. What it was to open goes to that window, and
+//! the second start ends, so a person has one window for their drive on every system (ADR-0024). A
+//! Mac does this by itself for what `open` and the Finder open; Windows and Linux start the program
+//! again, and two windows would write the same tabs over each other.
+//!
+//! The open window listens at a door only the person's programs can enter (`northroom_bridge::door`),
+//! named for the program and the folder it keeps its files in, so a build of one's own beside the
+//! installed app, and a check in folders of its own, each open a window as before. A second start
+//! says what it was given in a line of JSON and ends once it hears that the window has it. When it
+//! hears nothing in time, or that the window is closing, it opens a window itself: what a person
+//! opens is never lost to an app that hangs.
+//!
+//! The two may be of different versions, so the line only grows, and what one end does not know it
+//! passes over.
+
+use crate::columns::Arrival;
+use crate::Relock;
+use northroom_bridge::door::{self, Door, Stream};
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// How long the open window has to take what it is handed. It may itself be just starting.
+const TAKEN_WITHIN: Duration = Duration::from_secs(10);
+/// How long a second start waits to hear: longer, so that it hears of a window that did not.
+const HEARD_WITHIN: Duration = Duration::from_secs(12);
+/// The longest line either end reads. No path or address is near it.
+const LINE_MOST_BYTES: u64 = 256 * 1024;
+/// How much of its digest names a door.
+const NAME_LETTERS: usize = 16;
+
+/// Who started the app a second time, as far as the system says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartedBy {
+    /// The person, from the program they were in: a file pressed in File Explorer.
+    Person,
+    /// Something out of the person's sight, such as an agent or a scheduled job, or nobody knows.
+    Program,
+}
+
+/// What a second start hands to the open window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Handed {
+    /// What it was given to open, if anything.
+    pub arrival: Option<Arrival>,
+    pub by: StartedBy,
+}
+
+impl Handed {
+    /// What this start was given: `said`, its first argument, a web address or a path from the
+    /// folder it was started in.
+    pub fn of(said: Option<&str>) -> Self {
+        Self {
+            arrival: said.map(arrival_of),
+            by: started_by(),
+        }
+    }
+
+    /// Whether the window comes forward for it. A start with nothing to open asks for the window
+    /// itself. A file an agent opens leaves the person where they are, and waits in its tab.
+    pub fn comes_forward(&self) -> bool {
+        self.arrival.is_none() || self.by == StartedBy::Person
+    }
+
+    fn line(&self) -> String {
+        let mut line = match &self.arrival {
+            Some(Arrival::File(path)) => json!({ "file": path.to_string_lossy() }),
+            Some(Arrival::Page(address)) => json!({ "page": address }),
+            None => json!({}),
+        };
+        line["person"] = json!(self.by == StartedBy::Person);
+        format!("{line}\n")
+    }
+
+    fn read(line: &str) -> Option<Self> {
+        let said: Value = serde_json::from_str(line).ok()?;
+        let text = |key: &str| said.get(key)?.as_str().map(str::to_owned);
+        let file = text("file").map(|path| Arrival::File(PathBuf::from(path)));
+        let person = said.get("person")?.as_bool()?;
+        Some(Self {
+            arrival: file.or_else(|| text("page").map(Arrival::Page)),
+            by: if person {
+                StartedBy::Person
+            } else {
+                StartedBy::Program
+            },
+        })
+    }
+}
+
+/// `said` as what it names. The open window works in another folder, so a path is told whole.
+fn arrival_of(said: &str) -> Arrival {
+    if crate::web::follow(said, false) == crate::web::Follow::Tab {
+        return Arrival::Page(said.to_owned());
+    }
+    let path = Path::new(said);
+    Arrival::File(std::path::absolute(path).unwrap_or_else(|_| path.to_owned()))
+}
+
+/// Windows lets a program bring a window forward when the person started it from the program they
+/// were in, and refuses one that runs behind their back.
+#[cfg(windows)]
+fn started_by() -> StartedBy {
+    use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+    // SAFETY: lets this program itself do what it only may if it could already.
+    match unsafe { AllowSetForegroundWindow(std::process::id()) } {
+        Ok(()) => StartedBy::Person,
+        Err(_) => StartedBy::Program,
+    }
+}
+
+/// A Mac's own openings come another way, and Linux offers the app for no file, so what starts it
+/// with one is a command.
+#[cfg(not(windows))]
+fn started_by() -> StartedBy {
+    StartedBy::Program
+}
+
+/// What became of a start.
+pub enum Start {
+    /// The open window has what this one was given: there is nothing left to do.
+    HandedOver,
+    /// This one opens a window, and listens for later starts when it can.
+    Opens(Option<Listening>),
+}
+
+/// Hands what this start was given to the window this program already has open, or listens for
+/// later starts. `wake` is called, on another thread, when there is something to `take`.
+pub fn start(said: Option<&str>, wake: fn()) -> Start {
+    let Some(program) = crate::update::package::started_from() else {
+        return Start::Opens(None);
+    };
+    let place = Place::of(&crate::paths::get().support, &program);
+    let handed = Handed::of(said);
+    if place.hand_over(&handed, HEARD_WITHIN) {
+        return Start::HandedOver;
+    }
+    match place.listen(TAKEN_WITHIN, wake) {
+        Ok(listening) => Start::Opens(Some(listening)),
+        // Another start came to listen since: two presses in a row.
+        Err(_) if place.hand_over(&handed, HEARD_WITHIN) => Start::HandedOver,
+        Err(failed) => {
+            eprintln!("a second start will open a second window: {failed}");
+            Start::Opens(None)
+        }
+    }
+}
+
+/// Where the starts of one program that keeps its files in one folder find each other.
+struct Place {
+    keeps_in: PathBuf,
+    name: String,
+}
+
+impl Place {
+    fn of(keeps_in: &Path, program: &Path) -> Self {
+        let both = format!("{}\n{}", keeps_in.display(), program.display());
+        let mut name = crate::digest::sha256_hex(both.as_bytes());
+        name.truncate(NAME_LETTERS);
+        Self {
+            keeps_in: keeps_in.to_owned(),
+            name,
+        }
+    }
+
+    /// Gives `handed` to the window that listens here. False when there is none, and when it did
+    /// not take it `within` that time.
+    fn hand_over(&self, handed: &Handed, within: Duration) -> bool {
+        let entered = door::address(&self.keeps_in, &self.name).and_then(|at| door::enter(&at));
+        let Ok(mut stream) = entered else {
+            return false;
+        };
+        let line = handed.line();
+        let (says, hears) = channel();
+        // A pipe has no limit of its own on how long it is read for.
+        std::thread::spawn(move || {
+            let answer = stream
+                .write_all(line.as_bytes())
+                .ok()
+                .and_then(|()| read_line(&stream));
+            let _ = says.send(answer.is_some_and(|answer| is_taken(&answer)));
+        });
+        hears.recv_timeout(within).unwrap_or(false)
+    }
+
+    /// Listens here for later starts, each of which waits `patience` for what it hands to be taken.
+    fn listen(&self, patience: Duration, wake: fn()) -> std::io::Result<Listening> {
+        let asked = Arc::new(Asked::default());
+        let hears = Arc::clone(&asked);
+        let door = Door::open(&self.keeps_in, &self.name, move |stream| {
+            let asked = Arc::clone(&hears);
+            // One that says nothing keeps nobody else waiting.
+            std::thread::spawn(move || answer(stream, &asked, patience, wake));
+        })?;
+        Ok(Listening { asked, _door: door })
+    }
+}
+
+fn read_line(stream: &Stream) -> Option<String> {
+    let mut line = String::new();
+    let mut reads = BufReader::new(stream.take(LINE_MOST_BYTES));
+    reads.read_line(&mut line).ok()?;
+    line.ends_with('\n').then_some(line)
+}
+
+fn is_taken(answer: &str) -> bool {
+    let answer: Option<Value> = serde_json::from_str(answer).ok();
+    answer.is_some_and(|answer| answer["taken"] == json!(true))
+}
+
+/// Hears what one start hands over, and tells it whether the window took it.
+fn answer(mut stream: Stream, asked: &Asked, patience: Duration, wake: fn()) {
+    let Some(handed) = read_line(&stream).and_then(|line| Handed::read(&line)) else {
+        return;
+    };
+    let taken = asked.ask(handed, patience, wake);
+    let said = stream.write_all(format!("{}\n", json!({ "taken": taken })).as_bytes());
+    // On Windows what is still in a pipe that closes may be lost.
+    if let Err(failed) = said.and_then(|()| stream.flush()) {
+        eprintln!("a second start was not told that taken is {taken}: {failed}");
+    }
+}
+
+/// What was handed over and not taken yet.
+#[derive(Default)]
+struct Asked(Mutex<Queue>);
+
+#[derive(Default)]
+struct Queue {
+    waiting: Vec<Waiting>,
+    /// The number the next one gets.
+    next: u64,
+    /// The window closes: it takes nothing more.
+    closed: bool,
+}
+
+struct Waiting {
+    number: u64,
+    handed: Handed,
+    /// Tells the start that brought it that the window has it.
+    tells: Sender<()>,
+}
+
+impl Asked {
+    /// Leaves `handed` for the window. True once it was taken; false when it was not within
+    /// `patience`, or the window closes, and then it never will be.
+    fn ask(&self, handed: Handed, patience: Duration, wake: fn()) -> bool {
+        let (tells, hears) = channel();
+        let Some(number) = self.leave(handed, tells) else {
+            return false;
+        };
+        wake();
+        if hears.recv_timeout(patience).is_ok() {
+            return true;
+        }
+        self.0.relock().waiting.retain(|one| one.number != number);
+        // It may have been taken as the time ran out: it is told under the lock just held.
+        hears.try_recv().is_ok()
+    }
+
+    /// Puts `handed` with the others and returns its number; `None` once the window closes.
+    fn leave(&self, handed: Handed, tells: Sender<()>) -> Option<u64> {
+        let mut queue = self.0.relock();
+        if queue.closed {
+            return None;
+        }
+        let number = queue.next;
+        queue.next += 1;
+        queue.waiting.push(Waiting {
+            number,
+            handed,
+            tells,
+        });
+        Some(number)
+    }
+
+    fn take(&self) -> Vec<Handed> {
+        let mut queue = self.0.relock();
+        let told = |one: Waiting| one.tells.send(()).ok().map(|()| one.handed);
+        queue.waiting.drain(..).filter_map(told).collect()
+    }
+
+    fn close(&self) {
+        let mut queue = self.0.relock();
+        queue.closed = true;
+        queue.waiting.clear();
+    }
+}
+
+/// The open window's ear for later starts. Dropping it ends that: what was not taken by then goes
+/// back to the start that brought it.
+pub struct Listening {
+    asked: Arc<Asked>,
+    _door: Door,
+}
+
+impl Listening {
+    /// What later starts handed over since the last call, the first first.
+    pub fn take(&self) -> Vec<Handed> {
+        self.asked.take()
+    }
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        self.asked.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// Longer than a slow machine takes for what is to happen at once.
+    const LONG: Duration = Duration::from_secs(20);
+    const SHORT: Duration = Duration::from_millis(50);
+
+    fn nobody() {}
+
+    fn a_file(by: StartedBy) -> Handed {
+        Handed {
+            arrival: Some(Arrival::File(PathBuf::from("/drive/Plans/a plan é.html"))),
+            by,
+        }
+    }
+
+    /// A folder whose path is short enough for a socket on a Mac.
+    fn folder() -> tempfile::TempDir {
+        let short = if cfg!(unix) {
+            PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        };
+        let named = tempfile::Builder::new().prefix("nr").tempdir_in(short);
+        named.expect("a folder")
+    }
+
+    /// Takes what comes, as the window does when it is woken.
+    fn taken(listening: &Listening) -> Vec<Handed> {
+        let until = Instant::now() + LONG;
+        loop {
+            let handed = listening.take();
+            if !handed.is_empty() || Instant::now() > until {
+                return handed;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_second_start_ends_once_the_open_window_has_its_file() {
+        let folder = folder();
+        let place = || Place::of(folder.path(), Path::new("/apps/Northroom"));
+        assert!(
+            !place().hand_over(&a_file(StartedBy::Program), LONG),
+            "no window is open"
+        );
+        let listening = place().listen(LONG, nobody).expect("listening");
+        for handed in [
+            a_file(StartedBy::Person),
+            a_file(StartedBy::Program),
+            Handed {
+                arrival: Some(Arrival::Page("https://example.com/a?b=c".to_owned())),
+                by: StartedBy::Person,
+            },
+            Handed {
+                arrival: None,
+                by: StartedBy::Program,
+            },
+        ] {
+            let (second, gives) = (place(), handed.clone());
+            let second = std::thread::spawn(move || second.hand_over(&gives, LONG));
+            assert_eq!(taken(&listening), [handed]);
+            assert!(second.join().expect("the second start"));
+        }
+    }
+
+    #[test]
+    fn a_start_opens_a_window_itself_when_the_open_one_hangs_or_closes() {
+        let folder = folder();
+        let place = || Place::of(folder.path(), Path::new("/apps/Northroom"));
+        let hangs = place().listen(SHORT, nobody).expect("listening");
+        assert!(!place().hand_over(&a_file(StartedBy::Person), LONG));
+        assert_eq!(hangs.take(), [], "what went back is not opened twice");
+        drop(hangs);
+
+        let closes = place().listen(LONG, nobody).expect("listening again");
+        let asked = Arc::clone(&closes.asked);
+        let second = place();
+        let second = std::thread::spawn(move || second.hand_over(&a_file(StartedBy::Person), LONG));
+        while asked.0.relock().waiting.is_empty() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        drop(closes);
+        assert!(!second.join().expect("the second start"));
+        assert!(!asked.ask(a_file(StartedBy::Person), LONG, nobody));
+    }
+
+    /// Each has tabs, or a build, of its own.
+    #[test]
+    fn another_program_and_another_folder_have_windows_of_their_own() {
+        let folder = folder();
+        let installed = Place::of(folder.path(), Path::new("/apps/Northroom"));
+        let _listening = installed.listen(LONG, nobody).expect("listening");
+        let build = Place::of(folder.path(), Path::new("/code/target/northroom-gpui"));
+        assert!(!build.hand_over(&a_file(StartedBy::Person), LONG));
+        let elsewhere = Place::of(&folder.path().join("other"), Path::new("/apps/Northroom"));
+        assert_ne!(elsewhere.name, installed.name);
+        assert!(
+            installed.listen(LONG, nobody).is_err(),
+            "one listens at a time"
+        );
+    }
+
+    #[test]
+    fn a_path_is_told_whole_and_an_address_as_it_is() {
+        let here = std::env::current_dir().expect("a folder");
+        assert_eq!(arrival_of("Plan.md"), Arrival::File(here.join("Plan.md")));
+        let page = "https://example.com/Plan.md";
+        let is_a_page = arrival_of(page) == Arrival::Page(page.to_owned());
+        assert_eq!(is_a_page, crate::web::TABS);
+    }
+
+    #[test]
+    fn only_the_person_and_a_start_with_nothing_to_open_bring_the_window_forward() {
+        assert!(a_file(StartedBy::Person).comes_forward());
+        assert!(!a_file(StartedBy::Program).comes_forward());
+        let nothing = Handed {
+            arrival: None,
+            by: StartedBy::Program,
+        };
+        assert!(nothing.comes_forward());
+    }
+
+    /// The two ends may be of different versions.
+    #[test]
+    fn a_line_says_more_or_other_than_this_version_knows() {
+        let later = r#"{"file":"/a","person":true,"beside":{"tab":3}}"#;
+        let read = Handed::read(later).expect("read");
+        assert_eq!(read.arrival, Some(Arrival::File(PathBuf::from("/a"))));
+        for wrong in ["", "[]", r#"{"file":"/a"}"#, r#"{"person":"yes"}"#] {
+            assert_eq!(Handed::read(wrong), None, "{wrong}");
+        }
+        assert!(is_taken(r#"{"taken":true,"tab":3}"#));
+        assert!(!is_taken(r#"{"taken":false}"#) && !is_taken("later"));
+    }
+}

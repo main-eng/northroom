@@ -2,7 +2,7 @@
 //! answer, rename, drop or palette command.
 
 use crate::workspace::Workspace;
-use gpui::{Bounds, Context, Pixels, Point, Window, size};
+use gpui::{App, Bounds, Context, Pixels, Point, Window, size};
 use kit::lists::rename::Said;
 use kit::nr::*;
 use kit::text_menu::Send;
@@ -34,12 +34,7 @@ pub fn carry_out(
                 open_elsewhere(&folder, cx);
             }
         }
-        // A check never steals focus from the user's app.
-        NrEffect::ShowWindow if nr_launch().unattended => {}
-        NrEffect::ShowWindow => {
-            cx.activate(true);
-            window.activate_window();
-        }
+        NrEffect::ShowWindow => come_forward(window, cx),
         NrEffect::Page => crate::screens::page::menu_chosen(window, cx),
         NrEffect::CopyFiles => kit::platform::write_clipboard_files(&paths_of(&said.text), cx),
         // A folder's menu anchors the sheet where it opened (`overlay::menu`). Here it anchors
@@ -73,6 +68,16 @@ pub fn carry_out(
         }
     }
     workspace.changed(window, cx);
+}
+
+/// Brings the window in front of the other apps'. A check never does: it would take the person from
+/// theirs.
+pub fn come_forward(window: &mut Window, cx: &mut App) {
+    if nr_launch().unattended {
+        return;
+    }
+    cx.activate(true);
+    window.activate_window();
 }
 
 /// Lets the user pick a new drive folder (`nr_selection_choose`). A refused folder gets a system

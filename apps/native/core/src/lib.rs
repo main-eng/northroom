@@ -50,6 +50,7 @@ pub mod remote;
 pub mod scene;
 pub mod script;
 pub mod scroll;
+pub mod second_start;
 pub mod sessions;
 pub mod settings;
 pub mod sheets;

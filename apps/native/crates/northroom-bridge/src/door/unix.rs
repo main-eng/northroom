@@ -15,31 +15,38 @@ const MOST_PATH_BYTES: usize = 103;
 const LEFT: Duration = Duration::from_secs(60);
 
 /// What a program that came in is spoken to over.
-pub(crate) type Stream = UnixStream;
+pub type Stream = UnixStream;
 
 /// A socket that is listened at, removed when this is dropped.
-pub(crate) struct Door {
+pub struct Door {
     pub address: PathBuf,
 }
 
+/// Where the socket named `name` is: in the folder its program `keeps_in`, or in the system's folder
+/// for passing files when that path is too long for a socket.
+pub fn address(keeps_in: &Path, name: &str) -> io::Result<PathBuf> {
+    let folders = [
+        keeps_in.join(FOLDER),
+        std::env::temp_dir().join(format!("northroom-{name}")),
+    ];
+    folders
+        .into_iter()
+        .map(|folder| folder.join(name))
+        .find(|address| address.as_os_str().len() <= MOST_PATH_BYTES)
+        .ok_or_else(|| io::ErrorKind::InvalidFilename.into())
+}
+
 impl Door {
-    /// Listens at a socket named `name` in the folder the bridge `keeps_in`, or in the system's
-    /// folder for passing files when that path is too long for a socket.
+    /// Listens at the socket named `name` (`address`). One that a program which was killed left
+    /// there is replaced; where a running program listens it is an error.
     pub fn open(
         keeps_in: &Path,
         name: &str,
         enters: impl Fn(Stream) + Send + 'static,
     ) -> io::Result<Self> {
-        let folders = [
-            keeps_in.join(FOLDER),
-            std::env::temp_dir().join(format!("northroom-{name}")),
-        ];
-        let folder = folders
-            .into_iter()
-            .find(|folder| folder.as_os_str().len() + 1 + name.len() <= MOST_PATH_BYTES)
-            .ok_or(io::ErrorKind::InvalidFilename)?;
-        let address = folder.join(name);
-        let listener = listen(&folder, &address)?;
+        let address = address(keeps_in, name)?;
+        let folder = address.parent().ok_or(io::ErrorKind::InvalidFilename)?;
+        let listener = listen(folder, &address)?;
         std::thread::spawn(move || {
             listener.incoming().map_while(Result::ok).for_each(enters);
         });
@@ -53,7 +60,8 @@ impl Drop for Door {
     }
 }
 
-pub(crate) fn enter(address: &Path) -> io::Result<Stream> {
+/// Comes in at `address`.
+pub fn enter(address: &Path) -> io::Result<Stream> {
     UnixStream::connect(address)
 }
 
@@ -69,7 +77,19 @@ fn listen(folder: &Path, socket: &Path) -> io::Result<UnixListener> {
     }
     std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
     clear(folder, LEFT);
-    UnixListener::bind(socket)
+    match UnixListener::bind(socket) {
+        Err(taken) if taken.kind() == io::ErrorKind::AddrInUse && is_left(socket) => {
+            std::fs::remove_file(socket)?;
+            UnixListener::bind(socket)
+        }
+        bound => bound,
+    }
+}
+
+/// Whether what is at `socket` is a socket that nobody listens at.
+fn is_left(socket: &Path) -> bool {
+    let about = std::fs::symlink_metadata(socket);
+    about.is_ok_and(|about| about.file_type().is_socket()) && UnixStream::connect(socket).is_err()
 }
 
 /// Removes the sockets in `folder` that bridges which were killed left: nobody listens at one,
@@ -113,6 +133,32 @@ mod tests {
         let address = door.address.clone();
         drop((door, other));
         assert!(!address.exists());
+    }
+
+    /// The app's own door has the same name each time, so one that was killed must not keep the next
+    /// from listening, nor may the next take the door of one that runs.
+    #[test]
+    fn a_socket_a_killed_program_left_is_listened_at_again_and_one_in_use_is_not() {
+        let folder = tempfile::Builder::new()
+            .prefix("t")
+            .tempdir_in("/tmp")
+            .expect("folder");
+        let at = address(folder.path(), "same").expect("short enough");
+        std::fs::create_dir(folder.path().join("t")).expect("its folder");
+        drop(UnixListener::bind(&at).expect("bound"));
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        // A program another test is just starting holds every open socket until it runs.
+        let door = loop {
+            match Door::open(folder.path(), "same", drop) {
+                Err(_) if std::time::Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                opened => break opened.expect("listening"),
+            }
+        };
+        let second = Door::open(folder.path(), "same", drop).err();
+        assert_eq!(second.map(|why| why.kind()), Some(io::ErrorKind::AddrInUse));
+        assert!(enter(&door.address).is_ok());
     }
 
     /// What stands where the sockets go may lead to the person's own files.

@@ -203,6 +203,8 @@ jobs:
           echo "The installed app started and drew its window." >> "$GITHUB_STEP_SUMMARY"
           NR_START_SECONDS=30 python3 scripts/glass-check.py "$installed/Northroom.exe" "$RUNNER_TEMP/glass" \
             || { echo "::error::a theme's painting does not show through the glass"; exit 1; }
+          NR_START_SECONDS=30 python3 scripts/second-start-check.py "$installed/Northroom.exe" "$RUNNER_TEMP/second-start" \
+            || { echo "::error::a second start does not hand its file to the open window"; exit 1; }
 
       - name: Keep the pictures of the window
         if: ${{ !cancelled() }}
@@ -406,6 +408,9 @@ jobs:
             sh scripts/starts-check.sh "$RUNNER_TEMP/installed/Northroom.AppImage" "$RUNNER_TEMP/starts" \
             || { echo "::error::the AppImage drew no window"; exit 1; }
           echo "The AppImage started and drew its window." >> "$GITHUB_STEP_SUMMARY"
+          NR_START_SECONDS=30 GPUI_X11_SCALE_FACTOR=2 xvfb-run -a -s "-screen 0 2880x1800x24" \
+            python3 scripts/second-start-check.py "$RUNNER_TEMP/installed/squashfs-root/AppRun" "$RUNNER_TEMP/second-start" \
+            || { echo "::error::a second start does not hand its file to the open window"; exit 1; }
 
       # The oldest driver the app is made for, and with no GPU: one that drew every window black.
       - name: Check that a theme's painting shows through the glass

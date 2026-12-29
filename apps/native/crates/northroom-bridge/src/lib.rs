@@ -49,7 +49,7 @@ pub mod wire;
 pub mod attach;
 pub mod client;
 mod desk;
-mod door;
+pub mod door;
 mod node;
 pub mod preparing;
 mod programs;

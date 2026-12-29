@@ -18,7 +18,8 @@ static WAKE: OnceLock<Mutex<Sender<()>>> = OnceLock::new();
 /// The core has news; its effects are taken on the next draw.
 static WOKEN: AtomicBool = AtomicBool::new(false);
 
-fn wake() {
+/// Wakes the window from any thread, once there is one.
+pub fn wake() {
     if let Some(wake) = WAKE.get() {
         let _ = wake.relock().try_send(());
     }
