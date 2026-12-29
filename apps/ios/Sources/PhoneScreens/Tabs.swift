@@ -20,6 +20,8 @@ public struct BarTab: Codable, Hashable, Identifiable, Sendable {
     var symbol: String?
     /// The widgets it shows in the order the person put them, by their paths.
     var order: [String]?
+    /// The widgets it leaves out, by their paths: they stay on the computer's Home.
+    var without: [String]?
     /// It is kept, but not in the bar.
     var hidden = false
 
@@ -229,6 +231,8 @@ public struct Bar: Codable, Equatable, Sendable {
 
     /// Those of `widgets` that `tab` shows. Home has all that are in no other tab.
     func widgets(of tab: BarTab, among widgets: [PinnedPage]) -> [PinnedPage] {
+        let without = Set(tab.without ?? [])
+        let widgets = widgets.filter { !without.contains($0.path) }
         if let paths = tab.widgets { return widgets.filter { paths.contains($0.path) } }
         let elsewhere = Set(tabs.flatMap { $0.widgets ?? [] })
         return widgets.filter { !elsewhere.contains($0.path) }

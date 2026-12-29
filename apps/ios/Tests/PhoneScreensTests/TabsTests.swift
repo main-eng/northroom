@@ -182,6 +182,36 @@ struct TabsTests {
         #expect(try JSONDecoder().decode(Bar.self, from: JSONEncoder().encode(bar)) == bar)
     }
 
+    /// What the file has the phone leave out is on no screen of it, and stays left out when the person
+    /// changes something else here. One pinned since shows.
+    @Test func theFileLeavesWidgetsOut() throws {
+        let links = "/d/Links.html"
+        let pinned = home([links, "/d/Tasks/To do.html"], trading)
+        let written = """
+            {"tabs": [{"show": "home", "without": ["Tasks/To do.html", "Gone.html"]},
+              {"show": ["Trading Desk/Brief.html"], "without": ["Trading Desk/Brief.html"]}]}
+            """
+        var bar = Bar()
+        bar.take(pinned)
+        bar.take(file: try #require(TabsFile.tabs(in: Data(written.utf8), top: "/d")))
+        func shown(_ bar: Bar, _ at: Int, _ pinned: [PinnedPage]) -> [String] {
+            bar.widgets(of: bar.tabs[at], among: pinned).map(\.path)
+        }
+        #expect(shown(bar, 0, pinned) == [links])
+        #expect(shown(bar, 1, pinned) == ["/d/Trading Desk/Trade today.html"])
+        #expect(shown(bar, 0, pinned + home(["/d/New.html"])) == [links, "/d/New.html"])
+
+        bar.name(bar.tabs[1].id, "Markets")
+        bar.arrange("home", [links])
+        let data = TabsFile.data(of: bar.entries, top: "/d")
+        var other = Bar()
+        other.take(pinned)
+        other.take(file: try #require(TabsFile.tabs(in: data, top: "/d")))
+        #expect(shown(other, 0, pinned) == [links] && other.tabs[1].title == "Markets")
+        #expect(String(decoding: data, as: UTF8.self).contains(#""without":["Tasks/To do.html","Gone.html"]"#))
+        #expect(try JSONDecoder().decode(Bar.self, from: JSONEncoder().encode(bar)) == bar)
+    }
+
     /// An agent writes the file by hand, and need not get all of it right.
     @Test func whatAnAgentWritesIsRead() throws {
         var bar = Bar()

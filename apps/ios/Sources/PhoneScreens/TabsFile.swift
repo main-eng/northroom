@@ -15,6 +15,7 @@ struct TabsFile: Codable {
         var name: String?
         var icon: String?
         var order: [String]?
+        var without: [String]?
         var hidden: Bool?
     }
 
@@ -45,7 +46,8 @@ struct TabsFile: Codable {
         "The tabs of Northroom on the phone, which follows this file as it changes. \"show\" is home, "
         + "inbox, files, the path of a file from this folder, or a list of widgets, for the page of "
         + "Home they are pinned to. \"name\" and \"icon\" (the name of an SF Symbol) can be left out, and "
-        + "\"order\", the widgets of home or of a page from the top down. With \"hidden\": true it is "
+        + "\"order\", the widgets of home or of a page from the top down, and \"without\", those of them the "
+        + "phone leaves out. With \"hidden\": true it is "
         + "not in the bar, which holds five, home and inbox always among them."
 
     /// The tabs `data` says, for a drive whose top is at `top`. `nil` when it can't be read.
@@ -68,6 +70,7 @@ struct TabsFile: Codable {
             tab.name = entry.name.flatMap { $0.isEmpty ? nil : $0 }
             tab.symbol = entry.icon
             tab.order = entry.order?.map(whole)
+            tab.without = entry.without?.map(whole)
             tab.hidden = entry.hidden ?? false
             return tab
         }
@@ -94,7 +97,8 @@ struct TabsFile: Codable {
                 + line(
                     Entry(
                         show: show, name: tab.name, icon: tab.symbol,
-                        order: tab.order?.map { inDrive($0, top: top) }, hidden: tab.hidden ? true : nil))
+                        order: tab.order?.map { inDrive($0, top: top) },
+                        without: tab.without?.map { inDrive($0, top: top) }, hidden: tab.hidden ? true : nil))
         }
         let text = """
             {

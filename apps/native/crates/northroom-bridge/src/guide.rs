@@ -153,6 +153,8 @@ there is no such file yet, make it with all the tabs they are to have, five at m
 `show` is home, inbox, files, the path of a file from there, or a list of widgets, for the page of
 Home they are pinned to. `icon` is the name of an SF Symbol. A tab with `hidden` is not in the bar. `order` on home or on a page is a
 list of its widgets from the top down, as the person moved them; without it the short ones come first.
+`without` there is a list of the widgets the phone leaves out, which stay on the computer's Home: use it
+when they want one on the computer only, or as an icon in a widget of links, which opens it.
 
 ## Then
 Call see_widget, look at the pictures, and fix what is cut off, cramped, empty or hard to read.
