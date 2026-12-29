@@ -84,7 +84,7 @@
             #expect(await until(editor(in: window)?.string == "the agent's work"))
             try type("!", in: window)
             #expect(await until(await computer.text(of: Self.notes) == "the agent's work!"))
-            #expect(phone.saves[Self.notes] == .saved)
+            #expect(await until(phone.saves[Self.notes] == .saved))
             await computer.close()
         }
 

@@ -15,6 +15,7 @@
         private var connection: RTCPeerConnection?
         private var voice: RTCAudioTrack?
         private var channel: RTCDataChannel?
+        private var interruptions: Task<Void, Never>?
 
         override init() {
             // As a phone call sounds, but from the speaker, since the phone is looked at.
@@ -23,6 +24,9 @@
             sound.mode = AVAudioSession.Mode.voiceChat.rawValue
             sound.categoryOptions = [.defaultToSpeaker, .allowBluetoothHFP]
             RTCAudioSessionConfiguration.setWebRTC(sound)
+            // Else the phone plays no system sound and does not vibrate while it hears the person, who
+            // may count on another app's alert.
+            try? AVAudioSession.sharedInstance().setAllowHapticsAndSystemSoundsDuringRecording(true)
             #if DEBUG
                 let check = CheckSound.asked()
                 asksToHear = check == nil
@@ -46,6 +50,7 @@
                 throw CallFailure.unanswered
             }
             connection = made
+            endsWhenInterrupted()
             let track = factory.audioTrack(with: factory.audioSource(with: asks), trackId: "voice")
             made.add(track, streamIds: ["voice"])
             voice = track
@@ -63,9 +68,23 @@
         func mute(_ muted: Bool) { voice?.isEnabled = !muted }
 
         func close() {
+            interruptions?.cancel()
             channel?.close()
             connection?.close()
             (channel, voice, connection) = (nil, nil, nil)
+        }
+
+        /// Another call, or whatever else takes the sound, ends this one: WebRTC would have the
+        /// microphone on again by itself afterwards.
+        private func endsWhenInterrupted() {
+            interruptions = Task { [weak self] in
+                let told = NotificationCenter.default.notifications(
+                    named: AVAudioSession.interruptionNotification
+                ).compactMap { $0.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt }
+                for await kind in told where kind == AVAudioSession.InterruptionType.began.rawValue {
+                    self?.changed?(false)
+                }
+            }
         }
 
         private func stands(_ state: RTCPeerConnectionState) {
