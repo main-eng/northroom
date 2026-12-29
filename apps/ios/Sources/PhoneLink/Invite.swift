@@ -45,6 +45,10 @@ public struct Computer: Codable, Equatable, Sendable {
     public var name: String
     public var relay: String?
     public var direct: [String]
+    /// The key it dials others with, once it said so, and when it was paired last: it is one of the
+    /// person's set (`DeviceSet`).
+    public var device: String?
+    public var joined: UInt64?
 
     public init(invite: Invite) {
         key = invite.key

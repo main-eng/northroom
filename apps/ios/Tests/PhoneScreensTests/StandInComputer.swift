@@ -37,9 +37,17 @@ actor StandInComputer {
     private var voice: [String: Any]?
     /// What it says of a call it is asked for, beside its id.
     private let answersCall: [String: Any]
+    /// The key it dials others with, and who it knows the person's devices to be; `nil` for one from
+    /// before devices were a set.
+    private let device: String?
+    private(set) var devices: DeviceSet?
+    private var isTakenOut = false
 
-    init(files: [String: File], isSpent: Bool = false, answersCall: [String: Any]? = nil) async throws {
+    init(
+        files: [String: File], isSpent: Bool = false, answersCall: [String: Any]? = nil, device: String? = nil
+    ) async throws {
         self.files = files
+        self.device = device
         self.isSpent = isSpent
         self.answersCall = answersCall ?? [:]
         voice = answersCall.map { _ in ["offers": true] }
@@ -51,6 +59,27 @@ actor StandInComputer {
         builder.alpns(alpns: [Data("northroom/1".utf8)])
         endpoint = try await builder.bind()
         Task { await self.accept() }
+        guard let device else { return }
+        let key = endpoint.id().toBytes().map { String(format: "%02x", $0) }.joined()
+        let at = DeviceSet.At(key: key, direct: endpoint.boundSockets().filter { $0.hasPrefix("127.") })
+        devices = DeviceSet(members: [.init(key: device, name: "Stand-in \(device.prefix(1))", joined: 1, at: at)])
+    }
+
+    /// Takes over what a device `said`, as the app does.
+    private func hear(_ said: DeviceSet) {
+        guard var known = devices else { return }
+        let gone = said.gone ?? []
+        known.members.removeAll { one in gone.contains { $0.key == one.key } }
+        for one in said.members where !known.members.contains(where: { $0.key == one.key }) {
+            known.members.append(one)
+        }
+        if !gone.isEmpty { known.gone = gone }
+        devices = known
+    }
+
+    func takeOutThePhone() {
+        isTakenOut = true
+        cut()
     }
 
     /// The link that pairs with it.
@@ -127,11 +156,21 @@ actor StandInComputer {
         let first = files.first { ($0.value.id ?? $0.key) == id }?.key ?? id
         let file = known.contains(id) ? files[first] : nil
         switch type {
+        case _ where isTakenOut: return [["type": "refused", "why": "taken-out"]]
+        case "set":
+            guard let bytes = try? JSONSerialization.data(withJSONObject: ask),
+                let said = try? JSONDecoder().decode(DeviceSet.self, from: bytes)
+            else { return [] }
+            hear(said)
+            guard let devices, let known = try? JSONEncoder().encode(devices),
+                let tell = try? JSONSerialization.jsonObject(with: known) as? [String: Any]
+            else { return [] }
+            return [tell.merging(["type": "set"]) { $1 }]
         case "pair" where isSpent: return [["type": "refused", "why": "wrong-code"]]
         case "pair", "hello":
             let shell = ["id": "s1", "name": "zsh", "folder": "Work", "doing": "", "agent": "", "activity": "idle"]
             let agent = shell.merging(["bridge": "c1", "agent": "codex"]) { $1 }
-            let can = ["write", "change"] + (voice == nil ? [] : ["history", "hear", "call"])
+            let can = ["write", "change"] + (voice == nil ? [] : ["history", "hear", "call"]) + (device == nil ? [] : ["set"])
             return [
                 ["type": "welcome", "host": "Stand-in", "can": can],
                 ["type": "sessions", "sessions": [voice == nil ? shell : agent]],

@@ -54,6 +54,25 @@ struct SettingsScreen: View {
                         Text(note)
                     }
                     .disabled(phone.bar.isFull || !phone.changesTabs)
+                    if !phone.others.isEmpty {
+                        Section {
+                            ForEach(phone.computers, id: \.key) { one in
+                                Button {
+                                    dismiss()
+                                    Task { await phone.show(one) }
+                                } label: {
+                                    HStack {
+                                        Label(one.name, systemImage: "desktopcomputer")
+                                        Spacer()
+                                        if one.key == phone.computer?.key { Image(systemName: "checkmark") }
+                                    }
+                                }
+                                .accessibilityAddTraits(one.key == phone.computer?.key ? .isSelected : [])
+                            }
+                        } header: {
+                            Heading("Computers")
+                        }
+                    }
                     Section {
                         Picker("Session alerts", selection: $alert) {
                             Text("Silent").tag(SessionAlert.silent)
@@ -64,7 +83,9 @@ struct SettingsScreen: View {
                         Button("Forget This Computer", role: .destructive) { forgetting = true }
                             .foregroundStyle(.red)
                             .confirmationDialog(
-                                "Disconnect and remove this computer from the phone?",
+                                phone.others.isEmpty
+                                    ? "Disconnect and remove this computer from the phone?"
+                                    : "Take this computer out of your devices? Your others forget it too.",
                                 isPresented: $forgetting, titleVisibility: .visible
                             ) {
                                 Button("Forget This Computer", role: .destructive) {

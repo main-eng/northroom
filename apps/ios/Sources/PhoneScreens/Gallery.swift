@@ -94,11 +94,17 @@ public final class Gallery {
         }
     }
 
-    /// Lets go of everything, with the computer it came from.
-    func empty() {
+    /// Waits for nothing more from the computer that was asked. What came stays: the person's
+    /// computers look alike, so the next one mostly wants the same.
+    func stop() {
         wanted = []
         coming = Data()
         isWhole = true
+    }
+
+    /// Lets go of everything, with the computer it came from.
+    func empty() {
+        stop()
         made = nil
         try? FileManager.default.removeItem(at: Gallery.folder)
     }

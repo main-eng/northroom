@@ -1100,7 +1100,7 @@ fn a_forgotten_phone_is_cut_off_and_must_pair_again() {
     fixture.service.opened(2, PHONE);
     assert_eq!(
         fixture.ask(2, r#"{"type":"hello"}"#),
-        refused(2, Refusal::NotPaired)
+        refused(2, Refusal::TakenOut)
     );
 }
 
@@ -1118,7 +1118,7 @@ fn a_forgotten_phone_is_cut_off_though_that_can_t_be_saved() {
     fixture.service.opened(2, PHONE);
     assert_eq!(
         fixture.ask(2, r#"{"type":"hello"}"#),
-        refused(2, Refusal::NotPaired)
+        refused(2, Refusal::TakenOut)
     );
 }
 
@@ -1233,7 +1233,7 @@ fn a_welcome_says_which_newer_messages_this_computer_takes() {
     let told = String::from_utf8(welcome().encoded()).unwrap();
     assert!(told.starts_with(r#"{"type":"welcome","host":"Mac","version":""#));
     assert!(
-        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","charts","models","log","order","lanes","folders","hear","blocks-changed","call","compose"]}"#)
+        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","charts","models","log","order","lanes","folders","hear","blocks-changed","call","set","compose"]}"#)
     );
 }
 

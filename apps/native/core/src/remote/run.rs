@@ -22,8 +22,10 @@ use crate::remote::notice::Notice;
 use crate::remote::pages::{Drawn, Pages};
 use crate::remote::pairing::Invite;
 use crate::remote::protocol::{Arrange, Item, Listing, Piece, Pressed, Stamp, Tell, Wrote};
+use crate::remote::reach::Reach;
 use crate::remote::screen::Screen;
 use crate::remote::service::{told_path, Desk, Ends, Out, Said, Service, Sink};
+use crate::remote::set::{At, Set};
 use crate::remote::tables::{Head, Row};
 use crate::sessions::history::{Part, Voice, Which};
 use crate::sessions::starts::Starts;
@@ -455,6 +457,22 @@ fn found_at(path: &str) -> Option<(bool, super::protocol::Stamp)> {
 }
 
 impl Desk for AppDesk {
+    fn reach(&self) -> Option<Arc<Reach>> {
+        Some(crate::remote::app::reach())
+    }
+
+    fn paired(&self, name: &str) {
+        crate::menus::ffi::leave_paired(name, true);
+    }
+
+    fn set_changed(&self) {
+        crate::remote::app::set_changed();
+    }
+
+    fn let_go_of(&self, key: &str) {
+        crate::remote::app::let_go_of(key);
+    }
+
     fn look(&self) -> Option<Arc<crate::remote::protocol::Looks>> {
         crate::remote::dress::looks()
     }
@@ -1337,6 +1355,11 @@ impl Carriers {
         self.host.get().map_or(0, |host| host.waiting(link))
     }
 
+    /// Where devices dial this computer, once it is listened for them.
+    fn address(&self) -> Option<northroom_link::Address> {
+        self.host.get().map(Host::address)
+    }
+
     fn close(&self, link: u64) {
         #[cfg(unix)]
         if northroom_link::local::is_local(link) {
@@ -1544,7 +1567,60 @@ impl Link {
     pub fn listen_for_app(&self) -> Result<(), northroom_link::Error> {
         let paths = crate::paths::get();
         let settings = crate::settings::file::read(&paths.settings_file).unwrap_or_default();
-        self.listen(relays_of(&settings))
+        let listened = self.carriers.host.get().is_some();
+        self.listen(relays_of(&settings))?;
+        if !listened {
+            self.tells_where(AppDesk::default());
+        }
+        Ok(())
+    }
+
+    /// Finds where devices dial this computer, on a thread of its own since a relay takes a moment
+    /// to reach, for the person's other devices to be told (`remote::set`).
+    pub fn tells_where(&self, desk: impl Desk + Send + 'static) {
+        // Weak, so the wait does not keep the link alive.
+        let (carriers, service) = (Arc::downgrade(&self.carriers), Arc::clone(&self.service));
+        let relayed = self.relayed.load(Ordering::Relaxed);
+        let find = move || {
+            let asked = Instant::now();
+            while let Some(address) = carriers.upgrade().and_then(|carriers| carriers.address()) {
+                if !relayed || address.relay.is_some() || asked.elapsed() >= RELAY_WAIT {
+                    return service.relock().stands_at(at_of(&address), &desk);
+                }
+                std::thread::sleep(RELAY_ASKED_EVERY);
+            }
+        };
+        let started = std::thread::Builder::new()
+            .name("northroom-where".to_owned())
+            .spawn(find);
+        if let Err(failed) = started {
+            eprintln!("phone link\twhere this computer is was not looked up: {failed}");
+        }
+    }
+
+    /// The person's devices, for one of the computers this one reaches (`Service::set`).
+    pub fn set(&self, desk: &dyn Desk) -> Option<Set> {
+        self.service.relock().set(desk)
+    }
+
+    /// Takes over what a computer this one reaches `said` of the person's devices
+    /// (`Service::hears_set`).
+    pub fn hears_set(&self, said: &Set, desk: &dyn Desk) {
+        let out = self.service.relock().hears_set(said, desk);
+        send(&self.carriers, &self.fetchers, out);
+        crate::notify_changed();
+    }
+
+    /// The person just paired this computer with another, by that one's code.
+    pub fn joins(&self, desk: &dyn Desk) {
+        self.service.relock().joins(desk);
+    }
+
+    /// The device with `key` took this computer out of the set (`Service::is_left_by`).
+    pub fn is_left_by(&self, key: &Key, desk: &dyn Desk) {
+        let out = self.service.relock().is_left_by(key, desk);
+        send(&self.carriers, &self.fetchers, out);
+        crate::notify_changed();
     }
 
     /// A pairing link to show as a QR code, good for `pairing::OFFER_LASTS`. It replaces any
@@ -1615,6 +1691,23 @@ impl Link {
         self.forget(key, &AppDesk::default())
     }
 
+    /// `set`, `hears_set`, `joins` and `is_left_by` for the app's own link.
+    pub fn set_for_app(&self) -> Option<Set> {
+        self.set(&AppDesk::default())
+    }
+
+    pub fn hears_set_for_app(&self, said: &Set) {
+        self.hears_set(said, &AppDesk::default());
+    }
+
+    pub fn joins_for_app(&self) {
+        self.joins(&AppDesk::default());
+    }
+
+    pub fn is_left_by_for_app(&self, key: &Key) {
+        self.is_left_by(key, &AppDesk::default());
+    }
+
     /// Forgets the device with `key` and ends its links. An error says it could not be saved
     /// (`Service::forget`).
     pub fn forget(&self, key: &Key, desk: &dyn Desk) -> std::io::Result<()> {
@@ -1634,6 +1727,19 @@ fn listen_here(socket: &Path, events: &Sender<Event>) -> Option<northroom_link::
             eprintln!("phone link\tthis computer's own socket is not listened at: {failed}");
             None
         }
+    }
+}
+
+/// `address` as the person's other devices are told it, the same however its parts are listed.
+fn at_of(address: &northroom_link::Address) -> At {
+    let mut direct: Vec<String> = address.direct.iter().map(ToString::to_string).collect();
+    #[cfg(test)]
+    tests::on_this_machine(&mut direct);
+    direct.sort_unstable();
+    At {
+        key: crate::remote::devices::key_hex(&address.key),
+        relay: address.relay.clone(),
+        direct,
     }
 }
 
@@ -1740,7 +1846,10 @@ fn serve(
     while Arc::strong_count(carriers) > 1 {
         let echoes = service.relock().awaits_echo(Instant::now());
         match happened.recv_timeout(if echoes { ECHO_EVERY } else { CHANGES_EVERY }) {
-            Ok(event) => send(carriers, fetchers, answer(service, event, desk)),
+            Ok(event) => {
+                stands(carriers, service, &event, desk);
+                send(carriers, fetchers, answer(service, event, desk));
+            }
             Err(RecvTimeoutError::Timeout) if echoes && told.elapsed() < CHANGES_EVERY => {
                 let out = service.relock().echoes(desk, Instant::now());
                 send(carriers, fetchers, out);
@@ -1756,6 +1865,15 @@ fn serve(
         }
         looked = Instant::now();
         hand_on(posting.as_ref(), notices(service, desk));
+    }
+}
+
+/// Has `service` know where this computer is reached now, when `event` is a device that comes in: it
+/// may come by a network this computer was not on before.
+fn stands(carriers: &Carriers, service: &Mutex<Service>, event: &Event, desk: &dyn Desk) {
+    let came = matches!(event, Event::Opened { .. });
+    if let Some(address) = came.then(|| carriers.address()).flatten() {
+        service.relock().stands_at(at_of(&address), desk);
     }
 }
 

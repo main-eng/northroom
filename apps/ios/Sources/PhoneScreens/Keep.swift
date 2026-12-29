@@ -18,8 +18,8 @@ public struct Note: Codable, Hashable, Identifiable, Sendable {
     public var doing: String
 }
 
-/// What this device keeps between runs: its private key, in the keychain, and the computer it
-/// paired with.
+/// What this device keeps between runs: its private key, in the keychain, the computer it shows and
+/// the person's others, and what it last showed of each.
 struct Keep {
     /// Where all but the key is kept. A test has a place of its own, and a key, so it touches nothing
     /// the app keeps.
@@ -27,6 +27,8 @@ struct Keep {
     var key: Data?
 
     private static let computerName = "computer"
+    /// What is kept of the computer that is shown, and aside by its key while another is (`turn`).
+    private static let ofOne = ["bar", "looks", "home", "holds", "can", "notes"]
     private static let secretQuery: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: "northroom-phone-link",
@@ -43,6 +45,47 @@ struct Keep {
             let data = newValue.flatMap { try? JSONEncoder().encode($0) }
             store.set(data, forKey: Keep.computerName)
         }
+    }
+
+    /// The person's other computers.
+    var others: [Computer] {
+        get { kept("others") ?? [] }
+        nonmutating set { keep(newValue, as: "others") }
+    }
+
+    /// The devices the person took out.
+    var gone: [DeviceSet.Gone] {
+        get { kept("gone") ?? [] }
+        nonmutating set { keep(newValue, as: "gone") }
+    }
+
+    /// When this phone was paired last.
+    var joined: UInt64 {
+        get { kept("joined") ?? 0 }
+        nonmutating set { keep(newValue, as: "joined") }
+    }
+
+    /// The set each other computer was last told, by its key.
+    var setsTold: [String: DeviceSet] {
+        get { kept("setsTold") ?? [:] }
+        nonmutating set { keep(newValue, as: "setsTold") }
+    }
+
+    /// Turns from the computer with the key `old` to the one with `new`: what is kept of the first is
+    /// put aside, and what was of the second is there again.
+    func turn(from old: String, to new: String) {
+        guard old != new else { return }
+        for name in Keep.ofOne {
+            store.set(store.data(forKey: name), forKey: "\(name)@\(old)")
+            store.set(store.data(forKey: "\(name)@\(new)"), forKey: name)
+            store.removeObject(forKey: "\(name)@\(new)")
+        }
+    }
+
+    /// Lets go of what was put aside of the computer with `key`.
+    func forget(aside key: String) {
+        for name in Keep.ofOne { store.removeObject(forKey: "\(name)@\(key)") }
+        setsTold[key] = nil
     }
 
     /// The tabs of the bar.
@@ -110,11 +153,6 @@ struct Keep {
         return fresh
     }
 
-    /// Keeps `secret` as this device's private key, in place of the one it had.
-    mutating func take(secret: Data) {
-        if key == nil { Keep.put(secret: secret) } else { key = secret }
-    }
-
     private static func put(secret: Data) {
         var item = Keep.secretQuery
         item[kSecValueData as String] = secret
@@ -124,8 +162,13 @@ struct Keep {
         SecItemAdd(item as CFDictionary, nil)
     }
 
-    /// Forgets the computer and this device's key, so a later pairing is as a new device.
+    /// Forgets every computer and this device's key, so a later pairing is as a new device.
     func forget() {
+        for other in others { forget(aside: other.key) }
+        others = []
+        gone = []
+        setsTold = [:]
+        joined = 0
         computer = nil
         bar = Bar()
         notes = []

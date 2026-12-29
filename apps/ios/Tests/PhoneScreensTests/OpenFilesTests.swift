@@ -254,7 +254,7 @@
             await phone.answer(offered: true)
             #expect(phone.computer == mine && phone.keep.computer == mine && phone.keep.secret() == key)
             #expect(phone.state == .connected && !phone.pairing)
-            #expect(phone.notice?.contains("still paired with Stand-in") == true)
+            #expect(phone.notice?.contains("still shows Stand-in") == true)
             // It is the same link, or one made anew with the key the computer knows.
             await phone.list(folder: nil)
             #expect(await until(phone.folders[Phone.top] != nil))
@@ -262,13 +262,14 @@
             await computer.close()
         }
 
-        @Test func aCodeThatWorksTakesTheOtherComputersPlace() async throws {
+        @Test func aCodeThatWorksShowsThatComputerAndKeepsTheOther() async throws {
             let (phone, computer) = try await connected()
-            let key = phone.keep.secret()
+            let mine = try #require(phone.computer), key = phone.keep.secret()
             let other = try await StandInComputer(files: [Self.notes: .init(name: "theirs.txt", text: "theirs")])
             await phone.pair(link: await other.pairing)
             #expect(phone.state == .connected && phone.notice == nil && phone.keep.computer == phone.computer)
-            #expect(phone.keep.secret() != key, "a computer does not know the phone by another's key")
+            #expect(phone.keep.secret() == key, "the person's devices know it by one key")
+            #expect(phone.others.map(\.key) == [mine.key] && phone.keep.others == phone.others)
             #expect(await until(await computer.linked == 0))
             // The key kept is the one the new computer knows.
             await phone.rest()

@@ -85,8 +85,10 @@ public final class Phone {
     /// The key `folders` keeps the top of the drive under.
     public static let top = ""
 
-    /// The computer this device is paired with. `nil` shows the scan screen.
+    /// The computer this device shows. `nil` shows the scan screen.
     public internal(set) var computer: Computer?
+    /// The person's other computers, which Settings turns to (`Family`).
+    public internal(set) var others: [Computer] = []
     public internal(set) var state = State.connecting {
         didSet { if state == .connected { lags = false } }
     }
@@ -222,7 +224,11 @@ public final class Phone {
     @ObservationIgnored var pagePauses: [String: Task<Void, Never>] = [:]
 
     @ObservationIgnored private(set) var keep: Keep
-    private var link: Link?
+    private(set) var link: Link?
+    /// The person's other computers are being told who the devices are.
+    @ObservationIgnored var telling: Task<Void, Never>?
+    /// The set the computer was last told, on this link.
+    @ObservationIgnored var setTold: DeviceSet?
     /// Counts the connections begun. One that ends after a newer was begun changes nothing: an
     /// old one failing must not say the computer can't be reached while the new one holds.
     private var attempt = 0
@@ -279,7 +285,7 @@ public final class Phone {
         public let name: String
     }
 
-    /// The computer waiting for the person to say whether it takes the paired one's place.
+    /// The computer waiting for the person to say whether it is one of theirs.
     public internal(set) var offered: Offered?
 
     public convenience init() { self.init(keep: Keep()) }
@@ -287,9 +293,16 @@ public final class Phone {
     init(keep: Keep) {
         self.keep = keep
         computer = keep.computer
+        others = keep.others
+        bar = keep.bar
+        agent = keep.agent
+        remember()
+    }
+
+    /// What was kept of the computer that is shown is on screen.
+    private func remember() {
         bar = keep.bar
         notes = keep.notes
-        agent = keep.agent
         looks = keep.looks
         home = keep.home
         holds = keep.holds
@@ -300,7 +313,7 @@ public final class Phone {
 
     /// Takes a pairing link opened from outside the app. Anything can open one, a web page or a
     /// message as well as the camera, so while a computer is paired it is only `offered`: the
-    /// person says whether it takes that one's place (`answer(offered:)`).
+    /// person says whether it is one of theirs (`answer(offered:)`), since it then reaches the others.
     public func opened(link text: String) async {
         guard !pairing, let invite = Invite(link: text) else { return }
         guard computer != nil else { return await pair(link: text) }
@@ -314,29 +327,29 @@ public final class Phone {
         if yes { await pair(link: link) }
     }
 
-    /// Pairs with the computer a scanned or opened pairing link names. One paired before is forgotten
-    /// once this one took the code, and not before: a code works once and for a few minutes, and a
-    /// person away from both computers could pair with neither again.
+    /// Pairs with the computer a scanned or opened pairing link names, and shows it once it took the
+    /// code. One paired before stays one of the person's, and the two are told of each other.
     public func pair(link text: String) async {
         guard !pairing, let invite = Invite(link: text) else { return }
         pairing = true
         defer { pairing = false }
         notice = nil
         let new = Computer(invite: invite)
-        guard let old = computer else { return await connect(to: new, code: invite.code) }
-        // Each computer knows this device by a key of its own.
-        let secret = Link.newSecret()
+        guard let old = computer else {
+            keep.joined = DeviceSet.now()
+            return await connect(to: new, code: invite.code)
+        }
         do {
-            let made = try await dial(new, as: secret, code: invite.code)
-            await forget()
-            keep.take(secret: secret)
+            let made = try await dial(new, as: keep.secret(), code: invite.code)
+            keep.joined = DeviceSet.now()
+            await turn(to: new)
             await joined(new, by: made)
             if rests { await rest() }
         } catch {
             var why = "Couldn't reach that computer."
             if case LinkError.refused = error { why = "That code no longer works." }
             // Unless the person had this phone forget it meanwhile.
-            if computer != nil { why += " This phone is still paired with \(old.name.isEmpty ? "yours" : old.name)." }
+            if computer != nil { why += " This phone still shows \(old.name.isEmpty ? "yours" : old.name)." }
             notice = why
         }
     }
@@ -373,7 +386,42 @@ public final class Phone {
         computer = known
     }
 
+    /// Shows `other`, one of the person's computers. What is kept of the one shown until now is there
+    /// when the person turns back to it.
+    public func show(_ other: Computer) async {
+        guard other.key != computer?.key, let known = others.first(where: { $0.key == other.key })
+        else { return }
+        await turn(to: known)
+        await connect(to: known, code: nil)
+    }
+
+    /// Lets go of the computer that is shown for `next`, which is shown now, though not reached yet.
+    private func turn(to next: Computer) async {
+        guard let old = computer, old.key != next.key else { return }
+        await letGo()
+        keep.holds = holds
+        others.removeAll { $0.key == next.key }
+        // It was reached at another address than it is known by, for all that is known here.
+        others.append(computer ?? old)
+        keep.others = others
+        keep.turn(from: old.key, to: next.key)
+        keep.computer = next
+        computer = next
+        empty()
+        remember()
+    }
+
+    /// Takes the computer that is shown out of the person's devices: the others hear of it from this
+    /// phone, which shows the next. With no other, the phone forgets all and can be paired anew.
     public func forget() async {
+        guard let left = computer, let next = others.first else { return await forgetAll() }
+        if can.contains("notify") { try? await link?.ask(.notify(token: nil, sandbox: false, key: nil)) }
+        await turn(to: next)
+        takeOut(left, at: DeviceSet.now())
+        await connect(to: next, code: nil)
+    }
+
+    private func forgetAll() async {
         hangUp()
         // The computer stops sending notices to a phone that has left it.
         if can.contains("notify"), let link {
@@ -382,15 +430,29 @@ public final class Phone {
             try? await Task.sleep(for: .milliseconds(300))
         }
         NoticeKey.forget()
-        // One still being made is let go once it is.
+        await letGo()
+        keep.forget()
+        computer = nil
+        others = []
+        bar = Bar()
+        empty()
+        gallery.empty()
+    }
+
+    /// Ends the link, and any still being made once it is.
+    private func letGo() async {
+        hangUp()
         attempt += 1
         dialling = false
+        telling?.cancel()
         await drop()
+    }
+
+    /// Nothing of the computer that was shown is on screen any more.
+    private func empty() {
         pagePauses.values.forEach { $0.cancel() }
         pagePauses = [:]
         typedPages = [:]
-        keep.forget()
-        computer = nil
         notes = []
         readingPlaces = [:]
         parents = [:]
@@ -398,7 +460,6 @@ public final class Phone {
         sessions = []
         home = nil
         can = []
-        bar = Bar()
         tabsFollowed = TabsFollowed()
         foldersWatched = []
         widgetsNear = [:]
@@ -423,7 +484,7 @@ public final class Phone {
         // The next computer says its own skin, or the phone keeps the system's colours.
         looks = nil
         looksComing = nil
-        gallery.empty()
+        gallery.stop()
     }
 
     private func drop() async {
@@ -438,6 +499,7 @@ public final class Phone {
         listening = nil
         guard let old = link else { return }
         link = nil
+        setTold = nil
         await learn(from: old)
         await old.close()
     }
@@ -458,8 +520,8 @@ public final class Phone {
                 return
             }
             await joined(computer, by: made)
-        } catch LinkError.refused {
-            if mine == attempt { await turnedAway(pairing: code != nil) }
+        } catch LinkError.refused(let why) {
+            if mine == attempt { await turnedAway(pairing: code != nil, why: why) }
         } catch {
             guard mine == attempt else { return }
             if code != nil { notice = "Couldn't reach the computer. Try the code again." }
@@ -511,6 +573,7 @@ public final class Phone {
         if unlisted.isEmpty { resumeFiles() }
         if asked.folders != foldersWatched || !showsHome { watchFolders() }
         Notices.shared.phone = self
+        tellSet()
         await tellNotices()
         Task { await Notices.shared.ask() }
     }
@@ -598,9 +661,21 @@ public final class Phone {
         try? await link?.ask(.notify(token: token, sandbox: Notices.sandbox, key: hex))
     }
 
-    /// The computer refused: the code is spent, or it has forgotten this device.
-    private func turnedAway(pairing: Bool) async {
-        await forget()
+    /// The computer refused: the code is spent, or it has forgotten this device. One of the person's
+    /// that has only not heard of this phone yet is asked again later.
+    private func turnedAway(pairing: Bool, why: String) async {
+        if !pairing, let left = computer, let next = others.first {
+            guard left.device == nil || why == "taken-out" else {
+                state = .unreachable
+                lags = true
+                return
+            }
+            await turn(to: next)
+            letGo(of: left)
+            notice = "\(left.name.isEmpty ? "That computer" : left.name) no longer knows this phone."
+            return await connect(to: next, code: nil)
+        }
+        await forgetAll()
         notice =
             pairing
             ? "That code no longer works. Choose Connect Device… again for a new one."
@@ -636,6 +711,7 @@ public final class Phone {
             forgetEnded()
             endCallOfEnded()
             noteChanges(in: running)
+        case .set(let said): if let computer { heard(said, from: computer.key) }
         case .look(let said): tookLooks(said)
         case .art(let name, let from, let size, let piece): tookArt(name, from: from, size: size, piece)
         case .noArt(let name): noArt(name)
@@ -1482,7 +1558,7 @@ public final class Phone {
         }
     }
 
-    private static var deviceName: String {
+    static var deviceName: String {
         #if canImport(UIKit)
             UIDevice.current.name
         #else
@@ -1492,7 +1568,7 @@ public final class Phone {
 }
 
 /// `work`'s result, or `LinkError.closed` when it takes longer than `seconds`.
-private func within<T: Sendable>(
+func within<T: Sendable>(
     seconds: Double, _ work: @escaping @Sendable () async throws -> T
 ) async throws -> T {
     try await withThrowingTaskGroup(of: T.self) { group in

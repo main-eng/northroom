@@ -51,6 +51,17 @@ pub(crate) struct OneTerminal {
     pub(crate) refuses: Arc<Mutex<String>>,
     /// The session it starts when it is asked for one; none when `None`.
     pub(crate) starts: Arc<Mutex<Option<String>>>,
+    /// The links of its computer to others, where the person's devices are a set.
+    pub(crate) reach: Arc<Mutex<Weak<Reach>>>,
+}
+
+/// `direct`, the addresses a computer of a test tells the others, at this machine's own.
+pub(crate) fn on_this_machine(direct: &mut [String]) {
+    for address in direct.iter_mut() {
+        if let Some((_, port)) = address.rsplit_once(':') {
+            *address = format!("127.0.0.1:{port}");
+        }
+    }
 }
 
 impl OneTerminal {
@@ -84,6 +95,23 @@ impl OneTerminal {
 }
 
 impl Desk for OneTerminal {
+    fn reach(&self) -> Option<Arc<Reach>> {
+        self.reach.relock().upgrade()
+    }
+
+    fn set_changed(&self) {
+        if let Some(reach) = self.reach() {
+            std::thread::spawn(move || reach.say_set());
+        }
+    }
+
+    fn let_go_of(&self, key: &str) {
+        let key = key.to_owned();
+        if let Some(reach) = self.reach() {
+            std::thread::spawn(move || reach.forget(&key));
+        }
+    }
+
     fn sessions(&self) -> Vec<Running> {
         vec![Running {
             id: "s1".to_owned(),

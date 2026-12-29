@@ -2,7 +2,7 @@
 //! `northroom-link`, lists what `sessions` lists, watches one terminal's screen and types into
 //! it. Nothing is stored or run anywhere but here: the phone is a second screen and keyboard.
 //!
-//! This module holds the rules: which device may connect (`devices`, `pairing`), what each
+//! This module holds the rules: which device may connect (`devices`, `pairing`, `set`), what each
 //! message means (`protocol`, written down for other people's devices in `docs/phone-link.md`),
 //! what a watched terminal looks like (`screen`), what a file's pages and tables look like (`pages`, `tables`),
 //! how a page (Markdown) is typed in as it is laid out (`blocks`),
@@ -36,5 +36,6 @@ pub mod review;
 pub mod run;
 pub mod screen;
 pub mod service;
+pub mod set;
 pub mod stay;
 pub mod tables;

@@ -6,9 +6,10 @@
 use crate::columns::DriveLook;
 use crate::commands::files::Walk;
 use crate::remote::alike::{Kept, Wearer};
-use crate::remote::devices::{parse_key_hex, Devices, Key, FILE};
-use crate::remote::reach::{Awaited, Events, Failed, FarSession, Reach, Seen, Standing};
+use crate::remote::devices::{key_hex, parse_key_hex, Devices, Key, FILE};
+use crate::remote::reach::{Awaited, Events, Failed, Family, FarSession, Reach, Seen, Standing};
 use crate::remote::run::Link;
+use crate::remote::set::Set;
 use crate::sessions::begin::First;
 use crate::sessions::starts::Starts;
 use crate::settings::appearance::Settings;
@@ -48,16 +49,74 @@ pub fn look_changed() {
     let Some(reach) = reach_if_open() else {
         return;
     };
-    let told = std::thread::Builder::new()
-        .name("look".to_owned())
-        .spawn(move || reach.look_changed());
-    if let Err(failed) = told {
-        eprintln!("computers\tno computer was told of the look: {failed}");
+    apart("look", move || reach.look_changed());
+}
+
+/// Does `work` on a thread of its own, called `name`.
+fn apart(name: &str, work: impl FnOnce() + Send + 'static) {
+    let named = std::thread::Builder::new().name(name.to_owned());
+    if let Err(failed) = named.spawn(work) {
+        eprintln!("computers\t{name} did not start: {failed}");
     }
 }
 
+/// The person's devices, for the computers this one reaches: the link's own list.
+struct Own;
+
+impl Family for Own {
+    fn set(&self) -> Option<Set> {
+        LINK.relock().as_ref()?.set_for_app()
+    }
+
+    fn joined(&self, name: &str) {
+        // From now on it is dialled itself, by every device of the person's.
+        let mut link = LINK.relock();
+        match started(&mut link) {
+            Ok(link) => link.joins_for_app(),
+            Err(failed) => eprintln!("phone link\tdid not start: {failed}"),
+        }
+        drop(link);
+        crate::menus::ffi::leave_paired(name, true);
+    }
+
+    fn not_joined(&self, name: &str) {
+        crate::menus::ffi::leave_paired(name, false);
+    }
+
+    fn heard(&self, said: &Set) {
+        if let Some(link) = LINK.relock().as_ref() {
+            link.hears_set_for_app(said);
+        }
+    }
+
+    fn taken_out(&self, device: &str) {
+        if let (Some(link), Some(key)) = (LINK.relock().as_ref(), parse_key_hex(device)) {
+            link.is_left_by_for_app(&key);
+        }
+    }
+}
+
+/// The person's devices changed: the computers this one reaches hear of it. On a thread of its
+/// own, since whoever says so holds the link.
+pub(crate) fn set_changed() {
+    if let Some(reach) = reach_if_open() {
+        apart("devices", move || reach.say_set());
+    }
+}
+
+/// The computer dialled by `key` is the person's no more. As `set_changed`.
+pub(crate) fn let_go_of(key: &str) {
+    let key = key.to_owned();
+    apart("devices", move || {
+        crate::places::forget(&key);
+        if let Some(reach) = reach_if_open() {
+            reach.forget(&key);
+        }
+    });
+}
+
 /// The links to the computers this one paired with, opened when first needed.
-fn reach() -> Arc<Reach> {
+pub(crate) fn reach() -> Arc<Reach> {
     let mut reach = REACH.relock();
     Arc::clone(reach.get_or_insert_with(|| {
         let events = Events {
@@ -73,6 +132,7 @@ fn reach() -> Arc<Reach> {
             }),
             failed: Box::new(failed),
             look: Box::new(Look),
+            family: Box::new(Own),
         };
         let folder = crate::paths::get().support;
         Arc::new(Reach::open(
@@ -346,15 +406,21 @@ pub struct Paired {
     pub seen: Option<u64>,
 }
 
-/// Everything paired with this computer: the phones and computers that connect to it, then the
-/// computers it connects to. The link for the first runs whenever one is paired.
+/// Everything paired with this computer, each once: the phones and the computers that only
+/// connect to it, then the computers it connects to. The link for the first runs whenever one is
+/// paired.
 pub fn devices() -> Vec<Paired> {
     let connecting = LINK
         .relock()
         .as_ref()
         .map_or_else(Vec::new, Link::devices_seen);
+    let reach = reach_if_open();
+    let is_shown = |device: &str| {
+        let reach = reach.as_ref();
+        reach.is_some_and(|reach| reach.dialled_as(device).is_some())
+    };
     let connecting = connecting.into_iter().filter_map(|(device, connected)| {
-        Some(Paired {
+        (!is_shown(&device.key)).then_some(Paired {
             key: parse_key_hex(&device.key)?,
             name: device.name,
             connected,
@@ -383,8 +449,15 @@ pub fn is_connected_to() -> bool {
 /// Forgets what is paired under `key`, a device of this computer or a computer it connects
 /// to, and ends its links. Its error is in words.
 pub fn forget(key: &Key) -> Result<(), String> {
+    // A computer of the person's set is let in by another key than it is dialled by, and every
+    // device hears that this one is out.
+    let mut device = *key;
     if let Some(reach) = reach_if_open() {
-        let key = crate::remote::devices::key_hex(key);
+        let key = key_hex(key);
+        let dials_with = reach.dials_with(&key);
+        device = dials_with
+            .and_then(|key| parse_key_hex(&key))
+            .unwrap_or(device);
         crate::places::forget(&key);
         reach.forget(&key);
     }
@@ -392,7 +465,7 @@ pub fn forget(key: &Key) -> Result<(), String> {
     let Some(link) = link.as_ref() else {
         return Ok(());
     };
-    link.forget_for_app(key)
+    link.forget_for_app(&device)
         .map_err(|failed| failed.to_string())
 }
 

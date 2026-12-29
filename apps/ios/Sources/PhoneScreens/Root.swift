@@ -62,11 +62,11 @@ public struct Root: View {
         .onOpenURL { url in Task { await phone.opened(link: url.absoluteString) } }
         .onChange(of: phone.offered) { _, offered in if offered != nil { closeSheets() } }
         .alert("Connect to another computer?", isPresented: asking, presenting: phone.offered) { _ in
-            Button("Connect", role: .destructive) { Task { await phone.answer(offered: true) } }
+            Button("Connect") { Task { await phone.answer(offered: true) } }
             Button("Cancel", role: .cancel) { Task { await phone.answer(offered: false) } }
         } message: { offered in
             Text(
-                "A link wants this phone to connect to \(offered.name.isEmpty ? "a computer" : "“\(offered.name)”") and forget \(phone.computer?.name ?? "this one"). Connect only if you just scanned a code on your own computer."
+                "\(offered.name.isEmpty ? "It" : "“\(offered.name)”") will be able to open and control \(phone.computer?.name ?? "your computer") and your other devices, and they it. Connect only if you just scanned a code on your own computer."
             )
         }
         .overlay {

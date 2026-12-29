@@ -71,6 +71,41 @@ northroom://pair?key=<64 hex>&code=<code>&name=<computer's name>&relay=<relay UR
 - The device dials `key` at `relay` and the `at` addresses, then sends `pair`. From then on the
   computer lets that device's key in without a code, until the person forgets the device
   (Northroom > Forget Device), which also ends its links.
+- On a computer, the same dialog copies its link and pastes another computer's. A pasted link is
+  asked about by the computer's name before anything is dialled.
+
+### One set of devices
+
+A person's devices are one set. Two that pair know each other both ways from then on, and each
+tells the other of the rest: a phone that reads a new computer's code tells that computer of the
+laptop, and the laptop of it. So a device is paired once, with any one of the others, and **every
+device in the set may do on every computer in it what a paired device may**: open its files, use
+its sessions, start agents there.
+
+`set` is an ask and a tell alike, for a side whose `can` lists `set`. The device says it once it is
+linked, the computer answers with its own, and either says it again when its own changed.
+
+```
+{"type":"set",
+ "members":[{"key":"<64 hex>","name":"Studio","joined":1766500000000,
+             "at":{"key":"<64 hex>","relay":"https://…","direct":["192.168.1.20:41200"]}}, …],
+ "gone":[{"key":"<64 hex>","when":1766500000000}, …]}
+```
+
+- `members` begins with the device that says it. The rest are in the order of their keys.
+- `key` is the public key the device dials others with, by which it is let in. A computer listens
+  with another, which is `at.key`. `at` is there for a computer that others may dial, with where it
+  is now, so one that moved is found again as soon as any device of the set has heard of it.
+- `joined` is when it was paired last, in milliseconds since 1970, and 0 for one paired before
+  devices were a set.
+- `gone` is who the person took out, and when. It is kept, or a device that had not heard yet would
+  bring that one back. The later of `joined` and `when` holds, so pairing it again brings it back.
+- A computer takes `set` only from a device it lets in, and from the computer the person just
+  paired it with.
+- Forgetting a device on any computer takes it out on all of them. One that is switched off hears
+  so when it is next linked to any of the others, and lets the forgotten device in until then.
+- Two computers paired before there were sets stay as they were, one way, until either is paired
+  again or a phone that knows both has reached both: nothing gets more access by an update alone.
 
 ## What a device sends
 
@@ -137,7 +172,7 @@ read, is answered with `refused` and the link closes.
 | Message                                                                                                                                     | Meaning                                                                                                                                                                                                                                                                                                                                                                                                        |
 | ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `{"type":"welcome","host":"<computer's name>","version":"<its Northroom's>","can":["end","start-in","write","change","history"]}`           | The device may stay. `can` lists the messages the computer takes beyond the first set; a computer that sends no `can` is from before there were any, and takes none of them.                                                                                                                                                                                                                                   |
-| `{"type":"refused","why":"not-paired"}`                                                                                                     | The device may not, and the link closes. `why` is `not-paired`, `wrong-code` or `not-understood`.                                                                                                                                                                                                                                                                                                              |
+| `{"type":"refused","why":"not-paired"}`                                                                                                     | The device may not, and the link closes. `why` is `not-paired`, `taken-out`, `wrong-code` or `not-understood`. `taken-out` is said to a device the person forgot, which then forgets this computer; one that hears `not-paired` from a computer of its set tries again later, as that computer may not have heard of it yet.                                                                                   |
 | `{"type":"look","light":{…},"dark":{…},"mode":"dark","moves":true,"shader":"<name>"}`                                                       | The theme (ADR-0027) for the device's light and dark looks: each `{"accent","needsYou","finished","working","idle"}`, `#rrggbb`, and `dress`, the rest of it (see Themes). Sent before the first `sessions` and whenever the theme changes. A device that does not know it passes it by.                                                                                                                       |
 | `{"type":"sessions","sessions":[…]}`                                                                                                        | Every open terminal, most urgent first, a shell at its prompt as `idle`. Sent after `hello` and whenever it changes.                                                                                                                                                                                                                                                                                           |
 | `{"type":"screen","session":"<id>","screen":{…}}`                                                                                           | The watched terminal's screen. Sent after `watch` and whenever it changes.                                                                                                                                                                                                                                                                                                                                     |

@@ -1,3 +1,4 @@
+mod family;
 #[cfg(unix)]
 mod wakes;
 
@@ -30,7 +31,25 @@ fn quiet() -> Events {
         let_go: Box::new(|_| {}),
         failed: Box::new(|_| {}),
         look: Box::new(Worn::default()),
+        family: Box::new(NoFamily),
     }
+}
+
+/// A computer whose person's devices are no set.
+struct NoFamily;
+
+impl Family for NoFamily {
+    fn set(&self) -> Option<Set> {
+        None
+    }
+
+    fn joined(&self, _name: &str) {}
+
+    fn not_joined(&self, _name: &str) {}
+
+    fn heard(&self, _said: &Set) {}
+
+    fn taken_out(&self, _device: &str) {}
 }
 
 /// Waits until `look` finds something.

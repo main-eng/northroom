@@ -1359,6 +1359,8 @@ enum Ask {
     Quit,
     /// A phone's pairing code is on screen; either answer takes it off.
     Pair,
+    /// Pair with the computer that showed this link once confirmed.
+    Join(String),
     /// Forget the paired phone with this key once confirmed.
     ForgetPhone(crate::remote::devices::Key),
 }
@@ -1630,6 +1632,10 @@ fn do_asked(ask: Ask, name: &str) -> Effect {
                 Effect::Toast(title, why)
             }
         },
+        Ask::Join(link) => {
+            crate::remote::app::pair_with(&link);
+            changed(None)
+        }
         Ask::Quit => Effect::Quit,
         Ask::Unlock(_) | Ask::Pair => changed(None),
     }
@@ -1697,9 +1703,9 @@ pub extern "C" fn nr_pair_copied() -> NrMenuEffect {
     ))
 }
 
-/// Pairs this computer with the one whose pairing link was pasted into the dialog. `Changed`
-/// when the text was such a link, after which the shell closes the dialog; otherwise a notice
-/// that says where a link comes from. This computer's own link is neither.
+/// Asks before pairing this computer with the one whose pairing link was pasted into the dialog
+/// (`menus::join_prompt`), which takes the dialog's place; otherwise a notice that says where a link
+/// comes from, or for this computer's own link, where it goes.
 ///
 /// # Safety
 /// `pasted` must point to a NUL-terminated string.
@@ -1708,10 +1714,12 @@ pub unsafe extern "C" fn nr_pair_paste(pasted: *const c_char) -> NrMenuEffect {
     // SAFETY: the caller passes a NUL-terminated string.
     let pasted = unsafe { text_of(pasted) };
     if pasted.trim() == PAIR_LINK.relock().as_str() {
-        return hand_over(Effect::Nothing);
+        return nr_pair_copied();
     }
-    if crate::remote::app::pair_with(&pasted) {
-        return hand_over(Effect::Changed);
+    if let Some(invite) = crate::remote::pairing::Invite::parse(pasted.trim()) {
+        crate::remote::app::withdraw_invite();
+        let prompt = menus::join_prompt(&invite.host, language());
+        return hand_over(ask(Ask::Join(pasted), prompt));
     }
     hand_over(Effect::Toast(
         menus::say(language(), crate::strings::key::DIALOG_PAIR_NOT_A_LINK),
@@ -2007,6 +2015,22 @@ fn finish_compress(plan: &crate::archive::Compress, written: std::io::Result<Pat
         WORK_LEFT.relock().push_back(effect);
     }
     crate::transport::wake();
+}
+
+/// Leaves a notice that this computer is paired with the one called `name`, or that the code that
+/// one showed was not taken (`is_paired`).
+pub(crate) fn leave_paired(name: &str, is_paired: bool) {
+    use crate::strings::{format, key};
+    let named = [("name", name)];
+    let (title, detail) = if is_paired {
+        (key::DIALOG_PAIR_DONE, key::DIALOG_PAIR_DONE_DETAIL)
+    } else {
+        (key::DIALOG_PAIR_REFUSED, key::DIALOG_PAIR_REFUSED_DETAIL)
+    };
+    leave_notice(
+        menus::say(language(), title),
+        format(language(), detail, &named),
+    );
 }
 
 /// Leaves a notice for the shell to show, of something that failed where no view waits for the

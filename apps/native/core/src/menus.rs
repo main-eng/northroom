@@ -1318,7 +1318,9 @@ pub fn pair_failed(language: &str) -> &'static str {
     strings::text(language, key::DIALOG_PAIR_FAILED)
 }
 
-/// The dialog that shows a phone the pairing link as the QR code `code`, alone on the window.
+/// The dialog that shows a phone the pairing link as the QR code `code`, alone on the window but
+/// for the two buttons under it: a computer has no camera, so the link is copied on one and pasted
+/// on the other.
 /// It closes by Escape or a press outside it, and by itself once a phone pairs or the code
 /// goes stale.
 pub fn pair_prompt(code: Vec<Vec<bool>>, language: &str) -> Prompt {
@@ -1326,10 +1328,30 @@ pub fn pair_prompt(code: Vec<Vec<bool>>, language: &str) -> Prompt {
         title: strings::text(language, key::DIALOG_PAIR_TITLE).to_owned(),
         message: None,
         value: None,
-        buttons: None,
+        buttons: Some(Buttons {
+            action: strings::text(language, key::DIALOG_PAIR_PASTE),
+            cancel: strings::text(language, key::DIALOG_PAIR_COPY),
+        }),
         destructive: false,
         secret: false,
         code: Some(code),
+    }
+}
+
+/// The question before this computer is paired with the one called `name`, whose link was pasted:
+/// anyone can send a link, and each of the two then reaches all the person's devices.
+pub fn join_prompt(name: &str, language: &str) -> Prompt {
+    Prompt {
+        title: strings::format(language, key::DIALOG_JOIN_TITLE, &[("name", name)]),
+        message: Some(strings::text(language, key::DIALOG_JOIN_MESSAGE).to_owned()),
+        value: None,
+        buttons: Some(Buttons {
+            action: strings::text(language, key::DIALOG_MACHINE_ACTION),
+            cancel: strings::text(language, key::ACCOUNT_CANCEL),
+        }),
+        destructive: false,
+        secret: false,
+        code: None,
     }
 }
 

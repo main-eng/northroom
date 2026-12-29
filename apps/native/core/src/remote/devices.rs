@@ -3,6 +3,7 @@
 //! stays paired until the person forgets it. The file holds a private key, so only the person
 //! may read it.
 
+use crate::remote::set::Gone;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -43,6 +44,13 @@ pub struct Device {
     /// When it was last connected, in seconds since 1970, once it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<u64>,
+    /// When it was paired last (`set::Member::joined`).
+    #[serde(default, skip_serializing_if = "is_unknown")]
+    pub joined: u64,
+}
+
+fn is_unknown(when: &u64) -> bool {
+    *when == 0
 }
 
 /// Where a device takes notices while it is not connected (`northroom_link::notice`).
@@ -70,10 +78,15 @@ impl Notify {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Kept {
     secret: String,
     devices: Vec<Device>,
+    /// When this computer was itself paired last, by a code of its own or another's.
+    #[serde(default, skip_serializing_if = "is_unknown")]
+    joined: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    gone: Vec<Gone>,
 }
 
 /// This computer's key and its paired devices, saved as they change.
@@ -81,6 +94,9 @@ pub struct Devices {
     path: PathBuf,
     secret: Key,
     devices: Vec<Device>,
+    joined: u64,
+    /// The devices the person took out, on this computer or another.
+    gone: Vec<Gone>,
 }
 
 /// A device's name as listed: without control characters or outer spaces, at most `NAME_MOST`
@@ -95,9 +111,9 @@ fn normalize_name(name: &str) -> String {
     }
 }
 
-fn read(path: &Path) -> Option<(Key, Vec<Device>)> {
+fn read(path: &Path) -> Option<(Key, Kept)> {
     let kept: Kept = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    Some((parse_key_hex(&kept.secret)?, kept.devices))
+    Some((parse_key_hex(&kept.secret)?, kept))
 }
 
 /// Writes `bytes` to `path` so that only the person can read them, replacing the file whole.
@@ -134,11 +150,13 @@ impl Devices {
     /// What `path` keeps. With no readable file there, this computer takes the key `fresh`
     /// makes and has no devices; the file is written when the first device pairs.
     pub fn open(path: &Path, fresh: impl FnOnce() -> Key) -> Self {
-        let (secret, devices) = read(path).unwrap_or_else(|| (fresh(), Vec::new()));
+        let (secret, kept) = read(path).unwrap_or_else(|| (fresh(), Kept::default()));
         Self {
             path: path.to_owned(),
             secret,
-            devices,
+            devices: kept.devices,
+            joined: kept.joined,
+            gone: kept.gone,
         }
     }
 
@@ -156,17 +174,67 @@ impl Devices {
         self.devices.iter().any(|device| device.key == key)
     }
 
-    /// Pairs the device with `key`, or renames it when it is already paired.
+    /// Pairs the device with `key` now, or renames it when it is already paired.
     pub fn pair(&mut self, key: &Key, name: &str) -> std::io::Result<()> {
+        let now = crate::remote::set::now();
+        self.joined = now;
+        self.let_in(key, name, now)
+    }
+
+    /// Lets in the device with `key`, which was paired at `joined` with this computer or with
+    /// another of the person's.
+    pub fn let_in(&mut self, key: &Key, name: &str, joined: u64) -> std::io::Result<()> {
         let key = key_hex(key);
+        self.gone.retain(|gone| gone.key != key);
         let before = self.take(&key);
         self.devices.push(Device {
             key,
             name: normalize_name(name),
             seen: before.as_ref().and_then(|device| device.seen),
+            joined: before
+                .as_ref()
+                .map_or(joined, |device| device.joined.max(joined)),
             notify: before.and_then(|device| device.notify),
         });
         self.save()
+    }
+
+    /// When this computer was itself paired last.
+    pub fn joined(&self) -> u64 {
+        self.joined
+    }
+
+    /// The person just paired this computer with another, by that one's code.
+    pub fn joins(&mut self) -> std::io::Result<()> {
+        self.joined = crate::remote::set::now();
+        self.save()
+    }
+
+    pub fn gone(&self) -> &[Gone] {
+        &self.gone
+    }
+
+    /// Whether the device with the key written `key` was taken out, and not paired since: one that
+    /// says it `joined` later was.
+    pub fn is_gone(&self, key: &str, joined: u64) -> bool {
+        let mut gone = self.gone.iter();
+        gone.any(|gone| gone.key == key && gone.when >= joined)
+    }
+
+    /// The person took the device with the key written `key` out at `when`: it is let in no more,
+    /// unless it was paired later than that. Whether that is news here.
+    pub fn takes_out(&mut self, key: &str, when: u64) -> std::io::Result<bool> {
+        let paired_since = |device: &Device| device.key == key && device.joined > when;
+        if self.is_gone(key, when) || self.devices.iter().any(paired_since) {
+            return Ok(false);
+        }
+        self.gone.retain(|gone| gone.key != key);
+        self.gone.push(Gone {
+            key: key.to_owned(),
+            when,
+        });
+        self.devices.retain(|device| device.key != key);
+        self.save().map(|()| true)
     }
 
     /// The device with `key` is connected `now`, in seconds since 1970, or was until now.
@@ -248,6 +316,8 @@ impl Devices {
         let kept = Kept {
             secret: key_hex(&self.secret),
             devices: self.devices.clone(),
+            joined: self.joined,
+            gone: self.gone.clone(),
         };
         write_keys(&self.path, &serde_json::to_vec_pretty(&kept)?)
     }

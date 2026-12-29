@@ -20,6 +20,8 @@ public actor Link {
     static let mostMessageBytes: UInt32 = 4 * 1024 * 1024
 
     private let endpoint: Endpoint
+    /// Whether another link has the same `endpoint`, which then stays when this one is closed.
+    private let isAside: Bool
     private let connection: Connection
     private let send: SendStream
     private let receive: RecvStream
@@ -30,7 +32,6 @@ public actor Link {
 
     /// Dials `computer` as the device whose private key is `secret` (32 bytes).
     public init(secret: Data, computer: Computer) async throws {
-        guard let key = Data(hex: computer.key), key.count == 32 else { throw LinkError.badAddress }
         let builder = EndpointBuilder()
         // No address is published or looked up: the pairing link gave the computer's.
         builder.applyMinimal()
@@ -41,15 +42,34 @@ public actor Link {
             builder.relayMode(mode: RelayMode.disabled())
         }
         endpoint = try await builder.bind()
-        let address = EndpointAddr(
-            id: try EndpointId.fromBytes(bytes: key),
-            relayUrl: computer.relay,
-            addresses: computer.direct
-        )
-        connection = try await endpoint.connect(addr: address, alpn: Link.alpn)
+        isAside = false
+        connection = try await endpoint.connect(addr: try Link.address(of: computer), alpn: Link.alpn)
         let stream = try await connection.openBi()
         send = stream.send()
         receive = stream.recv()
+    }
+
+    /// Dials `computer` as the same device as `other` does, for a word with it while that link stays.
+    /// A relay carries only one endpoint of a key, so the two share theirs.
+    public init(beside other: Link, to computer: Computer) async throws {
+        endpoint = other.endpoint
+        isAside = true
+        connection = try await endpoint.connect(addr: try Link.address(of: computer), alpn: Link.alpn)
+        let stream = try await connection.openBi()
+        send = stream.send()
+        receive = stream.recv()
+    }
+
+    private static func address(of computer: Computer) throws -> EndpointAddr {
+        guard let key = Data(hex: computer.key), key.count == 32 else { throw LinkError.badAddress }
+        return EndpointAddr(
+            id: try EndpointId.fromBytes(bytes: key), relayUrl: computer.relay, addresses: computer.direct)
+    }
+
+    /// The public key of the device whose private key is `secret`, as computers know it.
+    public static func publicKey(of secret: Data) -> String? {
+        let key = try? SecretKey.fromBytes(bytes: secret).public().toBytes()
+        return key?.map { String(format: "%02x", $0) }.joined()
     }
 
     /// A new private key for this device, to keep and reuse.
@@ -137,6 +157,6 @@ public actor Link {
     public func close() async {
         try? await send.finish()
         try? connection.close(errorCode: 0, reason: Data("closed".utf8))
-        try? await endpoint.close()
+        if !isAside { try? await endpoint.close() }
     }
 }

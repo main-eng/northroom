@@ -4,9 +4,9 @@
 //! naming prompt has a close mark in its corner; a `destructive` alert uses the warning colour
 //! for its action. The pairing code is drawn alone instead: a light card of round dots with a
 //! line around it that runs down while the code can be used. It closes by Escape or a press
-//! outside it, and by itself once the code is used or stale (`nr_pair_left`). A press on the
-//! code, or Copy, copies the pairing link for another computer; Paste pairs with the computer
-//! whose link is on the clipboard.
+//! outside it, and by itself once the code is used or stale (`nr_pair_left`). Under it, Copy link
+//! (or a press on the code, or the keys for Copy) copies the pairing link for another computer,
+//! and Paste link (or the keys for Paste) pairs with the computer whose link is on the clipboard.
 //!
 //! The core owns the layout (`menus::ffi::prompt_layout`), keys and focus (`nr_dialog_key`,
 //! `nr_dialog_focus`), whether the action is available (`nr_prompt_takes`) and what answering
@@ -59,8 +59,11 @@ enum Part {
     Close,
     /// Anywhere off a code's card.
     Outside,
-    /// A code's card: a press copies the pairing link.
+    /// A code's card, and the button under it: a press copies the pairing link.
     Card,
+    Copy,
+    /// The other button under a code: it pairs with the computer whose link was copied.
+    Paste,
 }
 
 /// How often the line around a code is drawn again, and the code checked for being used.
@@ -92,7 +95,9 @@ impl Open {
             Part::Action => self.foot().map(|foot| foot.action.frame.bounds()),
             Part::Close => self.placed.close.map(|close| close.bounds()),
             Part::Outside => None,
-            Part::Card => self.placed.code.as_ref().map(|code| code.ground.bounds()),
+            Part::Card => self.code().map(|code| code.ground.bounds()),
+            Part::Copy => self.code().map(|code| code.copy.frame.bounds()),
+            Part::Paste => self.code().map(|code| code.paste.frame.bounds()),
         }
     }
 
@@ -108,6 +113,10 @@ impl Open {
         }
     }
 
+    fn code(&self) -> Option<&CodePlace> {
+        self.placed.code.as_ref()
+    }
+
     /// The dialog's two buttons, when it has them.
     fn foot(&self) -> Option<&Foot> {
         self.placed.foot.as_ref()
@@ -119,6 +128,8 @@ impl Open {
             Part::Action,
             Part::Close,
             Part::Card,
+            Part::Copy,
+            Part::Paste,
             Part::Outside,
         ]
         .into_iter()
@@ -343,7 +354,14 @@ impl Dialogs {
         if answer.effect == NrEffect::Stays {
             return;
         }
-        let open = self.open.take().expect("a dialog is open");
+        self.close(answer, window, cx);
+    }
+
+    /// Closes the dialog and hands `answer` to its owner.
+    fn close(&mut self, answer: NrMenuEffect, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.open.take() else {
+            return;
+        };
         nr_dialog_close(open.kind);
         match self.previous_focus.take() {
             Some(previous) => window.focus(&previous, cx),
@@ -386,11 +404,11 @@ impl Dialogs {
         if !open.is_on(part, at) {
             return;
         }
-        if part == Part::Card {
-            self.copy_code(window, cx);
-            return;
+        match part {
+            Part::Card | Part::Copy => self.copy_code(window, cx),
+            Part::Paste => self.paste_code(window, cx),
+            _ => self.finish(part == Part::Action, window, cx),
         }
-        self.finish(part == Part::Action, window, cx);
     }
 
     /// Copies the pairing link the code carries, for another computer, which cannot read a
@@ -404,8 +422,8 @@ impl Dialogs {
         window.defer(cx, move |window, cx| done(copied, window, cx));
     }
 
-    /// Pairs with the computer whose pairing link is on the clipboard, and closes the dialog;
-    /// with anything else there, shows the notice that says what to paste.
+    /// Asks whether to pair with the computer whose pairing link is on the clipboard, in place of
+    /// the code; with anything else there, shows the notice that says what to paste.
     fn paste_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else {
             return;
@@ -414,8 +432,7 @@ impl Dialogs {
         // SAFETY: a NUL-terminated string.
         let answer = unsafe { nr_pair_paste(pasted.as_ptr()) };
         match answer.effect {
-            NrEffect::Changed => self.finish(false, window, cx),
-            NrEffect::Nothing => {}
+            NrEffect::Prompt => self.close(answer, window, cx),
             _ => {
                 let done = open.done.clone();
                 window.defer(cx, move |window, cx| done(answer, window, cx));
@@ -540,7 +557,7 @@ impl DialogPainter<'_> {
     fn draw(&self, window: &mut Window, cx: &mut App) {
         let (pose, placed) = (&self.pose, &self.open.placed);
         if let Some(code) = &placed.code {
-            self.draw_code(window, code);
+            self.draw_code(window, cx, code);
             return;
         }
         window.paint_quad(gpui::quad(
@@ -572,7 +589,7 @@ impl DialogPainter<'_> {
 
     /// Draws a QR code dark on light whatever the theme, as a camera reads it: the card, a dot
     /// for each dark square, the corner marks, and the line around it for the time left.
-    fn draw_code(&self, window: &mut Window, code: &CodePlace) {
+    fn draw_code(&self, window: &mut Window, cx: &mut App, code: &CodePlace) {
         let (light, dark) = (gpui::white(), gpui::black());
         self.rounded(
             window,
@@ -591,6 +608,13 @@ impl DialogPainter<'_> {
         }
         self.draw_code_line(window, code, &code.line_left(1.0), light.alpha(0.16));
         self.draw_code_line(window, code, &code.line_left(nr_pair_left()), light);
+        // Light as the line is, on the dimmed window in every theme.
+        for (part, button) in [(Part::Copy, &code.copy), (Part::Paste, &code.paste)] {
+            let pressed = self.open.pressed == Some(part);
+            let fill = light.alpha(if pressed { 0.3 } else { 0.16 });
+            self.rounded(window, button.frame.bounds(), fill, 6.0);
+            self.line(window, cx, &button.words, Some(light));
+        }
     }
 
     /// Strokes `points` of the line around a code in `ink`.

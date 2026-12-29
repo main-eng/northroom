@@ -31,7 +31,8 @@ use crate::remote::host::{MISSING, OLDER};
 use crate::remote::install::{self, Ssh};
 use crate::remote::logs::Copies;
 use crate::remote::pairing::Invite;
-use crate::remote::protocol::{Ask, Match, Stamp, FOLDERS, LANES};
+use crate::remote::protocol::{Ask, Match, Stamp, FOLDERS, LANES, SET};
+use crate::remote::set::{At, Member, Set};
 use crate::sessions::conversation::gap::Checks;
 use crate::sessions::starts::Starts;
 use crate::terminal::activity::Activity;
@@ -93,6 +94,10 @@ pub struct Computer {
     /// Its `key` then only names it here: it is made from this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<String>,
+    /// The key it dials others with, once it said so: it is one of the person's set
+    /// (`remote::set`), which it and this computer tell each other of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
 }
 
 impl Computer {
@@ -103,7 +108,32 @@ impl Computer {
             relay: invite.relay.clone(),
             direct: invite.direct.iter().map(ToString::to_string).collect(),
             ssh: None,
+            device: None,
         }
+    }
+
+    /// The computer `member` of the person's set is, reached `at`.
+    fn in_set(member: &Member, at: &At) -> Self {
+        Self {
+            key: at.key.clone(),
+            name: member.name.clone(),
+            relay: at.relay.clone(),
+            direct: at.direct.clone(),
+            ssh: None,
+            device: Some(member.key.clone()),
+        }
+    }
+
+    /// Goes by what is told of it in the set, and by where it says itself that it is
+    /// (`by_itself`). Whether that is news.
+    fn learns(&mut self, member: &Member, at: &At, by_itself: bool) -> bool {
+        let before = self.clone();
+        self.device = Some(member.key.clone());
+        if by_itself {
+            self.relay = at.relay.clone().or_else(|| self.relay.take());
+            self.direct.clone_from(&at.direct);
+        }
+        *self != before
     }
 
     /// The machine `ssh` reaches at `target`. What names it here is made from the target, in
@@ -117,6 +147,7 @@ impl Computer {
             relay: None,
             direct: Vec::new(),
             ssh: Some(target.to_owned()),
+            device: None,
         }
     }
 
@@ -211,7 +242,12 @@ enum Told {
         #[serde(default)]
         home: Option<String>,
     },
-    Refused {},
+    Refused {
+        #[serde(default)]
+        why: String,
+    },
+    /// The person's devices, as that computer knows them.
+    Set(Set),
     Sessions {
         sessions: Vec<FarSession>,
     },
@@ -371,6 +407,23 @@ pub struct Events {
     pub failed: Box<dyn Fn(Failed) + Send + Sync>,
     /// How the app looks, which every computer of the person's shares.
     pub look: Box<dyn Wearer>,
+    /// The person's devices, which they share too.
+    pub family: Box<dyn Family>,
+}
+
+/// What this computer knows of the person's devices, as its links to others use it. No lock of
+/// this module is held while one of these is called.
+pub trait Family: Send + Sync {
+    /// The set to tell the others. `None` while there is none.
+    fn set(&self) -> Option<Set>;
+    /// The person paired this computer with the one called `name`, by the code that one showed.
+    fn joined(&self, name: &str);
+    /// The code shown by the computer called `name` was not taken.
+    fn not_joined(&self, name: &str);
+    /// A computer of the set `said` who is in it.
+    fn heard(&self, said: &Set);
+    /// This computer was taken out of the set by the one that dials with `device`.
+    fn taken_out(&self, device: &str);
 }
 
 /// Something the person asked of the computer called `computer` that was not done, for them to
@@ -451,6 +504,11 @@ struct Linked {
     events: Arc<Events>,
     /// The computer listed its sessions on the link there is.
     listed: AtomicBool,
+    /// The person just paired this computer with it, so what it says of their devices holds here
+    /// though it is not let in yet (`remote::set`).
+    joins: AtomicBool,
+    /// The set it was last told, on the link there is.
+    set_told: Mutex<Option<Set>>,
 }
 
 impl Linked {
@@ -485,6 +543,8 @@ impl Linked {
                 picks: Mutex::default(),
                 events: tells,
                 listed: AtomicBool::new(false),
+                joins: AtomicBool::new(false),
+                set_told: Mutex::default(),
                 computer: Mutex::new(computer),
                 code: Mutex::new(code),
                 sending: Mutex::new(None),
@@ -687,8 +747,37 @@ impl Linked {
         self.orders.relock().link_went();
         self.look.relock().link_went();
         *self.alike.relock() = Exchange::default();
+        *self.set_told.relock() = None;
         self.listed.store(false, Ordering::Relaxed);
         self.drive.tell(Event::Went);
+    }
+
+    /// Whether it and this computer tell each other of the person's devices: one paired before they
+    /// did is not let in here, and says nothing until the person pairs it again.
+    fn shares_set(&self) -> bool {
+        self.can(SET)
+            && (self.joins.load(Ordering::Relaxed) || self.computer.relock().device.is_some())
+    }
+
+    /// Tells the computer of the person's devices, `set`, unless it was told the same.
+    fn say_set(&self, set: &Set) {
+        let mut told = self.set_told.relock();
+        if self.shares_set() && told.as_ref() != Some(set) {
+            *told = Some(set.clone());
+            self.ask(&Ask::Set(set.clone()));
+        }
+    }
+
+    /// Whether `said` is the word of a computer whose word on the person's devices holds here. The
+    /// one that says so names itself first, by the key it is dialled by.
+    fn may_say(&self, said: &Set) -> bool {
+        let Some(teller) = said.teller() else {
+            return false;
+        };
+        let computer = self.computer.relock();
+        let is_it = teller.at.as_ref().is_some_and(|at| at.key == computer.key);
+        let known = computer.device.as_ref() == Some(&teller.key);
+        is_it && (known || (computer.device.is_none() && self.joins.load(Ordering::Relaxed)))
     }
 
     /// The computer lists `sessions`. Returns those that ended there since it last did, on the
@@ -1109,6 +1198,79 @@ impl Reach {
         }
         self.inner.keep();
         (self.inner.events.changed)();
+    }
+
+    /// The public key this computer dials others with, as hex, by which they let it in. It is kept
+    /// from now on.
+    pub fn key(&self) -> String {
+        if !self.inner.path.exists() {
+            self.inner.keep();
+        }
+        key_hex(&Secret::from_bytes(&self.inner.secret).public())
+    }
+
+    /// The key that the computer which dials with `device` is dialled by.
+    pub fn dialled_as(&self, device: &str) -> Option<String> {
+        self.of_device(device).map(|computer| computer.key)
+    }
+
+    /// The key that the computer dialled by `key` dials with, when it is of the person's set.
+    pub fn dials_with(&self, key: &str) -> Option<String> {
+        let linked = self.inner.linked(key)?;
+        let device = linked.computer.relock().device.clone();
+        device
+    }
+
+    /// Where the computer that dials with `device` is reached.
+    pub fn stands_at(&self, device: &str) -> Option<At> {
+        self.of_device(device).map(|computer| At {
+            key: computer.key,
+            relay: computer.relay,
+            direct: computer.direct,
+        })
+    }
+
+    fn of_device(&self, device: &str) -> Option<Computer> {
+        let links = self.inner.links.relock();
+        let computers = links.iter().map(|linked| linked.computer.relock().clone());
+        let mut computers = computers.filter(|one| one.device.as_deref() == Some(device));
+        computers.next()
+    }
+
+    /// `member` of the person's set is a computer, reached `at`, as it says itself (`by_itself`)
+    /// or another does: it is reached from now on. Whether that is news.
+    pub fn learns(&self, member: &Member, at: &At, by_itself: bool) -> bool {
+        let Some(linked) = self.inner.linked(&at.key) else {
+            let computer = Computer::in_set(member, at);
+            if computer.address().is_none() {
+                return false;
+            }
+            self.inner.reach(Linked::new(&self.inner, computer, None));
+            self.inner.keep();
+            (self.inner.events.changed)();
+            return true;
+        };
+        let news = linked.computer.relock().learns(member, at, by_itself);
+        if news {
+            self.inner.keep();
+        }
+        // It is up, so a try that waits its turn is made now.
+        if by_itself && !linked.is_connected() {
+            self.inner.bell.ring();
+        }
+        news
+    }
+
+    /// Tells every computer of the person's set who is in it, where that is news to it.
+    pub fn say_set(&self) {
+        let links = self.inner.links.relock().clone();
+        let mut sharing = links.iter().filter(|linked| linked.shares_set()).peekable();
+        if sharing.peek().is_none() {
+            return;
+        }
+        if let Some(set) = self.inner.events.family.set() {
+            sharing.for_each(|linked| linked.say_set(&set));
+        }
     }
 
     pub fn computers(&self) -> Vec<Seen> {
@@ -1616,8 +1778,8 @@ impl Inner {
                 // A log whose copy could not go on is followed anew.
                 Heard::Quiet => linked.follow_logs(),
                 Heard::Message(bytes) => {
-                    if let Some(Ended::Over) = self.told(linked, &bytes) {
-                        return (Ended::Over, welcomed, String::new());
+                    if let Some(ended) = self.told(linked, &bytes) {
+                        return (ended, welcomed, String::new());
                     }
                     welcomed = welcomed || Self::has_come_up(linked, client);
                 }
@@ -1643,10 +1805,8 @@ impl Inner {
                 *linked.home.relock() = home.map(PathBuf::from);
                 self.welcomed(linked, host);
             }
-            Told::Refused {} => {
-                self.refused(linked);
-                return Some(Ended::Over);
-            }
+            Told::Refused { why } => return Some(self.refused(linked, &why)),
+            Told::Set(said) => self.heard_set(linked, &said),
             Told::Sessions { sessions } => self.listed(linked, sessions),
             Told::Started {
                 session,
@@ -1846,19 +2006,35 @@ impl Inner {
         }
     }
 
-    /// The computer let this one in: it is kept from now on, under the name it gives itself,
-    /// and every terminal here that shows one of its sessions follows that session again.
-    fn welcomed(&self, linked: &Arc<Linked>, host: String) {
-        linked.why.relock().clear();
+    /// The computer that let this one in says it is `host`. It is kept under that name, and one that
+    /// was paired just now joins the person's set, which it is told.
+    fn knows(&self, linked: &Linked, host: &str) {
         let paired_now = linked.code.relock().take().is_some();
         // A machine reached through SSH keeps the name the person reaches it by.
         let renamed = {
             let mut computer = linked.computer.relock();
-            computer.ssh.is_none() && std::mem::replace(&mut computer.name, host.clone()) != host
+            computer.ssh.is_none() && std::mem::replace(&mut computer.name, host.to_owned()) != host
         };
+        if paired_now {
+            linked.joins.store(true, Ordering::Relaxed);
+        }
         if paired_now || renamed {
             self.keep();
         }
+        if paired_now {
+            self.events.family.joined(host);
+        }
+        let shared = linked.shares_set().then(|| self.events.family.set());
+        if let Some(set) = shared.flatten() {
+            linked.say_set(&set);
+        }
+    }
+
+    /// The computer let this one in: it is kept from now on, under the name it gives itself,
+    /// and every terminal here that shows one of its sessions follows that session again.
+    fn welcomed(&self, linked: &Arc<Linked>, host: String) {
+        linked.why.relock().clear();
+        self.knows(linked, &host);
         if linked.is_connected() {
             return;
         }
@@ -1884,13 +2060,38 @@ impl Inner {
         self.stands(linked, Standing::Connected);
     }
 
-    /// The computer turned this one away: the code was wrong or stale, or the person there
-    /// forgot this computer. It is no longer kept.
-    fn refused(&self, linked: &Linked) {
-        let key = linked.computer.relock().key.clone();
+    /// The computer turned this one away for the reason `why`: the code was wrong or stale, or the
+    /// person there forgot this computer. It is no longer kept, unless it is of the person's set
+    /// and has only not heard of this one yet: it is asked again.
+    fn refused(&self, linked: &Linked, why: &str) -> Ended {
+        let Computer {
+            key, name, device, ..
+        } = linked.computer.relock().clone();
+        if device.is_some() && why == "not-paired" {
+            return Ended::Lost;
+        }
+        let by_code = linked.code.relock().is_some();
         self.drop_link(&key);
         self.keep();
+        if by_code {
+            self.events.family.not_joined(&name);
+        }
+        if let Some(device) = device.filter(|_| why == "taken-out") {
+            self.events.family.taken_out(&device);
+        }
         (self.events.changed)();
+        Ended::Over
+    }
+
+    /// `linked`'s computer `said` who the person's devices are.
+    fn heard_set(&self, linked: &Linked, said: &Set) {
+        if !linked.may_say(said) {
+            return;
+        }
+        self.events.family.heard(said);
+        if let Some(set) = self.events.family.set() {
+            linked.say_set(&set);
+        }
     }
 }
 

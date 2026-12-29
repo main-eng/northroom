@@ -55,6 +55,9 @@ public enum Ask: Equatable, Sendable {
     /// Says where this device takes notices while it is not connected: at `token`, the address
     /// Apple gave it, sealed with `key` (32 bytes as hex). With no token it takes none.
     case notify(token: String?, sandbox: Bool, key: String?)
+    /// The person's devices as this one knows them. Answered with `set`, now and whenever it changes
+    /// there. Only of a computer whose `can` lists `set`.
+    case set(DeviceSet)
     /// Asks what was said in `session`: up to `count` parts from part `from` on, else the ones
     /// just before part `before`, else the newest. Only of a computer whose `can` lists
     /// `history`. With `grounds`, what this device draws code on, what the agent said comes with
@@ -197,6 +200,7 @@ public enum Ask: Equatable, Sendable {
             notify["token"] = token
             notify["key"] = key
             fields = notify
+        case .set(let devices): fields = devices.fields.merging(["type": "set"]) { $1 }
         case .history(let session, let before, let from, let count, let grounds):
             var history: [String: Any] = ["type": "history", "session": session, "count": count]
             history["before"] = before
@@ -986,8 +990,10 @@ public struct Conversation: Equatable, Sendable {
 public enum Tell: Equatable, Sendable {
     /// `can` lists the messages the computer takes beyond the first set.
     case welcome(host: String, can: [String] = [])
-    /// `why` is `not-paired`, `wrong-code` or `not-understood`.
+    /// `why` is `not-paired`, `taken-out`, `wrong-code` or `not-understood`.
     case refused(why: String)
+    /// The person's devices, as that computer knows them.
+    case set(DeviceSet)
     case sessions([Session])
     /// The computer's skin, for the phone's light and dark looks.
     case look(Looks)
@@ -1175,6 +1181,11 @@ public enum Tell: Equatable, Sendable {
                     file: charted.file, sheet: charted.sheet, chart: charted.chart,
                     width: charted.width ?? 0, height: charted.height ?? 0, charted.marks ?? [])
                 : .noChart(file: charted.file, sheet: charted.sheet, chart: charted.chart)
+            return
+        }
+        if kind == "set" {
+            guard let devices = try? JSONDecoder().decode(DeviceSet.self, from: data) else { return nil }
+            self = .set(devices)
             return
         }
         // A file's colours name `light` and `dark` as runs, where a look names them as a skin.

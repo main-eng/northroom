@@ -152,6 +152,10 @@ pub struct CodePlace {
     pub line: Rect,
     pub line_radius: f64,
     pub line_width: f64,
+    /// Under the card, side by side: one copies the pairing link, the other pairs with the
+    /// computer whose link was copied.
+    pub copy: Button,
+    pub paste: Button,
 }
 
 /// One of a code's three corner marks: a dark rounded square, a light one on it, and a dark
@@ -206,12 +210,29 @@ fn corner_mark(left: f64, top: f64, square: f64) -> CornerMark {
     }
 }
 
-/// Places `code` alone at the centre of a `width` × `height` view.
-fn code_place(code: &[Vec<bool>], width: f64, height: f64) -> CodePlace {
+/// Places `code` at the centre of a `width` × `height` view, or as far above it as `buttons`, under
+/// it, need.
+fn code_place(
+    code: &[Vec<bool>],
+    buttons: Buttons,
+    width: f64,
+    height: f64,
+    measure: &mut Measure,
+) -> CodePlace {
     let across = code.len() + 2 * CODE_QUIET;
     let square = (CODE_SIDE / across as f64).floor().max(2.0);
     let side = square * across as f64;
-    let ground = centred(width, height, side, side);
+    let mut ground = centred(width, height, side, side);
+    let under = LINE_OUT + SPACE + button::HEIGHT + PANEL_MARGIN;
+    ground.y = ground.y.min(height - under - side).max(PANEL_MARGIN);
+    let mut wide = |words: &str| (measure(words, button::FONT) + 2.0 * button::PADDING).ceil();
+    let (copy, paste) = (wide(buttons.cancel), wide(buttons.action));
+    let start = ((width - copy - BUTTON_GAP - paste) / 2.0).round();
+    let row = ground.max_y() + LINE_OUT + SPACE;
+    let placed = |x: f64, width: f64, words: &str| {
+        let frame = Rect::new(x, row, width, button::HEIGHT);
+        labelled(frame, words, Token::Foreground)
+    };
     let quiet = CODE_QUIET as f64 * square;
     let (left, top) = (ground.x + quiet, ground.y + quiet);
     let far = (code.len().saturating_sub(MARK)) as f64 * square;
@@ -244,6 +265,8 @@ fn code_place(code: &[Vec<bool>], width: f64, height: f64) -> CodePlace {
         line: ground.outset(LINE_OUT),
         line_radius: CODE_ROUND + LINE_OUT,
         line_width: LINE_WIDTH,
+        copy: placed(start, copy, buttons.cancel),
+        paste: placed(start + copy + BUTTON_GAP, paste, buttons.action),
     }
 }
 
@@ -311,7 +334,7 @@ pub struct PromptLayout {
     pub panel: Rect,
     /// A prompt has a close mark in its corner; a warning has none.
     pub close: Option<Rect>,
-    /// None for a QR code, which is drawn alone.
+    /// None for a QR code, which has buttons of its own.
     pub title: Option<Line>,
     pub message: Vec<Line>,
     /// A pairing dialog's QR code, which is the whole dialog: the card is its panel.
@@ -337,8 +360,8 @@ pub fn prompt(
     action_color: Token,
     measure: &mut Measure,
 ) -> PromptLayout {
-    if let Some(code) = &prompt.code {
-        let code = code_place(code, width, height);
+    if let (Some(code), Some(buttons)) = (&prompt.code, prompt.buttons) {
+        let code = code_place(code, buttons, width, height, measure);
         return PromptLayout {
             panel: code.ground,
             close: None,
@@ -456,7 +479,15 @@ fn foot(
         cancel_width,
         button::HEIGHT,
     );
-    let button = |frame: Rect, words: &str, color: Token| Button {
+    Foot {
+        cancel: labelled(cancel, buttons.cancel, Token::Foreground),
+        action: labelled(action, buttons.action, action_color),
+    }
+}
+
+/// The button at `frame` that says `words` in `color`.
+fn labelled(frame: Rect, words: &str, color: Token) -> Button {
+    Button {
         frame,
         words: Line::new(
             words,
@@ -467,10 +498,6 @@ fn foot(
             button::FONT,
             color,
         ),
-    };
-    Foot {
-        cancel: button(cancel, buttons.cancel, Token::Foreground),
-        action: button(action, buttons.action, action_color),
     }
 }
 
@@ -785,7 +812,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pairing_dialog_is_its_code_alone_as_dots_and_corner_marks_on_a_card() {
+    fn a_pairing_dialog_is_its_code_as_dots_and_corner_marks_on_a_card_and_two_buttons() {
         let placed = placed_code();
         assert!(placed.title.is_none() && placed.message.is_empty());
         assert!(placed.close.is_none() && placed.foot.is_none() && placed.field.is_none());
@@ -793,6 +820,16 @@ mod tests {
         // 33 squares across with the quiet edge, 11 pt each: 363 wide, centred in the view.
         assert_eq!(code.ground, Rect::new(459.0, 219.0, 363.0, 363.0));
         assert_eq!(placed.panel, code.ground);
+        // Copy link and Paste link stand under it, together in the middle.
+        let (copy, paste) = (&code.copy, &code.paste);
+        assert_eq!(
+            (&*copy.words.text, &*paste.words.text),
+            ("Copy link", "Paste link")
+        );
+        assert_eq!(copy.frame.y, code.line.max_y() + SPACE);
+        assert_eq!(paste.frame.x, copy.frame.max_x() + BUTTON_GAP);
+        // On whole points, so the two sides can differ by one.
+        assert!((copy.frame.x - (1280.0 - paste.frame.max_x())).abs() <= 1.0);
         let (left, top) = (503.0, 263.0);
         assert_eq!(
             code.dots,
@@ -812,6 +849,15 @@ mod tests {
         );
         assert_eq!(code.marks[1].dark, Rect::new(left + 198.0, top, 77.0, 77.0));
         assert_eq!(code.marks[2].dark, Rect::new(left, top + 198.0, 77.0, 77.0));
+    }
+
+    #[test]
+    fn a_code_moves_up_in_a_low_window_for_its_buttons_to_be_seen() {
+        let code = crate::menus::pair_prompt(vec![vec![false; 25]; 25], "en");
+        let ink = Token::PrimaryForeground;
+        let low = prompt(&code, 800.0, 480.0, ink, &mut sevens).code;
+        let paste = low.expect("a pairing dialog has a code").paste;
+        assert_eq!(paste.frame.max_y(), 480.0 - PANEL_MARGIN);
     }
 
     #[test]

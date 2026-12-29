@@ -10,6 +10,7 @@ use crate::remote::change::{Field, Why};
 use crate::remote::colours::{Colours, Grounds};
 use crate::remote::pages::Drawn;
 use crate::remote::screen::Screen;
+use crate::remote::set::Set;
 use crate::remote::tables::{Head, Row};
 use crate::sessions::history::{with_names, Part, Voice};
 use crate::sessions::starts::Starts;
@@ -302,6 +303,9 @@ pub enum Ask {
     /// (`remote::alike`): both computers show the look that was changed last. Answered with an
     /// `alike` while a theme is on its way. Only for a computer whose `can` lists `folders`.
     Alike(Alike),
+    /// The person's devices as the one that asks knows them (`remote::set`). Answered with `set`,
+    /// now and whenever it changes here. Only for a computer whose `can` lists `set`.
+    Set(Set),
     /// The next conversation of `agent`, by its id in the registry, starts with `option` set to
     /// `value`. Answered with `starts`. Only for a computer whose `can` lists `folders`.
     StartsWith {
@@ -626,7 +630,7 @@ impl From<Given> for GivenFields {
 pub const CAN: &[&str] = &[
     "end", "start-in", "write", "change", "notify", "history", "decide", "message", "upload",
     "live", "resolve", "answer", "blocks", "source", "colours", "charts", "models", "log", "order",
-    LANES, FOLDERS, "hear", CHANGES, "call", "compose",
+    LANES, FOLDERS, "hear", CHANGES, "call", SET, "compose",
 ];
 
 /// That a computer says when a page a device has open changed (`Tell::BlocksChanged`), so the
@@ -639,6 +643,9 @@ pub const LANES: &str = "lanes";
 /// That a computer shows its drive to another: the folders in view are listed as they change,
 /// files are read and written by their paths, and the drive is arranged (`folders`, `arrange`).
 pub const FOLDERS: &str = "folders";
+
+/// That a computer keeps the person's devices as one set (`remote::set`).
+pub const SET: &str = "set";
 
 /// The block list a device's web view compiles for a live page (WebKit content rule format),
 /// and the name its compiled copy is kept under.
@@ -677,6 +684,8 @@ impl LiveWeb {
 pub enum Refusal {
     /// The device is not paired and did not ask to pair.
     NotPaired,
+    /// The person took the device out of their set, here or on another device of theirs.
+    TakenOut,
     /// The pairing code is wrong, used or older than it may be.
     WrongCode,
     /// The message could not be read.
@@ -992,6 +1001,9 @@ pub enum Tell {
     /// The other side of the ask of this name. A computer says how it looks after `folders`, and
     /// again whenever that changes.
     Alike(Alike),
+    /// The person's devices as this computer knows them. Sent to a device that said the same, and
+    /// again whenever it changes.
+    Set(Set),
     /// What a new session can start with. Sent after `folders`, and again whenever it changes.
     Starts {
         #[serde(flatten)]
