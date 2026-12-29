@@ -26,6 +26,8 @@ NAMES = ["first", "second", "third"]
 COPY, PASTE = "583:640", "698:640"
 # Connect, in the question: Return is Cancel there.
 CONNECT = "828:441"
+# The computer's name at the sidebar's foot, which lists them all.
+LISTS = "ev:click:100:779"
 SECONDS = 34
 
 
@@ -73,7 +75,7 @@ def main():
     app = sys.argv[1] if len(sys.argv) > 1 else subprocess.check_output(snapshot, text=True).strip()
     first, second, third = (made(root, name) for name in NAMES)
     pastes = f"phone,{waits(2)},ev:click:{PASTE},{waits(2)},ev:shot:question,ev:click:{CONNECT},{waits(6)},ev:shot:paired"
-    shows = f"{waits(2)},ev:click:120:21,ev:wait,ev:shot:menu,ev:observe"
+    shows = f"{waits(2)},{LISTS},ev:wait,ev:shot:menu,ev:observe"
     steps = {
         first: f"{waits(2)},phone,{waits(2)},ev:shot:code,ev:click:{COPY},ev:wait,ev:shot:copied,{waits(40)},{shows}",
         second: f"{waits(8)},{pastes},phone,{waits(2)},ev:click:{COPY},{waits(26)},{shows}",

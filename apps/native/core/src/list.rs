@@ -150,6 +150,10 @@ const BAR: f64 = 28.0;
 /// next to it read as two.
 const GAP: f64 = 2.0;
 
+/// How far a row's bar is from the sidebar's left and from its right.
+pub const BAR_LEFT: f64 = 4.0;
+pub const BAR_RIGHT: f64 = 5.0;
+
 /// Row height in the tree and in the sessions list: a bar and the gap to the next.
 pub const ROW: f64 = BAR + GAP;
 

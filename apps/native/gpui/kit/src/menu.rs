@@ -34,6 +34,7 @@ use northroom_core::menus::ffi::{
     nr_menu_revealed, nr_menu_stays_lit,
 };
 use northroom_core::menus::glide::Glide;
+pub use northroom_core::menus::keys::Opens;
 use northroom_core::menus::layout;
 use std::ffi::CString;
 use std::rc::Rc;
@@ -235,6 +236,8 @@ struct Panel {
     width: f32,
     height: f32,
     content_height: f32,
+    /// The side of what opened it that it is on.
+    opens: Opens,
     /// Resting top-left in the window.
     at: Point<Pixels>,
     /// The full slide-in offset, and the panel-local point it grows from.
@@ -259,6 +262,27 @@ impl Panel {
             origin: self.at,
             size: size(px(self.width), px(self.height)),
         }
+    }
+
+    /// Where a menu `height` tall redrawn in this one's place goes, and the height it is drawn
+    /// at: one that stands on its control keeps its foot there, and any other its top.
+    fn replaced_by(&self, height: f32, window: &Window) -> (Point<Pixels>, f32) {
+        let held = |origin| Bounds {
+            origin,
+            size: size(px(0.0), px(0.0)),
+        };
+        if self.opens == Opens::Above {
+            let foot = held(self.bounds().bottom_left());
+            let height = fitted_height(foot, height, Opens::Above, window);
+            let placed = place(foot, self.width, height, 0.0, Opens::Above, window);
+            return (placed.at, height);
+        }
+        let view_height = f64::from(window.viewport_size().height);
+        let top = view_height - f64::from(self.at.y);
+        let height = fitted_height(held(self.at), height, Opens::Below, window);
+        let bottom = nr_menu_replacing_y(top, f64::from(height), 0.0);
+        let at = point(self.at.x, px((view_height - bottom) as f32 - height));
+        (at, height)
     }
 
     fn pose(&self) -> Pose {
@@ -510,7 +534,7 @@ impl Menus {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.show(menu, at, CONTEXT_GAP, false, run, again, window, cx) {
+        if self.show(menu, at, CONTEXT_GAP, Opens::Beside, run, again, window, cx) {
             self.take_focus(window, cx);
         }
     }
@@ -527,7 +551,7 @@ impl Menus {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.show(menu, at, CONTEXT_GAP, false, run, again, window, cx) {
+        if !self.show(menu, at, CONTEXT_GAP, Opens::Beside, run, again, window, cx) {
             return;
         }
         let menus = cx.weak_entity();
@@ -557,7 +581,23 @@ impl Menus {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.show(menu, at, 0.0, true, run, again, window, cx) {
+        if self.show(menu, at, 0.0, Opens::Below, run, again, window, cx) {
+            self.take_focus(window, cx);
+        }
+    }
+
+    /// Opens the menu with its bottom-left at `at`, standing on its control and sliding up into
+    /// place: for one at the window's foot.
+    pub fn open_above(
+        &mut self,
+        menu: Menu,
+        at: Point<Pixels>,
+        run: Run,
+        again: Again,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.show(menu, at, 0.0, Opens::Above, run, again, window, cx) {
             self.take_focus(window, cx);
         }
     }
@@ -585,7 +625,7 @@ impl Menus {
         menu: Menu,
         at: Point<Pixels>,
         gap: f64,
-        below: bool,
+        opens: Opens,
         run: Run,
         again: Again,
         window: &mut Window,
@@ -602,7 +642,7 @@ impl Menus {
             origin: at,
             size: size(px(0.0), px(0.0)),
         };
-        self.open(menu, anchor, gap, below, None, window);
+        self.open(menu, anchor, gap, opens, None, window);
         self.typed = Typed::default();
         cx.notify();
         true
@@ -614,13 +654,13 @@ impl Menus {
         menu: Menu,
         anchor: Bounds<Pixels>,
         gap: f64,
-        below: bool,
+        opens: Opens,
         from_row: Option<usize>,
         window: &Window,
     ) {
         let laid = lay_out(&menu);
-        let height = fitted_height(anchor, laid.height, below, window);
-        let placed = place(anchor, laid.width, height, gap, below, window);
+        let height = fitted_height(anchor, laid.height, opens, window);
+        let placed = place(anchor, laid.width, height, gap, opens, window);
         self.opened += 1;
         self.panels.push(Panel {
             serial: self.opened,
@@ -629,6 +669,7 @@ impl Menus {
             width: laid.width,
             height,
             content_height: laid.content_height,
+            opens,
             at: placed.at,
             slide: placed.slide,
             origin: placed.origin,
@@ -742,7 +783,7 @@ impl Menus {
             return;
         }
         let row = self.panels[depth].row_frame(index);
-        self.open(submenu, row, 0.0, false, Some(index), window);
+        self.open(submenu, row, 0.0, Opens::Beside, Some(index), window);
     }
 
     fn choose(&mut self, depth: usize, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -857,8 +898,8 @@ impl Menus {
         true
     }
 
-    /// Replaces the deepest open menu with `menu`, keeping its top-left and its scroll, as far
-    /// as the new rows reach. Used after an entry that keeps the menu open.
+    /// Replaces the deepest open menu with `menu` where it stands (`Panel::replaced_by`), keeping
+    /// its scroll as far as the new rows reach. Used after an entry that keeps the menu open.
     fn replace_last(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
         let Some(old) = self.panels.pop() else {
             return;
@@ -875,14 +916,7 @@ impl Menus {
             let steps = now.and_then(steps_of);
             held.depth != depth || (steps.is_some() && steps == steps_of(old.entry(held.index)))
         });
-        let view_height = f64::from(window.viewport_size().height);
-        let top = view_height - f64::from(old.at.y);
-        let corner = Bounds {
-            origin: old.at,
-            size: size(px(0.0), px(0.0)),
-        };
-        let height = fitted_height(corner, laid.height, true, window);
-        let bottom = nr_menu_replacing_y(top, f64::from(height), 0.0);
+        let (at, height) = old.replaced_by(laid.height, window);
         let rows = laid.rows.len();
         self.panels.push(Panel {
             serial: old.serial,
@@ -891,7 +925,8 @@ impl Menus {
             width: laid.width,
             height,
             content_height: laid.content_height,
-            at: point(old.at.x, px((view_height - bottom) as f32 - height)),
+            opens: old.opens,
+            at,
             slide: Point::default(),
             origin: Point::default(),
             motion: None,
@@ -1721,6 +1756,36 @@ mod tests {
         assert_eq!(ran.borrow().len(), 2);
     }
 
+    #[gpui::test]
+    fn a_menu_over_its_control_keeps_its_foot_there_when_rows_come_and_go(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (menus, _, cx) = in_window(cx);
+        let rows = |count: usize| {
+            let row = |at: usize| Entry::item(format!("{at}"), "Computer");
+            Menu::new("", (0..count).map(row).collect())
+        };
+        let foot = point(px(4.0), px(500.0));
+        // Opened with two rows, then read again with each of these.
+        for (count, scrolls) in [(2, false), (5, false), (1, false), (60, true)] {
+            let bounds = cx.update(|window, cx| {
+                menus.update(cx, |menus, cx| {
+                    if !menus.is_open() {
+                        let again: Again = Rc::new(move |_| rows(2));
+                        let run: Run = Rc::new(|_, _, _| {});
+                        menus.open_above(rows(2), foot, run, again, window, cx);
+                    }
+                    menus.replace_last(rows(count), window, cx);
+                    let panel = &menus.panels[0];
+                    assert_eq!(panel.content_height > panel.height, scrolls, "{count}");
+                    panel.bounds()
+                })
+            });
+            assert_eq!(bounds.bottom_left(), foot, "{count} rows");
+            assert!(bounds.top() >= px(8.0), "{count} rows");
+        }
+    }
+
     #[test]
     fn a_menu_read_again_lets_the_handle_go_on_and_new_steps_start_anew() {
         let laid = |names: &str| lay_out(&effort(names)).rows;
@@ -1731,6 +1796,7 @@ mod tests {
             width: 0.0,
             height: 0.0,
             content_height: 0.0,
+            opens: Opens::Beside,
             at: Point::default(),
             slide: Point::default(),
             origin: Point::default(),

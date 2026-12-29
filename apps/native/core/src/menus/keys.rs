@@ -154,37 +154,56 @@ pub struct Placement {
     pub origin_y: f64,
 }
 
+/// Which side of what opened it a menu opens on.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opens {
+    /// Beside the pointer, or the row a submenu is of.
+    Beside,
+    /// Under its control, hanging from it.
+    Below,
+    /// Over its control, standing on it: for one at the window's foot.
+    Above,
+}
+
 /// Places a `width` × `height` menu `gap` to the right of `anchor`, tops level, or to its left
 /// when it would overflow `bounds` (the window content) on the right and fits on the left. It
 /// is then moved, never resized, to stay inside `bounds`, and snapped to device pixels (`scale`
 /// per point), as a browser places a popover.
 ///
-/// A menu that hangs `below` its control grows from the middle of its top edge and slides
-/// down; one beside the pointer or a row grows from the corner it opened at and slides in
-/// from that side.
+/// A menu under its control (`Opens::Below`) grows from the middle of its top edge and slides
+/// down, and one over it (`Opens::Above`) from the middle of its bottom edge and slides up; one
+/// beside the pointer or a row grows from the corner it opened at and slides in from that side.
 pub fn place(
     anchor: Rect,
     width: f64,
     height: f64,
     bounds: Rect,
     gap: f64,
-    below: bool,
+    opens: Opens,
     scale: f64,
 ) -> Placement {
     let mut x = anchor.max_x() + gap;
     if x + width > bounds.max_x() && anchor.x - gap - width >= bounds.x {
         x = anchor.x - gap - width;
     }
-    let (x, y) = held_inside(x, anchor, width, height, bounds, scale);
-    if below {
-        return Placement {
-            x,
-            y,
-            slide_x: 0.0,
-            slide_y: 1.0,
-            origin_x: width / 2.0,
-            origin_y: height,
-        };
+    let y = match opens {
+        Opens::Beside | Opens::Below => anchor.max_y() - height,
+        Opens::Above => anchor.max_y() + gap,
+    };
+    let (x, y) = held_inside((x, y), width, height, bounds, scale);
+    let hangs = |slide_y: f64, origin_y: f64| Placement {
+        x,
+        y,
+        slide_x: 0.0,
+        slide_y,
+        origin_x: width / 2.0,
+        origin_y,
+    };
+    match opens {
+        Opens::Below => return hangs(1.0, height),
+        Opens::Above => return hangs(-1.0, 0.0),
+        Opens::Beside => {}
     }
     let opens_left = x < anchor.x - 1.0 && x + width <= anchor.x + 1.0;
     Placement {
@@ -197,11 +216,10 @@ pub fn place(
     }
 }
 
-/// A popover's lower-left corner for a left edge at `x` with its top level with `anchor`'s,
-/// moved, never resized, to stay inside `bounds` and snapped to device pixels.
+/// A popover's lower-left corner when it would be at (`x`, `y`), moved, never resized, to stay
+/// inside `bounds` and snapped to device pixels.
 fn held_inside(
-    x: f64,
-    anchor: Rect,
+    (x, y): (f64, f64),
     width: f64,
     height: f64,
     bounds: Rect,
@@ -212,9 +230,7 @@ fn held_inside(
         // As tall as the window allows (`fitted_height`): as far from its bottom as its top.
         bounds.y + ((bounds.height - height) / 2.0).max(0.0)
     } else {
-        (anchor.max_y() - height)
-            .max(bounds.y)
-            .min(bounds.max_y() - height)
+        y.max(bounds.y).min(bounds.max_y() - height)
     };
     ((x * scale).round() / scale, (y * scale).round() / scale)
 }
@@ -235,28 +251,29 @@ pub fn place_left(
     if x < bounds.x && anchor.max_x() + gap + width <= bounds.max_x() {
         x = anchor.max_x() + gap;
     }
-    held_inside(x, anchor, width, height, bounds, scale)
+    let y = anchor.max_y() - height;
+    held_inside((x, y), width, height, bounds, scale)
 }
 
 /// How far a menu taller than the window stays from its top and bottom edges.
 const EDGE: f64 = 8.0;
-/// The least room under its control in which a hanging menu scrolls rather than moving up over
-/// the control: five rows and the menu's padding.
-const ROOM_UNDER_LEAST: f64 = 140.0;
+/// The least room between its control and the window's edge in which a menu under it or over it
+/// scrolls rather than moving over the control: five rows and the menu's padding.
+const ROOM_LEAST: f64 = 140.0;
 
 /// The height a menu `height` tall is drawn at when placed by `place` inside `bounds`: whole
 /// when it fits, else cut so its rows scroll, as a Mac cuts a menu at the screen's edge. One
-/// hanging `below` its control keeps to the room under it while that holds five rows; any
-/// other keeps `EDGE` from the top and bottom of `bounds`.
-pub fn fitted_height(anchor: Rect, height: f64, bounds: Rect, below: bool) -> f64 {
+/// under its control or over it keeps to the room there while that holds five rows; any other
+/// keeps `EDGE` from the top and bottom of `bounds`.
+pub fn fitted_height(anchor: Rect, height: f64, bounds: Rect, opens: Opens) -> f64 {
     let whole = (bounds.height - 2.0 * EDGE).max(0.0);
-    let under = anchor.max_y() - bounds.y - EDGE;
-    let room = if below && under >= ROOM_UNDER_LEAST {
-        under
-    } else {
-        whole
+    let beside_control = match opens {
+        Opens::Beside => None,
+        Opens::Below => Some(anchor.max_y() - bounds.y - EDGE),
+        Opens::Above => Some(bounds.max_y() - anchor.max_y() - EDGE),
     };
-    height.min(room)
+    let room = beside_control.filter(|&room| room >= ROOM_LEAST);
+    height.min(room.unwrap_or(whole))
 }
 
 /// The scroll offset that shows the row from `top` to `bottom` (from the menu's top) in a menu
@@ -434,7 +451,15 @@ mod tests {
             width: 0.0,
             height: 0.0,
         };
-        let placed = place(at(500.0, 600.0), 192.0, 300.0, WINDOW, 2.0, false, 2.0);
+        let placed = place(
+            at(500.0, 600.0),
+            192.0,
+            300.0,
+            WINDOW,
+            2.0,
+            Opens::Beside,
+            2.0,
+        );
         assert_eq!((placed.x, placed.y), (502.0, 300.0));
         assert_eq!(
             (
@@ -445,14 +470,30 @@ mod tests {
             ),
             (-1.0, 0.0, 0.0, 300.0)
         );
-        let flipped = place(at(1300.0, 600.0), 192.0, 300.0, WINDOW, 2.0, false, 2.0);
+        let flipped = place(
+            at(1300.0, 600.0),
+            192.0,
+            300.0,
+            WINDOW,
+            2.0,
+            Opens::Beside,
+            2.0,
+        );
         assert_eq!(flipped.x, 1300.0 - 2.0 - 192.0);
         assert_eq!(
             (flipped.slide_x, flipped.origin_x),
             (1.0, 192.0),
             "it slides in from the right"
         );
-        let low = place(at(500.0, 120.0), 192.0, 300.0, WINDOW, 2.0, false, 2.0);
+        let low = place(
+            at(500.0, 120.0),
+            192.0,
+            300.0,
+            WINDOW,
+            2.0,
+            Opens::Beside,
+            2.0,
+        );
         assert_eq!(low.y, 50.0, "moved up to stay in the window");
         assert_eq!(low.origin_y, 70.0, "it grows from the pointer's height");
         let narrow = Rect {
@@ -462,12 +503,30 @@ mod tests {
             height: 800.0,
         };
         assert_eq!(
-            place(at(200.0, 600.0), 250.0, 100.0, narrow, 2.0, false, 2.0).x,
+            place(
+                at(200.0, 600.0),
+                250.0,
+                100.0,
+                narrow,
+                2.0,
+                Opens::Beside,
+                2.0
+            )
+            .x,
             50.0,
             "kept inside when neither side fits"
         );
         assert_eq!(
-            place(at(500.25, 600.3), 100.0, 100.0, WINDOW, 0.0, false, 2.0).x,
+            place(
+                at(500.25, 600.3),
+                100.0,
+                100.0,
+                WINDOW,
+                0.0,
+                Opens::Beside,
+                2.0
+            )
+            .x,
             500.5,
             "on whole device pixels"
         );
@@ -506,7 +565,7 @@ mod tests {
             width: 0.0,
             height: 0.0,
         };
-        let placed = place(button, 200.0, 100.0, WINDOW, 0.0, true, 2.0);
+        let placed = place(button, 200.0, 100.0, WINDOW, 0.0, Opens::Below, 2.0);
         assert_eq!(
             (
                 placed.x,
@@ -521,6 +580,41 @@ mod tests {
     }
 
     #[test]
+    fn a_menu_over_its_control_stands_on_it_and_slides_up_from_its_bottom_middle() {
+        // The top left of a row at the foot of the window.
+        let foot = Rect {
+            x: 104.0,
+            y: 91.0,
+            width: 0.0,
+            height: 0.0,
+        };
+        let placed = place(foot, 240.0, 100.0, WINDOW, 0.0, Opens::Above, 2.0);
+        assert_eq!(
+            placed,
+            Placement {
+                x: 104.0,
+                y: 91.0,
+                slide_x: 0.0,
+                slide_y: -1.0,
+                origin_x: 120.0,
+                origin_y: 0.0,
+            }
+        );
+        // It takes the room over its control and scrolls there, off the control.
+        let cut = fitted_height(foot, 2000.0, WINDOW, Opens::Above);
+        assert_eq!(cut, 751.0, "8 pt from the window's top");
+        let placed = place(foot, 240.0, cut, WINDOW, 0.0, Opens::Above, 2.0);
+        assert_eq!(placed.y, 91.0, "its foot stays on the control");
+        // Too little room over a control high in the window: it takes the window's height.
+        let high = Rect { y: 750.0, ..foot };
+        assert_eq!(fitted_height(high, 2000.0, WINDOW, Opens::Above), 784.0);
+        // A little more than there is over it, and no more: moved down whole, not cut.
+        assert_eq!(fitted_height(high, 120.0, WINDOW, Opens::Above), 120.0);
+        let placed = place(high, 240.0, 120.0, WINDOW, 0.0, Opens::Above, 2.0);
+        assert_eq!(placed.y, 730.0);
+    }
+
+    #[test]
     fn a_menu_taller_than_the_window_is_cut_to_scroll_inside_it() {
         let pointer = Rect {
             x: 400.0,
@@ -528,33 +622,37 @@ mod tests {
             width: 0.0,
             height: 0.0,
         };
-        assert_eq!(fitted_height(pointer, 300.0, WINDOW, false), 300.0, "fits");
-        let cut = fitted_height(pointer, 2000.0, WINDOW, false);
+        assert_eq!(
+            fitted_height(pointer, 300.0, WINDOW, Opens::Beside),
+            300.0,
+            "fits"
+        );
+        let cut = fitted_height(pointer, 2000.0, WINDOW, Opens::Beside);
         assert_eq!(cut, 784.0, "8 pt from the window's top and bottom");
-        let placed = place(pointer, 200.0, cut, WINDOW, 2.0, false, 2.0);
+        let placed = place(pointer, 200.0, cut, WINDOW, 2.0, Opens::Beside, 2.0);
         assert_eq!(placed.y, 58.0, "moved up whole into the window");
     }
 
     #[test]
     fn a_menu_hanging_under_its_control_scrolls_there_while_five_rows_fit() {
-        // A switcher 36 pt below the window's top.
-        let switcher = Rect {
+        // A control 36 pt below the window's top.
+        let control = Rect {
             x: 186.0,
             y: 814.0,
             width: 0.0,
             height: 0.0,
         };
-        let cut = fitted_height(switcher, 2000.0, WINDOW, true);
+        let cut = fitted_height(control, 2000.0, WINDOW, Opens::Below);
         assert_eq!(cut, 756.0);
-        let placed = place(switcher, 260.0, cut, WINDOW, 0.0, true, 2.0);
-        assert_eq!(placed.y + cut, 814.0, "its top stays under the switcher");
-        assert_eq!(fitted_height(switcher, 400.0, WINDOW, true), 400.0);
+        let placed = place(control, 260.0, cut, WINDOW, 0.0, Opens::Below, 2.0);
+        assert_eq!(placed.y + cut, 814.0, "its top stays under the control");
+        assert_eq!(fitted_height(control, 400.0, WINDOW, Opens::Below), 400.0);
         // Too little room under a control low in the window: it takes the window's height.
         let low = Rect {
             y: 150.0,
-            ..switcher
+            ..control
         };
-        assert_eq!(fitted_height(low, 2000.0, WINDOW, true), 784.0);
+        assert_eq!(fitted_height(low, 2000.0, WINDOW, Opens::Below), 784.0);
     }
 
     #[test]

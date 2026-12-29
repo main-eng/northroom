@@ -1,5 +1,5 @@
-//! The strip across the top of the window: the sidebar's button, the computer it shows, Back,
-//! Forward and Home, the open tabs, the update button and the menu's (`menus::app`).
+//! The strip across the top of the window: the sidebar's button, Back, Forward and Home, the open
+//! tabs and the update button.
 //!
 //! The shell measures text and passes the widths in. Everything else is decided here: layout,
 //! hit testing, tooltips, tab scrolling and the fades over the row's ends that hide tabs, tab
@@ -9,17 +9,6 @@ use crate::board::Frame;
 use crate::columns::TabId;
 use crate::window::text_size;
 
-/// The computer switcher, which is here only while another computer is paired: 8 pt padding, a
-/// 14 pt glyph, 6 pt to the name, 4 pt to a 10 pt caret and 8 pt padding. It follows the
-/// sidebar's button, in the place of Back, which comes 6 pt after it. A name wider than the most
-/// is cut at its end.
-const SWITCHER_GLYPH: f64 = 14.0;
-const SWITCHER_LABEL: f64 = 8.0 + SWITCHER_GLYPH + 6.0;
-const SWITCHER_LABEL_MOST: f64 = 200.0;
-const SWITCHER_CARET: f64 = 10.0;
-const SWITCHER_CARET_GAP: f64 = 4.0;
-const SWITCHER_END: f64 = 8.0;
-const PAST_SWITCHER: f64 = 6.0;
 /// Forward and Home follow Back. The tabs start 12 pt after Home, so that the buttons and the tabs
 /// read as two groups.
 const TABS_PAST_BACK: f64 = 3.0 * BUTTON + 12.0;
@@ -52,7 +41,7 @@ const CLOSE_CLEAR: f64 = 2.0;
 const TITLE_FADE: f64 = 16.0;
 /// Slack for measuring error: a name this far past its room still counts as fitting.
 const TITLE_SLACK: f64 = 1.0;
-/// Inset of the menu button from the bar's right end, and of the tab row from the buttons there.
+/// Inset of the update button from the bar's right end, and of the tab row from it or that end.
 const EDGE: f64 = 8.0;
 
 /// Text the bar shows.
@@ -63,8 +52,6 @@ pub const HOME: &str = "Home";
 /// The bar's current content, as measured by the shell.
 pub struct Shown<'a> {
     pub width: f64,
-    /// How wide the shown computer's name is; `None` with no other computer to switch to.
-    pub computer: Option<f64>,
     /// Each tab's name width in the tab font.
     pub titles: &'a [f64],
     /// How wide, in the tab font, the start is that each tab's name shares with another's, up
@@ -77,7 +64,7 @@ pub struct Shown<'a> {
     pub active: usize,
     /// The active tab (`Columns::active_tab_id`); `None` while Home shows.
     pub active_id: Option<TabId>,
-    /// The update button sits before the menu's.
+    /// The update button is at the bar's right end.
     pub update: bool,
     pub window_buttons: WindowButtons,
 }
@@ -155,49 +142,12 @@ pub struct Close {
     pub shown: bool,
 }
 
-/// The switcher between computers: a press opens their menu (`menus::computers`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Switcher {
-    pub frame: Frame,
-    pub glyph: Frame,
-    /// Where the computer's name starts, and the room it has.
-    pub label_x: f64,
-    pub label_width: f64,
-    pub caret: Frame,
-}
-
-/// The switcher at `x`, for a computer's name `label` wide.
-fn switcher(x: f64, label: f64) -> Switcher {
-    let label_width = label.min(SWITCHER_LABEL_MOST);
-    let caret_x = x + SWITCHER_LABEL + label_width + SWITCHER_CARET_GAP;
-    let square = |x: f64, side: f64| Frame {
-        x,
-        y: BUTTON_TOP + (BUTTON - side) / 2.0,
-        width: side,
-        height: side,
-    };
-    Switcher {
-        frame: Frame {
-            x,
-            y: BUTTON_TOP,
-            width: caret_x + SWITCHER_CARET + SWITCHER_END - x,
-            height: BUTTON,
-        },
-        glyph: square(x + 8.0, SWITCHER_GLYPH),
-        label_x: x + SWITCHER_LABEL,
-        label_width,
-        caret: square(caret_x, SWITCHER_CARET),
-    }
-}
-
 /// Positions of everything on the bar.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Layout {
     /// The button that hides and shows the sidebar, first whether the sidebar shows or not, so
     /// the press that hid it is made again in the same place.
     pub sidebar: Option<Frame>,
-    /// The computer switcher, while there is another computer.
-    pub computer: Option<Switcher>,
     pub back: Option<Frame>,
     pub forward: Option<Frame>,
     pub home: Option<Frame>,
@@ -207,8 +157,6 @@ pub struct Layout {
     pub tabs_view: Option<Frame>,
     pub clipped: bool,
     pub update: Option<Frame>,
-    /// The button that opens the app's menu, last at the right, where browsers have theirs.
-    pub menu: Option<Frame>,
     /// How far the tabs are scrolled, and the row's length.
     pub offset: f64,
     pub length: f64,
@@ -246,14 +194,10 @@ impl Layout {
 pub enum Control {
     /// The button that hides and shows the sidebar.
     Sidebar,
-    /// The computer switcher.
-    Computer,
     Back,
     Forward,
     Home,
     Update,
-    /// The menu button.
-    Menu,
     /// The cross of the tab at this index.
     Close(usize),
     Tab(usize),
@@ -316,23 +260,16 @@ impl TitleBar {
     /// closed active tab) is scrolled into view. Otherwise the scroll stays put, clamped to the
     /// row, so closing another tab leaves the rest in place.
     pub fn lay_out(&mut self, shown: &Shown) -> &Layout {
-        let menu = button(shown.width - EDGE - BUTTON);
-        let update = shown.update.then(|| button(menu.x - BUTTON));
+        let update = shown.update.then(|| button(shown.width - EDGE - BUTTON));
         let first = shown.window_buttons.first_x();
-        let past_sidebar = first + BUTTON;
-        let computer = shown.computer.map(|label| switcher(past_sidebar, label));
-        let back = computer.map_or(past_sidebar, |computer| {
-            computer.frame.x + computer.frame.width + PAST_SWITCHER
-        });
+        let back = first + BUTTON;
         let origin = back + TABS_PAST_BACK;
         let mut layout = Layout {
             sidebar: Some(button(first)),
-            computer,
             back: Some(button(back)),
             forward: Some(button(back + BUTTON)),
             home: Some(button(back + 2.0 * BUTTON)),
             update,
-            menu: Some(menu),
             offset: self.layout.offset,
             ..Layout::default()
         };
@@ -341,8 +278,8 @@ impl TitleBar {
             .iter()
             .map(|title| title + TAB_CHROME)
             .collect();
-        // The row ends an inset before the buttons at the bar's right end.
-        let end = update.unwrap_or(menu).x - EDGE;
+        // The row ends an inset before the update button, or the bar's right end.
+        let end = update.map_or(shown.width, |update| update.x) - EDGE;
         let available = (end - origin).max(TAB_LEAST);
         let strip = strip(&wanted, available, TAB_GAP, TAB_LEAST, TAB_MOST);
         let view = strip.length.min(available);
@@ -510,8 +447,6 @@ impl TitleBar {
         };
         if contains(layout.sidebar, x, y) {
             Control::Sidebar
-        } else if contains(layout.computer.map(|computer| computer.frame), x, y) {
-            Control::Computer
         } else if contains(layout.back, x, y) {
             Control::Back
         } else if contains(layout.forward, x, y) {
@@ -520,8 +455,6 @@ impl TitleBar {
             Control::Home
         } else if contains(layout.update, x, y) {
             Control::Update
-        } else if contains(layout.menu, x, y) {
-            Control::Menu
         } else if let Some(index) = tab().filter(|&index| layout.tabs[index].closes_at(x, y)) {
             Control::Close(index)
         } else if let Some(index) = tab() {
@@ -546,13 +479,8 @@ impl TitleBar {
         let layout = &self.layout;
         let (frame, words) = match self.hit(x, y) {
             Control::Sidebar => (layout.sidebar, tips.sidebar),
-            Control::Computer => (
-                layout.computer.map(|computer| computer.frame),
-                crate::menus::computers::COMPUTER,
-            ),
             Control::Home => (layout.home, HOME),
             Control::Update => (layout.update, tips.update),
-            Control::Menu => (layout.menu, crate::menus::app::MENU),
             Control::Back if tips.can_go_back => (layout.back, BACK),
             Control::Forward if tips.can_go_forward => (layout.forward, FORWARD),
             _ => return None,
@@ -849,16 +777,14 @@ mod tests {
     use super::*;
     use crate::scroll::route::{WHEEL_CLICKS, WHEEL_POINTS};
 
-    /// A bar whose tab row holds 1012 pt: 8 pt in from the menu button, 8 from the right end,
-    /// less the 202 before the first tab.
-    const WIDTH: f64 = 1256.0;
+    /// A bar whose tab row holds 1012 pt: 8 from the right end, less the 202 before the first tab.
+    const WIDTH: f64 = 1222.0;
 
     /// No name shares its start with another's, for up to 64 tabs.
     const NONE_SHARED: [Option<f64>; 64] = [None; 64];
 
     fn shown<'a>(titles: &'a [f64], closes: &'a [bool], active: usize) -> Shown<'a> {
         Shown {
-            computer: None,
             width: WIDTH,
             titles,
             shared: &NONE_SHARED[..titles.len()],
@@ -1256,16 +1182,13 @@ mod tests {
                 ..shown(&titles, &closes, 0)
             })
             .clone();
-        // The row gives up the update button's 26 pt; the tabs shrink to fit.
+        // The row gives up the update button's 26 pt and its inset; the tabs shrink to fit.
         assert!((without - 1012.0).abs() < 1e-9, "{without}");
-        assert!((with.tabs_view.expect("tabs").width - 986.0).abs() < 1e-9);
-        // The menu button is last whether there is an update or not, so it is always found there.
-        assert_eq!(with.menu, Some(button(WIDTH - 34.0)));
-        assert_eq!(bar.lay_out(&shown(&titles, &closes, 0)).menu, with.menu);
-        assert_eq!(with.update, Some(button(WIDTH - 60.0)));
-        // The row ends 8 pt before them.
+        assert!((with.tabs_view.expect("tabs").width - 978.0).abs() < 1e-9);
+        assert_eq!(with.update, Some(button(WIDTH - 34.0)));
+        // The row ends 8 pt before it.
         let view = with.tabs_view.expect("tabs");
-        assert!((view.x + view.width - (WIDTH - 60.0 - 8.0)).abs() < 1e-9);
+        assert!((view.x + view.width - (WIDTH - 34.0 - 8.0)).abs() < 1e-9);
     }
 
     #[test]
@@ -1424,8 +1347,7 @@ mod tests {
         assert_eq!(bar.hit(290.0, 20.0), Control::Tab(1));
         assert_eq!(bar.hit(360.0, 20.0), Control::Close(1));
         assert_eq!(bar.hit(385.0, 20.0), Control::Bar);
-        assert_eq!(bar.hit(WIDTH - 20.0, 20.0), Control::Menu);
-        assert_eq!(bar.hit(WIDTH - 46.0, 20.0), Control::Update);
+        assert_eq!(bar.hit(WIDTH - 20.0, 20.0), Control::Update);
         assert_eq!(bar.hit(600.0, 20.0), Control::Bar);
         assert_eq!(
             bar.hit(210.0, 2.0),
@@ -1507,47 +1429,6 @@ mod tests {
         assert_eq!(nearest_place(&[100.0, 60.0], 0.0, 2.0, 52.0), 1);
         assert_eq!(nearest_place(&[100.0, 60.0], 0.0, 2.0, 140.0), 2);
         assert_eq!(nearest_place(&[], 0.0, 2.0, 140.0), 0);
-    }
-
-    #[test]
-    fn the_computer_switcher_follows_the_sidebars_button_and_moves_the_rest_along() {
-        let mut bar = TitleBar::default();
-        let alone = bar.lay_out(&shown(&[40.0], &[false], 0)).clone();
-        assert_eq!(alone.computer, None, "no other computer, no switcher");
-        let two = Shown {
-            computer: Some(50.0),
-            ..shown(&[40.0], &[false], 0)
-        };
-        let laid = bar.lay_out(&two).clone();
-        let switcher = laid.computer.unwrap();
-        assert_eq!(
-            laid.sidebar, alone.sidebar,
-            "the sidebar's button stays put"
-        );
-        assert_eq!(switcher.frame.x, alone.back.unwrap().x, "in Back's place");
-        // 8, a 14 pt glyph, 6, the name, 4, a 10 pt caret and 8.
-        assert_eq!(switcher.frame.width, 100.0);
-        assert_eq!((switcher.label_x, switcher.label_width), (140.0, 50.0));
-        assert_eq!(switcher.caret.x, 194.0);
-        let along = |laid: &Layout| {
-            [
-                laid.back.unwrap().x,
-                laid.home.unwrap().x,
-                laid.tabs[0].frame.x,
-            ]
-        };
-        assert_eq!(along(&laid), along(&alone).map(|x| x + 106.0));
-        assert_eq!(bar.hit(120.0, 20.0), Control::Computer);
-        assert_eq!(bar.hit(213.0, 20.0), Control::Bar, "the gap after it");
-        assert_eq!(bar.hit(220.0, 20.0), Control::Back);
-        let tip = bar.tooltip(120.0, 20.0, &Tips::default());
-        assert_eq!(tip.unwrap().1, "Computer");
-        // A long name is held to its room.
-        let long = bar.lay_out(&Shown {
-            computer: Some(400.0),
-            ..shown(&[40.0], &[false], 0)
-        });
-        assert_eq!(long.computer.unwrap().label_width, 200.0);
     }
 
     #[test]

@@ -36,7 +36,7 @@ use kit::controls::input;
 use kit::core::{c, contains, inset, rect};
 use kit::keys::bind;
 use kit::lists::scroll::Scroller;
-use kit::menu::Run;
+use kit::menu::{Opens, Run};
 use kit::motion::now;
 use kit::nr::*;
 use kit::platform::{read_clipboard, write_clipboard};
@@ -637,7 +637,7 @@ impl Page {
             which: NrMenu::PageBlock,
             again: Rc::new(move |_| menu_page_block(block)),
             at,
-            below: true,
+            opens: Opens::Below,
         });
     }
 

@@ -1,7 +1,6 @@
-//! The sidebar: the space shown (a folder at the top of the drive, or the whole drive, chosen
-//! in the title bar) as a tree (`kit::lists::list`) with the sessions list under it
-//! (`kit::lists::sessions`), which starts a session and lists the open ones and the
-//! paired computers. A folder opens in place under its row, and the file
+//! The sidebar: the drive as a tree (`kit::lists::list`) with the sessions list under it
+//! (`kit::lists::sessions`), which starts a session and lists the open ones, and at its foot the
+//! computer whose drive it is and the app's menu (`foot`). A folder opens in place under its row, and the file
 //! selected shows beside the sidebar. The tree ends where the sessions list starts. Dragging
 //! the line between them moves it (`window::sessions_share_dragged`), so the list takes more of
 //! the sidebar than half or less; a double click puts the line back in the middle.
@@ -12,6 +11,7 @@
 //! drags and renames do. This screen places the two in the window and turns their requests
 //! into menus, dialogs and effects.
 
+use super::foot::Foot;
 use super::{Ask, Folder, Open, Screen, folder_menu, on_bubble};
 use crate::script::probe::Probe;
 use gpui::{
@@ -23,7 +23,9 @@ use kit::core::{c, contains, frame};
 use kit::lists::list::{self, List};
 use kit::lists::selected;
 use kit::lists::sessions::{self, Sessions};
+use kit::menu::Opens;
 use kit::nr::*;
+use northroom_core::window::foot::HEIGHT as FOOT_HEIGHT;
 use std::rc::Rc;
 
 /// How far either side of the line above the sessions list a press takes hold of it.
@@ -45,28 +47,32 @@ enum Drag {
 pub struct Sidebar {
     pub tree: Entity<List>,
     sessions: Entity<Sessions>,
+    foot: Entity<Foot>,
     /// The sidebar's window frame.
     frame: Bounds<Pixels>,
     /// Its pane of glass over a skin's scene; the frame itself without one.
     glass: Bounds<Pixels>,
     /// What is being dragged: the line above the sessions list, or the sidebar's edge.
     dragging: Option<Drag>,
-    _events: [Subscription; 2],
+    _events: [Subscription; 3],
 }
 
 impl Sidebar {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tree = cx.new(List::new);
         let sessions = cx.new(|_| Sessions::default());
+        let foot = cx.new(|_| Foot::default());
         let events = [
             cx.subscribe_in(&tree, window, Self::tree_event),
             cx.subscribe(&sessions, |sidebar, _, event: &sessions::Event, cx| {
                 sidebar.sessions_event(event, cx)
             }),
+            cx.subscribe(&foot, |_, _, ask: &Ask, cx| cx.emit(ask.clone())),
         ];
         Self {
             tree,
             sessions,
+            foot,
             frame: Bounds::default(),
             glass: Bounds::default(),
             dragging: None,
@@ -74,11 +80,13 @@ impl Sidebar {
         }
     }
 
-    /// Reads the sessions list's rows again (`listed_rows`). The tree is placed again, since
-    /// the list's height follows its rows.
+    /// Reads the sessions list's rows again (`listed_rows`), and the foot, which says when a
+    /// session waits on another computer. The tree is placed again, since the list's height
+    /// follows its rows.
     pub fn reload_sessions(&mut self, cx: &mut Context<Self>) {
         let listed = listed_rows();
         self.sessions.update(cx, |list, cx| list.show(listed, cx));
+        self.foot.update(cx, |foot, cx| foot.reload(cx));
         self.place_parts(cx);
     }
 
@@ -96,8 +104,8 @@ impl Sidebar {
         true
     }
 
-    /// The room of the tree and the sessions list: the sidebar, or what is inside its pane of
-    /// glass over a skin's scene, clear of its corners.
+    /// The room of what the sidebar holds: all of it, or what is inside its pane of glass over a
+    /// skin's scene, clear of its corners.
     fn inside(&self) -> Bounds<Pixels> {
         if kit::scene::live() {
             self.glass.inset(px(INSIDE_GLASS))
@@ -106,12 +114,25 @@ impl Sidebar {
         }
     }
 
-    /// The tree's frame, and under it the frame of the sessions list once the sidebar is
-    /// placed.
-    fn frames(&self, cx: &App) -> (Bounds<Pixels>, Option<Bounds<Pixels>>) {
+    /// The room of the tree and the sessions list, and the foot's under it.
+    fn parted(&self) -> (Bounds<Pixels>, Bounds<Pixels>) {
         let inside = self.inside();
         let (left, top) = (f32::from(inside.origin.x), f32::from(inside.origin.y));
         let (wide, tall) = (f32::from(inside.size.width), f32::from(inside.size.height));
+        let foot = FOOT_HEIGHT as f32;
+        let lists = (tall - foot).max(0.0);
+        (
+            frame(left, top, wide, lists),
+            frame(left, top + lists, wide, foot),
+        )
+    }
+
+    /// The tree's frame, and under it the frame of the sessions list once the sidebar is
+    /// placed.
+    fn frames(&self, cx: &App) -> (Bounds<Pixels>, Option<Bounds<Pixels>>) {
+        let room = self.parted().0;
+        let (left, top) = (f32::from(room.origin.x), f32::from(room.origin.y));
+        let (wide, tall) = (f32::from(room.size.width), f32::from(room.size.height));
         let list = self.sessions.read(cx).height(tall);
         let under = (list > 0.0).then(|| frame(left, top + tall - list, wide, list));
         (frame(left, top, wide, tall - list), under)
@@ -121,18 +142,14 @@ impl Sidebar {
         let (tree, under) = self.frames(cx);
         self.tree.update(cx, |list, cx| list.place(tree, cx));
         self.sessions.update(cx, |list, cx| list.place(under, cx));
+        let foot = self.parted().1;
+        self.foot.update(cx, |part, cx| part.place(foot, cx));
     }
 
     /// The line above the sessions list that a drag moves: `LINE_REACH` either side of the
     /// hairline, across the sidebar.
     fn line(&self, cx: &App) -> Option<Bounds<Pixels>> {
-        let under = self.frames(cx).1?;
-        Some(frame(
-            f32::from(under.origin.x),
-            f32::from(under.origin.y) - LINE_REACH,
-            f32::from(under.size.width) - EDGE_REACH.0,
-            2.0 * LINE_REACH,
-        ))
+        self.frames(cx).1.map(line_over)
     }
 
     /// The sidebar's right edge that a drag moves, down the whole sidebar.
@@ -183,9 +200,9 @@ impl Sidebar {
         }
         match dragging {
             Drag::Line(grab) => {
-                let inside = self.inside();
-                let tall = f32::from(inside.size.height);
-                let foot = f32::from(inside.origin.y) + tall;
+                let room = self.parted().0;
+                let tall = f32::from(room.size.height);
+                let foot = f32::from(room.origin.y) + tall;
                 let share = self
                     .sessions
                     .read(cx)
@@ -219,7 +236,7 @@ impl Sidebar {
                     which: NrMenu::Sessions,
                     again,
                     at: *at,
-                    below: false,
+                    opens: Opens::Beside,
                 });
             }
         }
@@ -236,7 +253,7 @@ impl Sidebar {
                 which: NrMenu::StartSession,
                 again,
                 at,
-                below: false,
+                opens: Opens::Beside,
             });
             return;
         }
@@ -322,6 +339,17 @@ impl Sidebar {
             }
         });
     }
+}
+
+/// The line over the part of the sidebar at `part`: `LINE_REACH` either side of its hairline, up
+/// to where a press takes hold of the sidebar's edge.
+fn line_over(part: Bounds<Pixels>) -> Bounds<Pixels> {
+    frame(
+        f32::from(part.origin.x),
+        f32::from(part.origin.y) - LINE_REACH,
+        f32::from(part.size.width) - EDGE_REACH.0,
+        2.0 * LINE_REACH,
+    )
 }
 
 /// The menu a right click on row `row` of `rows` asks for (-1 and a placeholder row count as
@@ -422,13 +450,15 @@ impl Screen for Sidebar {
             .flatten()
     }
 
-    /// The tree's row named `title`, else the sessions list's row that says it.
+    /// The tree's row named `title`, else the sessions list's row that says it, else what the
+    /// foot calls that.
     fn point_of(&self, title: &str, cx: &App) -> Option<Point<Pixels>> {
         self.tree
             .read(cx)
             .row_frame(title)
             .map(|frame| frame.center())
             .or_else(|| self.sessions.read(cx).point_of(title))
+            .or_else(|| self.foot.read(cx).point_of(title))
     }
 }
 
@@ -446,9 +476,10 @@ impl Render for Sidebar {
                 canvas(
                     move |_, _, cx| {
                         let sidebar = grounding.read(cx);
-                        (sidebar.glass, sidebar.line(cx))
+                        let foot = line_over(sidebar.parted().1);
+                        (sidebar.glass, [sidebar.line(cx), Some(foot)])
                     },
-                    |_, (frame, line), window, cx| {
+                    |_, (frame, lines), window, cx| {
                         use northroom_core::skin::{Frame, Surface};
                         kit::scene::standing_pane(window, frame);
                         kit::materials::lay(window, Surface::Sidebar, frame);
@@ -458,7 +489,7 @@ impl Render for Sidebar {
                             kit::theme::color(kit::theme::Token::Sidebar),
                         );
                         kit::frames::paint(window, cx, Frame::Sidebar, frame);
-                        if let Some(line) = line {
+                        for line in lines.into_iter().flatten() {
                             kit::frames::paint(window, cx, Frame::Divider, line);
                         }
                     },
@@ -468,6 +499,7 @@ impl Render for Sidebar {
             )
             .child(self.tree.clone())
             .child(self.sessions.clone())
+            .child(self.foot.clone())
             .child(
                 // The line above the sessions list and the sidebar's edge, over the tree and
                 // the list.

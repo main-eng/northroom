@@ -21,6 +21,7 @@ pub mod drag_edge;
 pub mod fault_notice;
 pub mod fields;
 pub mod first_run;
+pub mod foot;
 pub mod html;
 pub mod kept_scroll;
 pub mod long_text;
@@ -54,7 +55,7 @@ use gpui::{
     Hitbox, MouseEvent, Pixels, Point, Render, ScrollEvent, Subscription, Window, px, size,
 };
 use kit::lists::rename::Said;
-use kit::menu::{Again, Run};
+use kit::menu::{Again, Opens, Run};
 use kit::menu_model::Menu;
 use kit::nr::{NrMenu, NrOpenedViewKind, NrWindowLayout};
 use northroom_core::sessions::conversation::ffi::Looked;
@@ -80,17 +81,18 @@ fn whole(laid: &NrWindowLayout) -> gpui::Size<Pixels> {
 }
 
 /// What a screen asks of the window.
+#[derive(Clone)]
 pub enum Ask {
     /// The core's folders, selection, tabs or open file changed, so the window catches up
     /// (`Workspace::changed`).
     Changed,
-    /// A core menu (`which`, rebuilt by `again`) at window point `at`. With `below` it hangs
-    /// under a control; otherwise it is a context menu.
+    /// A core menu (`which`, rebuilt by `again`) at window point `at`: its top left, or its
+    /// bottom left when it `opens` over its control.
     Menu {
         which: NrMenu,
         again: Again,
         at: Point<Pixels>,
-        below: bool,
+        opens: Opens,
     },
     /// A folder menu, like `Menu`. Its Open opens the file the way the screen does, and
     /// Import copies the chosen files into the folder the menu acts in.

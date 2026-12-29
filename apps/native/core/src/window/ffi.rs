@@ -515,13 +515,6 @@ fn with_title_bar<T>(action: impl FnOnce(&mut crate::window::title_bar::TitleBar
 pub struct NrTitleBar {
     /// The button that hides and shows the sidebar.
     pub sidebar: NrRect,
-    /// The computer switcher (`title_bar::Switcher`): its frame, glyph and caret, where the
-    /// computer's name starts and the room it has.
-    pub computer: NrRect,
-    pub computer_glyph: NrRect,
-    pub computer_caret: NrRect,
-    pub computer_label_x: f64,
-    pub computer_label_width: f64,
     pub back: NrRect,
     pub forward: NrRect,
     pub home: NrRect,
@@ -534,7 +527,6 @@ pub struct NrTitleBar {
     pub fade_before: NrRect,
     pub fade_after: NrRect,
     pub update: NrRect,
-    pub menu: NrRect,
     /// How far the tabs are scrolled.
     pub offset: f64,
     /// How many tabs `nr_title_bar_tab` returns.
@@ -545,14 +537,8 @@ pub struct NrTitleBar {
 
 fn bar_of(layout: &crate::window::title_bar::Layout, carried: Option<usize>) -> NrTitleBar {
     let (fade_before, fade_after) = layout.row_fades();
-    let computer = layout.computer;
     NrTitleBar {
         sidebar: rect(layout.sidebar),
-        computer: rect(computer.map(|computer| computer.frame)),
-        computer_glyph: rect(computer.map(|computer| computer.glyph)),
-        computer_caret: rect(computer.map(|computer| computer.caret)),
-        computer_label_x: computer.map_or(0.0, |computer| computer.label_x),
-        computer_label_width: computer.map_or(0.0, |computer| computer.label_width),
         back: rect(layout.back),
         forward: rect(layout.forward),
         home: rect(layout.home),
@@ -561,7 +547,6 @@ fn bar_of(layout: &crate::window::title_bar::Layout, carried: Option<usize>) -> 
         fade_before: rect(fade_before),
         fade_after: rect(fade_after),
         update: rect(layout.update),
-        menu: rect(layout.menu),
         offset: layout.offset,
         tab_count: layout.tabs.len(),
         carried: carried.map_or(-1, |tab| tab as i64),
@@ -581,12 +566,10 @@ unsafe fn widths_of<'a>(widths: *const f64, count: usize) -> &'a [f64] {
     }
 }
 
-/// Lays out the title bar for a window `width` wide. `computer` is how wide the shown
-/// computer's name is, negative with no other computer to switch to. `titles` holds `count` tab name widths in
+/// Lays out the title bar for a window `width` wide. `titles` holds `count` tab name widths in
 /// the tab font, and `shared` as many widths of the start each name shares with another tab's
 /// (`title_bar::own_parts`), negative for a name that shares none. `update` shows the update
-/// button. `pointer` is the pointer position, or null
-/// when off the bar. `window_buttons` says whether the window buttons sit at the bar's left end
+/// button. `pointer` is the pointer position, or null when off the bar. `window_buttons` says whether the window buttons sit at the bar's left end
 /// (they are hidden in full screen).
 ///
 /// # Safety
@@ -595,7 +578,6 @@ unsafe fn widths_of<'a>(widths: *const f64, count: usize) -> &'a [f64] {
 #[no_mangle]
 pub unsafe extern "C" fn nr_title_bar_lay_out(
     width: f64,
-    computer: f64,
     titles: *const f64,
     shared: *const f64,
     count: usize,
@@ -624,7 +606,6 @@ pub unsafe extern "C" fn nr_title_bar_lay_out(
     with_title_bar(|bar| {
         bar.lay_out(&crate::window::title_bar::Shown {
             width,
-            computer: (computer >= 0.0).then_some(computer),
             titles,
             shared: &shared,
             closes: &closes,
@@ -643,8 +624,8 @@ pub unsafe extern "C" fn nr_title_bar_lay_out(
 pub struct SidebarButton {
     /// A press hides or shows the sidebar: a drive shows, and not Settings, which has none.
     pub works: bool,
-    /// The sidebar is put away and a session in it needs the person, other than the one the
-    /// active tab shows. Its row can't say so then, and the button does.
+    /// The sidebar is put away and a session in it needs the person, on this computer or another,
+    /// other than the one the active tab shows. Its row can't say so then, and the button does.
     pub needs_you: bool,
 }
 
@@ -667,14 +648,21 @@ pub fn toggle_sidebar() {
 }
 
 /// What a press on the sidebar's button does, as the View menu says it; empty while it does
-/// nothing.
-fn sidebar_words() -> &'static str {
+/// nothing. While the sidebar is put away with its foot, the name of the computer shown is after
+/// it, when there are others.
+fn sidebar_words() -> String {
     if !crate::menus::ffi::folder_shows() {
-        return "";
+        return String::new();
     }
     let hidden = with_columns(|columns| columns.sidebar_hidden()).unwrap_or(false);
     let words = crate::menus::sidebar_words(hidden);
-    crate::strings::text(crate::ffi::interface_language(), words)
+    let words = crate::strings::text(crate::ffi::interface_language(), words);
+    let computer = crate::menus::ffi::computer_shown();
+    if hidden && computer.others {
+        format!("{words} · {}", computer.title)
+    } else {
+        words.to_owned()
+    }
 }
 
 /// How a tab's name shows (`title_bar::Short`).
@@ -777,15 +765,11 @@ pub enum NrBarControl {
     Bar,
     /// The button that hides and shows the sidebar.
     Sidebar,
-    /// The computer switcher.
-    Computer,
     Back,
     Forward,
     Home,
     /// The update button.
     Update,
-    /// The menu button.
-    Menu,
     /// A tab's cross.
     Close,
     Tab,
@@ -878,12 +862,10 @@ pub extern "C" fn nr_title_bar_hit(x: f64, y: f64) -> NrTitleBarHit {
     let (control, tab) = match with_title_bar(|bar| bar.hit(x, y)) {
         Control::Bar => (NrBarControl::Bar, -1),
         Control::Sidebar => (NrBarControl::Sidebar, -1),
-        Control::Computer => (NrBarControl::Computer, -1),
         Control::Back => (NrBarControl::Back, -1),
         Control::Forward => (NrBarControl::Forward, -1),
         Control::Home => (NrBarControl::Home, -1),
         Control::Update => (NrBarControl::Update, -1),
-        Control::Menu => (NrBarControl::Menu, -1),
         Control::Close(tab) => (NrBarControl::Close, tab as i64),
         Control::Tab(tab) => (NrBarControl::Tab, tab as i64),
     };
@@ -908,10 +890,11 @@ pub unsafe extern "C" fn nr_title_bar_tooltip(
         crate::ffi::nr_tab_can_go_back(),
         crate::ffi::nr_tab_can_go_forward(),
     );
+    let sidebar = sidebar_words();
     let tips = crate::window::title_bar::Tips {
         can_go_back: back,
         can_go_forward: forward,
-        sidebar: sidebar_words(),
+        sidebar: &sidebar,
         update: &update,
     };
     let said = with_title_bar(|bar| bar.tooltip(x, y, &tips));

@@ -3,6 +3,7 @@
 //! places them as this says.
 
 pub mod ffi;
+pub mod foot;
 pub mod own_frame;
 pub mod screen_layout;
 pub mod text_size;

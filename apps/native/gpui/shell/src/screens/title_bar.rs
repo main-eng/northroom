@@ -1,5 +1,5 @@
-//! The title bar: the sidebar's button, the computer switcher, back, forward and home, the open
-//! tabs, the update button and the menu's, laid out by the core (`nr_title_bar_lay_out`).
+//! The title bar: the sidebar's button, back, forward and home, the open tabs and the update
+//! button, laid out by the core (`nr_title_bar_lay_out`).
 //!
 //! A press asks the core what is under it (`nr_title_bar_hit`); a press on the bar itself moves
 //! the window. A middle click closes the tab it releases on (`nr_title_bar_middle_up`), a right
@@ -10,9 +10,8 @@
 //! the row and reorders the tabs (`nr_title_bar_hold`, `nr_title_bar_carry`,
 //! `nr_title_bar_let_go`).
 //!
-//! Controls show tooltips (`nr_title_bar_tooltip`). The sidebar's button, back, forward, home, the
-//! update button and the menu's fade their background on hover (`nr_hover_level`). A hovered tab shows
-//! its close button over the end of its title, which fades out before it the way an overlong
+//! Controls show tooltips (`nr_title_bar_tooltip`). The sidebar's button, back, forward, home and
+//! the update button fade their background on hover (`nr_hover_level`). A hovered tab shows its close button over the end of its title, which fades out before it the way an overlong
 //! title fades at the tab's edge; the core says when and where (`nr_title_bar_tab`). A title
 //! that starts as another tab's does is cut in the middle instead, keeping the part that tells
 //! it apart (`title_bar::own_parts`, `kit::text::cut_keeping`).
@@ -28,6 +27,7 @@ use kit::controls::spinner;
 use kit::core::{c, contains, frame, inset, offset, rect, text, zeroed};
 use kit::draw::{fill, oval, rounded};
 use kit::icons::{self, Glyph};
+use kit::menu::Opens;
 use kit::nr::*;
 use kit::text::{cut_keeping, draw_fading_line, draw_line, width};
 use kit::theme::{self, CONTROL_RADIUS, Face, Token, color, mixed};
@@ -65,28 +65,6 @@ struct Bar {
     update: String,
     /// The update is downloading, so the button shows a spinner and ignores presses.
     downloading: bool,
-    /// The computer whose drive the window shows, while there is another to switch to.
-    computer: Option<Computer>,
-}
-
-/// What the computer switcher says (`menus::ffi::computer_shown`).
-struct Computer {
-    name: String,
-    /// The name's width in the tab face.
-    width: f64,
-    /// A session needs the person on a computer that is not shown.
-    needs_you: bool,
-}
-
-impl Computer {
-    fn read() -> Option<Self> {
-        let (name, needs_you) = computer_shown()?;
-        Some(Self {
-            width: f64::from(width(&name, title_face())),
-            name,
-            needs_you,
-        })
-    }
 }
 
 impl Bar {
@@ -121,7 +99,6 @@ impl Bar {
             forward: nr_tab_can_go_forward(),
             update: text(&nr_update_button_label()),
             downloading: nr_update_button_downloading(),
-            computer: Computer::read(),
         }
     }
 }
@@ -207,14 +184,6 @@ impl TitleBar {
         }
         let hit = nr_title_bar_hit(x, y);
         match hit.control {
-            NrBarControl::Computer => {
-                self.computers_menu(cx);
-                return;
-            }
-            NrBarControl::Menu => {
-                self.app_menu(cx);
-                return;
-            }
             NrBarControl::Sidebar => toggle_sidebar(),
             NrBarControl::Back => nr_tab_back(),
             NrBarControl::Forward => nr_tab_forward(),
@@ -276,31 +245,6 @@ impl TitleBar {
         }
     }
 
-    /// Hangs the menu of the computers under their switcher (`menus::computers`).
-    fn computers_menu(&self, cx: &mut Context<Self>) {
-        let under = self.in_window(&self.laid.bar.computer);
-        let again: kit::menu::Again = Rc::new(|_| menu_computers());
-        cx.emit(Ask::Menu {
-            which: NrMenu::Computers,
-            again,
-            at: point(under.origin.x, under.origin.y + under.size.height),
-            below: true,
-        });
-    }
-
-    /// Hangs the app's menu (`menus::app`) under its button, their right edges in line.
-    fn app_menu(&self, cx: &mut Context<Self>) {
-        let under = self.in_window(&self.laid.bar.menu);
-        let wide = px(kit::menu::Menus::width_of(&menu_app()));
-        let again: kit::menu::Again = Rc::new(|_| menu_app());
-        cx.emit(Ask::Menu {
-            which: NrMenu::App,
-            again,
-            at: point(under.right() - wide, under.bottom()),
-            below: true,
-        });
-    }
-
     /// Opens a tab's menu at the pointer on right click.
     fn tab_menu(&self, at: Point<Pixels>, x: f64, y: f64, cx: &mut Context<Self>) {
         let again: kit::menu::Again = Rc::new(move |_| menu_tab(x, y));
@@ -308,7 +252,7 @@ impl TitleBar {
             which: NrMenu::Tab,
             again,
             at,
-            below: false,
+            opens: Opens::Beside,
         });
     }
 
@@ -446,7 +390,7 @@ impl Render for TitleBar {
 
 /// The hover level of button `key` now, given whether the pointer is over it. While a fade is
 /// in progress the window keeps redrawing until every button settles.
-fn fade(window: &mut Window, key: &CStr, on: bool) -> f32 {
+pub(super) fn fade(window: &mut Window, key: &CStr, on: bool) -> f32 {
     let now = kit::motion::now();
     // SAFETY: a NUL-terminated key.
     let level = unsafe { nr_hover_level(key.as_ptr(), on, now) };
@@ -524,7 +468,6 @@ fn paint(
     let bar = unsafe {
         nr_title_bar_lay_out(
             f64::from(frame.size.width),
-            read.computer.as_ref().map_or(-1.0, |shown| shown.width),
             measured.as_ptr(),
             read.shared.as_ptr(),
             measured.len(),
@@ -545,9 +488,6 @@ fn paint(
         .collect();
     if let Some(sidebar) = read.sidebar {
         paint_sidebar(window, cx, sidebar, rect(&bar.sidebar), &place);
-    }
-    if let Some(computer) = &read.computer {
-        paint_computer(window, cx, computer, &bar, &place);
     }
     paint_ways(window, cx, read, &bar, &place);
 
@@ -583,7 +523,6 @@ fn paint(
         }
     });
     paint_update(window, cx, read, rect(&bar.update), &place);
-    paint_menu(window, cx, rect(&bar.menu), &place);
     Laid { bar, tabs }
 }
 
@@ -611,8 +550,8 @@ fn paint_row_fade(window: &mut Window, over: Bounds<Pixels>, angle_degrees: f32)
 }
 
 /// Paints the button that hides and shows the sidebar, at 50% opacity while there is none to
-/// show (Settings, or no drive yet). A dot at its corner says a session needs the person in a
-/// sidebar that is put away.
+/// show (Settings, or no drive yet). A dot at its corner says a session needs the person while the
+/// sidebar is put away.
 fn paint_sidebar(
     window: &mut Window,
     cx: &mut App,
@@ -633,47 +572,6 @@ fn paint_sidebar(
     if sidebar.needs_you {
         paint_needs_you(window, cx, glyph);
     }
-}
-
-/// Paints the computer switcher: a screen, the name of the computer shown and a caret, lit
-/// under the pointer. A dot at the screen's corner says a session needs the person on a
-/// computer that is not shown.
-fn paint_computer(
-    window: &mut Window,
-    cx: &mut App,
-    computer: &Computer,
-    bar: &NrTitleBar,
-    place: &Placed,
-) {
-    let button = rect(&bar.computer);
-    let level = fade(window, c"computer", place.lit(button));
-    place.light(window, button, 0.08 * level);
-    let ink = color(Token::Foreground);
-    let glyph = place.at(rect(&bar.computer_glyph));
-    icons::draw(window, cx, Glyph::Monitor, glyph, ink);
-    if computer.needs_you {
-        paint_needs_you(window, cx, glyph);
-    }
-    let top = f32::from(place.at(button).center().y) - 8.0;
-    draw_line(
-        window,
-        cx,
-        &computer.name,
-        title_face(),
-        ink,
-        f32::from(place.frame.origin.x) + bar.computer_label_x as f32,
-        top,
-        16.0,
-        bar.computer_label_width as f32 + 1.0,
-        None,
-    );
-    icons::draw(
-        window,
-        cx,
-        Glyph::CaretDown,
-        place.at(rect(&bar.computer_caret)),
-        color(Token::MutedForeground),
-    );
 }
 
 /// Paints back, forward and home, which is lit while Home shows. Back and forward each highlight on hover when enabled and draw
@@ -859,7 +757,7 @@ fn paint_tab_mark(
 }
 
 /// Draws the dot that says a session needs the person at the corner of a control's `glyph`.
-fn paint_needs_you(window: &mut Window, cx: &App, glyph: Bounds<Pixels>) {
+pub(super) fn paint_needs_you(window: &mut Window, cx: &App, glyph: Bounds<Pixels>) {
     let dot = text(&nr_terminal_look(Activity::NeedsYou as u32).sign);
     paint_corner_dot(window, cx, glyph, &dot, color(Token::StatusWarning));
 }
@@ -925,14 +823,6 @@ fn paint_update(
     } else {
         icons::draw(window, cx, Glyph::ArrowCircleUp, glyph, color(Token::Cta));
     }
-}
-
-/// Paints the button that opens the app's menu, lit under the pointer.
-fn paint_menu(window: &mut Window, cx: &mut App, button: Bounds<Pixels>, place: &Placed) {
-    let level = fade(window, c"menu", place.lit(button));
-    place.light(window, button, 0.08 * level);
-    let glyph = place.at(kit::core::inset(button, 6.0, 6.0));
-    icons::draw(window, cx, Glyph::Menu, glyph, color(Token::Foreground));
 }
 
 // MARK: A check's steps

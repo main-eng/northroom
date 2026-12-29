@@ -1,10 +1,10 @@
-//! The menu of the title bar's menu button: what the menu bar offers, in the window. A Mac draws a
+//! The app's menu, at the sidebar's foot (`window::foot`): what the menu bar offers, in the window. A Mac draws a
 //! menu bar over the window and the others draw none, so this is the one way that is in sight on
 //! each to the app's settings and to the commands of its File, View and Help menus.
 
 use super::{Entry, Kind, Menu, MenuRole, Role};
 
-/// What the button is called.
+/// What its button is called.
 pub const MENU: &str = "Menu";
 
 /// The entries of the app's own menu that stand last here, as they do in a browser's.

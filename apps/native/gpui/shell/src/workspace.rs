@@ -27,6 +27,7 @@ use gpui::{
 use kit::controls::input::{Redo, Undo};
 use kit::core::{contains, rect, text};
 use kit::lists::{chip, thumbs};
+use kit::menu::Opens;
 use kit::nr::*;
 use kit::theme::Token;
 use std::cell::Cell;
@@ -200,10 +201,10 @@ impl Workspace {
                 which,
                 again,
                 at,
-                below,
+                opens,
             } => self
                 .overlay
-                .menu(*which, again.clone(), *at, *below, None, window, cx),
+                .menu(*which, again.clone(), *at, *opens, None, window, cx),
             Ask::FileMenu {
                 which,
                 again,
@@ -213,7 +214,7 @@ impl Workspace {
                 *which,
                 again.clone(),
                 *at,
-                false,
+                Opens::Beside,
                 Some(folder.clone()),
                 window,
                 cx,

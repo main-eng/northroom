@@ -43,8 +43,11 @@ ROWS = {"Numbers.csv": 91, "Page.html": 121, "Picture.png": 151, "Plan.md": 181,
 NOTES = "100:151"
 # What is seen once the rows were opened.
 LAST = ["search", "found", "copied", "begin"]
-# The window's title bar, in points.
+# The window's title bar, and the sidebar's width and its foot, in points. The foot names the
+# computer shown, which is another in each window: a press there lists the computers.
 BAR = 42
+SIDEBAR, FOOT = 240, 42
+LISTS = "ev:click:100:779"
 # The box a session begins in, and a conversation's own, at the tab's foot.
 BOX = "700:746"
 # A picture may differ from the other by this much in a colour before a point of it counts, and
@@ -58,6 +61,10 @@ SWITCHED_MS = 100
 FOLLOWED_MS = 1000
 # How long a row a program there writes may take until a widget here wrote that it heard.
 HEARD_MS = 1500
+# A program that waits for the person there, and where the dot is that says so here: at the corner
+# of the screen beside the computer's name, and of the sidebar's button while the sidebar is away.
+ASKS = "sh -c 'stty -echo; read secret'"
+DOTS = {"foot": (22, 781, 10, 10), "button": (98, 20, 14, 14)}
 PLAN = """# Plan
 
 A page with **bold** words, a [link](Numbers.csv) and `code`.
@@ -233,6 +240,31 @@ def follows(here, there, app, ssh):
     return took
 
 
+def dotted(shot, place):
+    """Whether `place` in the picture holds a colour: the rest of a plain window is grey."""
+    x, y, width, height = place
+    crop = f"scale=1280:800,crop={width}:{height}:{x}:{y}"
+    command = ["ffmpeg", "-loglevel", "error", "-i", str(shot), "-vf", crop]
+    command += ["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    points = subprocess.check_output(command)
+    return any(max(points[at : at + 3]) - min(points[at : at + 3]) > 60 for at in range(0, len(points), 3))
+
+
+def waits_there(here, there, app, ssh):
+    """What is wrong with the dots that say a session waits on the computer that is not shown."""
+    settings = here / "metadata/settings.json"
+    settings.write_text(json.dumps({"appearance": {"theme": "dark"}}))
+    # A new session is then a shell and not the agent started last.
+    for folder in (here, there):
+        (folder / "support/last-agent-command").unlink(missing_ok=True)
+    steps = f"{WAIT},ev:shot:foot-before,ev:key:2:cmd,{WAIT},new:terminal,{WAIT},termfocus,termpaste"
+    steps += f",ev:key:return,{WAIT},ev:key:1:cmd,{WAIT},ev:shot:foot,ev:key:s:cmd+alt,{WAIT},ev:shot:button"
+    run(here, app, steps, 16, NR_SSH=str(ssh), NR_TERM_PASTE=ASKS)
+    seen = {shot: dotted(here / f"shots/{shot}.png", DOTS[shot.split("-")[0]]) for shot in ("foot-before", *DOTS)}
+    print("      dots for a session that waits there:", seen)
+    return [] if seen == {"foot-before": False, "foot": True, "button": True} else [f"dots: {seen}"]
+
+
 def hears(folder):
     """How long the widget took to hear of a row that a program on `folder`'s computer wrote, which
     has the database open all the while; None when it never did."""
@@ -282,9 +314,10 @@ def run(folder, app, steps, seconds, **more):
 
 
 def differ(one, other, kept):
-    """The share of the points under the title bar that are another colour in the two pictures.
-    A picture of where they are is `kept`."""
-    under = f"crop=iw:ih-{2 * BAR}:0:{2 * BAR},scale=iw/4:-1:flags=area,format=gbrp"
+    """The share of the points under the title bar, but for the sidebar's foot, that are another
+    colour in the two pictures. A picture of where they are is `kept`."""
+    foot = f"drawbox=0:ih-{2 * FOOT}:{2 * SIDEBAR}:{2 * FOOT}:black:fill"
+    under = f"crop=iw:ih-{2 * BAR}:0:{2 * BAR},{foot},scale=iw/4:-1:flags=area,format=gbrp"
     over = f"255*gt(val,{DIFFERS_BY})"
     marked = f"lutrgb=r='{over}':g='{over}':b='{over}'"
     graph = f"[0]{under}[a];[1]{under}[b];[a][b]blend=all_mode=difference,{marked},split[p][s]"
@@ -332,7 +365,7 @@ def check(root, look, app):
         fill(folder)
     knows(here, TARGET)
     ssh = stand_in_for_ssh(root / look, there, app)
-    away = f"{WAIT},ev:shot:mine,ev:click:120:21,ev:wait,ev:shot:menu,ev:key:escape,ev:key:2:cmd,ev:wait"
+    away = f"{WAIT},ev:shot:mine,{LISTS},ev:wait,ev:shot:menu,ev:key:escape,ev:key:2:cmd,ev:wait"
     away += f",{steps_there()},ev:key:1:cmd,ev:wait,ev:key:2:cmd,ev:wait,ev:key:1:cmd,ev:shot:back"
     host = Path(app).with_name("northroom-host")
     with ThreadPoolExecutor() as both:
@@ -355,6 +388,7 @@ def check(root, look, app):
     if looks(here) != looks(there):
         wrong.append(f"{look}: {looks(here)} is not the look there, {looks(there)}")
     followed = follows(here, there, app, ssh)
+    wrong += waits_there(here, there, app, ssh)
     subprocess.run([host, "stop"], env=environment(there), check=False)
     print(f"{look:5} a look changed here is the other computer's after {followed:.0f} ms")
     if followed > FOLLOWED_MS:

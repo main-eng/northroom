@@ -26,6 +26,7 @@ use gpui::{
 use kit::controls::{Frame, Rect};
 use kit::draw::{oval, rounded, stroke};
 use kit::hosted::Stance;
+use kit::menu::Opens;
 use kit::nr::{
     NrMenu, NrWindowLayout, edit_widgets, menu_widget, nr_motion_spins, pinned_widgets,
     place_widgets, remove_widget, space_widgets, turn_widgets, widgets_space_words,
@@ -947,7 +948,7 @@ impl Widgets {
             which: NrMenu::Widget,
             again: Rc::new(move |_| menu_widget(&file)),
             at,
-            below: false,
+            opens: Opens::Beside,
         });
     }
 

@@ -235,9 +235,9 @@ pub enum NrMenu {
     StartSession,
     /// A pinned page's menu (`menu_widget`).
     Widget,
-    /// The menu of the title bar's computer switcher (`menu_computers`).
+    /// The menu of the computers, at the sidebar's foot (`menu_computers`).
     Computers,
-    /// The menu of the title bar's menu button (`menu_app`), of the menu bar's entries.
+    /// The app's menu, at the sidebar's foot (`menu_app`), of the menu bar's entries.
     App,
 }
 
@@ -344,7 +344,7 @@ pub fn menu_tray() -> menus::Menu {
     .keyed_as(&menu_bar())
 }
 
-/// The menu of the title bar's menu button.
+/// The app's menu, at the sidebar's foot (`menus::app`).
 pub fn menu_app() -> menus::Menu {
     menus::app::menu(menu_bar())
 }
@@ -779,7 +779,7 @@ fn end_sessions_or_ask(ids: &[&str]) -> Effect {
     }
 }
 
-// MARK: The computer switcher
+// MARK: The computers
 
 /// Whether a session of this computer needs the person.
 fn this_needs() -> bool {
@@ -788,8 +788,8 @@ fn this_needs() -> bool {
     running.iter().any(|one| one.activity == Activity::NeedsYou)
 }
 
-/// The menu of the title bar's computer switcher (`menus::computers`); `None` with no other
-/// computer to switch to.
+/// The menu of the computers, at the sidebar's foot (`menus::computers`); empty with no other
+/// computer to go to.
 pub fn menu_computers() -> menus::Menu {
     let this = crate::remote::run::computer_name();
     let shown = crate::places::shown();
@@ -802,21 +802,39 @@ pub fn menu_computers() -> menus::Menu {
     )
 }
 
-/// What the switcher says: the name of the computer whose drive the window shows, and whether a
-/// session needs the person on one that it does not. `None` with no other computer.
-pub fn computer_shown() -> Option<(String, bool)> {
+/// What the sidebar's foot says: the computer whose drive the window shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ComputerShown {
+    /// Its name, and after it what stands in the way of it (`computers::title`), which starts
+    /// at byte `stands`.
+    pub title: String,
+    pub stands: usize,
+    /// There is another computer to go to.
+    pub others: bool,
+    /// A session needs the person on a computer that is not shown.
+    pub needs_you: bool,
+}
+
+pub fn computer_shown() -> ComputerShown {
     let computers = crate::remote::app::computers();
-    if computers.is_empty() {
-        return None;
-    }
     let shown = crate::places::shown();
     let is_shown = |computer: &&crate::remote::reach::Seen| Some(&computer.key) == shown.as_ref();
-    let name = computers.iter().find(is_shown);
-    let title = |one| menus::computers::title(one, language());
-    let name = name.map_or_else(crate::remote::run::computer_name, title);
     let mut others = computers.iter().filter(|computer| !is_shown(computer));
-    let needs = others.any(menus::computers::needs) || (shown.is_some() && this_needs());
-    Some((name, needs))
+    let needs_you = others.any(menus::computers::needs) || (shown.is_some() && this_needs());
+    let (title, stands) = match computers.iter().find(is_shown) {
+        Some(one) => (menus::computers::title(one, language()), one.name.len()),
+        None => {
+            let name = crate::remote::run::computer_name();
+            let stands = name.len();
+            (name, stands)
+        }
+    };
+    ComputerShown {
+        title,
+        stands,
+        others: !computers.is_empty(),
+        needs_you,
+    }
 }
 
 /// Shows the drive of the computer with `key`, or this one's.
@@ -828,7 +846,7 @@ fn show_computer(key: Option<&str>) -> Effect {
     changed(Some(Err(DriveError::Failed(words))))
 }
 
-/// Shows the computer at `place` in the switcher's menu; a key past the last does nothing.
+/// Shows the computer at `place` in the computers' menu; a key past the last does nothing.
 fn show_computer_at(place: usize) -> Effect {
     let computers = crate::remote::app::computers();
     match place.checked_sub(1) {
@@ -2555,8 +2573,8 @@ pub struct NrMenuPlace {
     pub origin_y: f64,
 }
 
-/// Places a `width` × `height` menu `gap` from `anchor` inside `bounds`, or hanging `below` its
-/// control, snapped to device pixels at `scale` per point. Rectangles have y increasing upwards.
+/// Places a `width` × `height` menu `gap` from `anchor` inside `bounds`, on the side it `opens`,
+/// snapped to device pixels at `scale` per point. Rectangles have y increasing upwards.
 #[no_mangle]
 pub extern "C" fn nr_menu_place(
     anchor: NrRect,
@@ -2564,7 +2582,7 @@ pub extern "C" fn nr_menu_place(
     height: f64,
     bounds: NrRect,
     gap: f64,
-    below: bool,
+    opens: crate::menus::keys::Opens,
     scale: f64,
 ) -> NrMenuPlace {
     let placed = crate::menus::keys::place(
@@ -2573,7 +2591,7 @@ pub extern "C" fn nr_menu_place(
         height,
         keys_rect(bounds),
         gap,
-        below,
+        opens,
         scale,
     );
     NrMenuPlace {
@@ -2587,16 +2605,16 @@ pub extern "C" fn nr_menu_place(
 }
 
 /// The height a menu `height` tall is drawn at when placed `nr_menu_place`'s way beside
-/// `anchor` inside `bounds`, or hanging `below` its control: whole when it fits, else cut so its
-/// rows scroll (`menus::keys::fitted_height`). Rectangles have y increasing upwards.
+/// `anchor` inside `bounds`, on the side it `opens`: whole when it fits, else cut so its rows
+/// scroll (`menus::keys::fitted_height`). Rectangles have y increasing upwards.
 #[no_mangle]
 pub extern "C" fn nr_menu_fitted_height(
     anchor: NrRect,
     height: f64,
     bounds: NrRect,
-    below: bool,
+    opens: crate::menus::keys::Opens,
 ) -> f64 {
-    crate::menus::keys::fitted_height(keys_rect(anchor), height, keys_rect(bounds), below)
+    crate::menus::keys::fitted_height(keys_rect(anchor), height, keys_rect(bounds), opens)
 }
 
 /// `rect` as the menu keys' placement reads it.

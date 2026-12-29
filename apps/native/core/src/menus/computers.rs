@@ -1,7 +1,7 @@
-//! The menu of the title bar's computer switcher (ADR-0032): this computer, then each one it
-//! paired with, the one whose drive the window shows ticked. Under a computer's name is what
-//! stands in its way, or that a session there waits for the person. With no other computer there
-//! is no switcher (`menu`).
+//! The menu of the computers, at the sidebar's foot (ADR-0032, `window::foot`): this computer, then
+//! each one it paired with, the one whose drive the window shows ticked. Under a computer's name is
+//! what stands in its way, or that a session there waits for the person. With no other computer it
+//! is empty, and the foot opens the app's menu instead.
 
 use super::{Entry, Menu, Shortcut};
 use crate::glyph::Glyph;
@@ -14,7 +14,7 @@ const COMPUTER_ENTRY: &str = "computer:";
 /// The id prefix of the hidden entries whose keys show a computer: ⌘1 for this one, ⌘2 for the
 /// next in the menu, and so on, as Slack's choose a workspace. The digit follows it.
 const KEYS_ENTRY: &str = "show-computer-";
-/// What the switcher is called.
+/// What the name at the sidebar's foot is called.
 pub const COMPUTER: &str = "Computer";
 
 /// The computer that entry `id` shows: the key of another, or `Some(None)` for this one.
@@ -68,7 +68,7 @@ fn says(computer: &Seen, language: &str) -> String {
     }
 }
 
-/// What the switcher calls `computer` while the window shows its drive: after its name is what
+/// What the sidebar's foot calls `computer` while the window shows its drive: after its name is what
 /// stands in the way, since what is shown is then as it last was.
 pub fn title(computer: &Seen, language: &str) -> String {
     let stands = match computer.standing {

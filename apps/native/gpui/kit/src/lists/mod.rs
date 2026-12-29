@@ -31,6 +31,7 @@ use gpui::{
     MouseDownEvent, Pixels, Window, actions, px,
 };
 use northroom_core::ffi::{NrFileKind, NrFileRow, nr_terminal_look};
+use northroom_core::list::{BAR_LEFT, BAR_RIGHT};
 use northroom_core::window::ffi::{NrRows, nr_rows_selected};
 use std::rc::Rc;
 
@@ -184,18 +185,14 @@ pub fn selected() -> Vec<usize> {
     rows_of(&nr_rows_selected())
 }
 
-/// How far a row's bar starts from the row's left, and how much narrower than the row it is.
-const BAR_LEFT: f32 = 4.0;
-const BAR_SHORT: f32 = 9.0;
-
 /// The bar of the row at `row`, the selection's or the hover's: a little in from the row's
 /// sides, with half the `gap` to the next row's bar above it and half below, so the bars of two
 /// rows next to each other never touch.
 pub fn bar_of(row: Bounds<Pixels>, gap: f32) -> Bounds<Pixels> {
     frame(
-        f32::from(row.origin.x) + BAR_LEFT,
+        f32::from(row.origin.x) + BAR_LEFT as f32,
         f32::from(row.origin.y) + gap / 2.0,
-        f32::from(row.size.width) - BAR_SHORT,
+        f32::from(row.size.width) - (BAR_LEFT + BAR_RIGHT) as f32,
         f32::from(row.size.height) - gap,
     )
 }

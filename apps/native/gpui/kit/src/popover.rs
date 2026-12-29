@@ -16,6 +16,7 @@ use gpui::{
 };
 use northroom_core::ffi::{NrMotion, NrRect};
 use northroom_core::menus::ffi::{nr_menu_fitted_height, nr_menu_place};
+use northroom_core::menus::keys::Opens;
 
 /// Layer order, lowest first. Menus sit over notices and dialogs because a dialog's select opens
 /// a menu; tooltips sit over everything.
@@ -55,14 +56,14 @@ pub struct Placed {
     pub origin: Point<Pixels>,
 }
 
-/// Places a `width` × `height` popover `gap` away from `anchor` (window points), or hanging
-/// `below` its control, inside the window and snapped to device pixels (`nr_menu_place`).
+/// Places a `width` × `height` popover `gap` away from `anchor` (window points), on the side it
+/// `opens`, inside the window and snapped to device pixels (`nr_menu_place`).
 pub fn place(
     anchor: Bounds<Pixels>,
     width: f32,
     height: f32,
     gap: f64,
-    below: bool,
+    opens: Opens,
     window: &Window,
 ) -> Placed {
     let view = window.viewport_size();
@@ -78,7 +79,7 @@ pub fn place(
             height: view_height,
         },
         gap,
-        below,
+        opens,
         f64::from(window.scale_factor()),
     );
     let slide = number(NrMotion::Slide) as f32;
@@ -101,7 +102,7 @@ pub fn place(
 /// The height, in whole points, that a scrolling popover `height` tall is drawn at when placed
 /// by `place`: whole when it fits in the window, else cut so it scrolls there
 /// (`nr_menu_fitted_height`).
-pub fn fitted_height(anchor: Bounds<Pixels>, height: f32, below: bool, window: &Window) -> f32 {
+pub fn fitted_height(anchor: Bounds<Pixels>, height: f32, opens: Opens, window: &Window) -> f32 {
     let view = window.viewport_size();
     let (view_width, view_height) = (f64::from(view.width), f64::from(view.height));
     let fitted = nr_menu_fitted_height(
@@ -113,7 +114,7 @@ pub fn fitted_height(anchor: Bounds<Pixels>, height: f32, below: bool, window: &
             width: view_width,
             height: view_height,
         },
-        below,
+        opens,
     );
     fitted.floor() as f32
 }

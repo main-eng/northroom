@@ -15,7 +15,7 @@ use kit::dialog::{Dialogs, Done};
 use kit::lists::palette::{self, Palette};
 use kit::lists::rename::Said;
 use kit::look::{Closed, Look};
-use kit::menu::{Again, Menus, Run};
+use kit::menu::{Again, Menus, Opens, Run};
 use kit::nr::*;
 use kit::text_menu::Told;
 use kit::toast::Toasts;
@@ -86,7 +86,7 @@ impl Overlay {
         views
     }
 
-    /// Opens the core's menu `which` at `at` (below a control when `below`), built by `again`.
+    /// Opens the core's menu `which` at `at`, on the side it `opens`, built by `again`.
     /// Entries run through the core. A folder's menu (`folder`) handles Open and Import itself,
     /// and Share anchors the share sheet where the menu opened.
     #[allow(clippy::too_many_arguments)]
@@ -95,7 +95,7 @@ impl Overlay {
         which: NrMenu,
         again: Again,
         at: Point<Pixels>,
-        below: bool,
+        opens: Opens,
         folder: Option<Folder>,
         window: &mut Window,
         cx: &mut Context<Workspace>,
@@ -136,12 +136,10 @@ impl Overlay {
                 effects::carry_out(workspace, said, window, cx)
             });
         });
-        self.menus.update(cx, |menus, cx| {
-            if below {
-                menus.open_below(menu, at, run, again, window, cx);
-            } else {
-                menus.open_context(menu, at, run, again, window, cx);
-            }
+        self.menus.update(cx, |menus, cx| match opens {
+            Opens::Below => menus.open_below(menu, at, run, again, window, cx),
+            Opens::Above => menus.open_above(menu, at, run, again, window, cx),
+            Opens::Beside => menus.open_context(menu, at, run, again, window, cx),
         });
     }
 
