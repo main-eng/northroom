@@ -10,6 +10,8 @@
 //! takes key focus while a menu is open and returns it on close. A menu over text leaves the focus
 //! in the text and hears the keys before it (`open_over_text`).
 
+mod slide;
+
 use crate::core::{c, contains, rect};
 use crate::icons::{self, Glyph};
 use crate::menu_model::{Check, Entry, Kind, Menu, Slide};
@@ -31,6 +33,7 @@ use northroom_core::menus::ffi::{
     nr_menu_hover, nr_menu_key, nr_menu_layout, nr_menu_light, nr_menu_replacing_y,
     nr_menu_revealed, nr_menu_stays_lit,
 };
+use northroom_core::menus::glide::Glide;
 use northroom_core::menus::layout;
 use std::ffi::CString;
 use std::rc::Rc;
@@ -68,6 +71,8 @@ struct Row {
     entry: usize,
     kind: NrMenuRowKind,
     place: Place,
+    /// How the handle of one that is slid along a scale moves.
+    glide: Option<Glide>,
 }
 
 impl Row {
@@ -112,6 +117,11 @@ fn texts_of(entry: &Entry, kind: NrMenuRowKind) -> [CString; 4] {
     let slides = entry.slide.iter().flat_map(Slide::names);
     let slides = slides.collect::<Vec<_>>().join("\n");
     [c(title), c(shortcut), c(detail), c(&slides)]
+}
+
+/// The handle of `slide`, at rest where it is.
+fn gliding(slide: &Slide) -> Glide {
+    Glide::new(slide.steps.len(), slide.at)
 }
 
 fn lay_out(menu: &Menu) -> Laid {
@@ -172,9 +182,10 @@ fn lay_out(menu: &Menu) -> Laid {
         .iter()
         .zip(kinds)
         .zip(places)
-        .map(|((&(index, _), kind), place)| Row {
+        .map(|((&(index, entry), kind), place)| Row {
             entry: index,
             kind,
+            glide: entry.slide.as_ref().map(gliding),
             place: Place {
                 frame: rect(&place.frame),
                 selectable: place.selectable,
@@ -344,28 +355,61 @@ impl Panel {
             .collect()
     }
 
-    /// The step of row `index`'s scale nearest window point `at`, when the row has one and `at` is
-    /// on it, or, as the handle is `dragged`, anywhere.
-    fn step_at(&self, index: usize, at: Point<Pixels>, dragged: bool) -> Option<usize> {
-        let slide = self.entry(index).slide.as_ref()?;
-        let row = self.row_frame(index);
-        let track = Bounds {
-            origin: point(
-                self.at.x + self.rows[index].place.track.origin.x,
-                row.origin.y,
-            ),
-            size: self.rows[index].place.track.size,
-        };
+    /// The scale of row `index` in the window, after scrolling.
+    fn track(&self, index: usize) -> Bounds<Pixels> {
+        let down = f32::from(self.at.y) - self.offset;
+        let track = self.rows[index].place.track;
+        crate::core::offset(track, f32::from(self.at.x), down)
+    }
+
+    /// Whether window point `at` is on the scale of row `index`, or as near above or below it as the
+    /// handle it is held by reaches.
+    fn on_scale(&self, index: usize, at: Point<Pixels>) -> bool {
+        const NEAR: f32 = 4.0;
+        let track = crate::core::inset(self.track(index), -NEAR, -NEAR);
+        self.entry(index).slide.is_some() && contains(&track, at)
+    }
+
+    /// The handle of row `index` is held and the pointer at window point `at`: it goes with it, and
+    /// the row is at the step nearest it.
+    fn pull(&mut self, index: usize, at: Point<Pixels>) {
+        let track = self.track(index);
         let across = (f64::from(track.origin.x), f64::from(track.size.width));
-        (dragged || contains(&track, at))
-            .then(|| layout::step_at(across, slide.steps.len(), f64::from(at.x)))
+        let Some(slide) = &self.entry(index).slide else {
+            return;
+        };
+        let step = layout::step_at(across, slide.steps.len(), f64::from(at.x));
+        self.slide(index, step);
+        if let Some(glide) = &mut self.rows[index].glide {
+            glide.hold(Some(layout::along(across, f64::from(at.x))));
+        }
     }
 
     /// Slides row `index` to `step`. True when that is another than it was at.
     fn slide(&mut self, index: usize, step: usize) -> bool {
-        let entry = self.rows[index].entry;
-        let slide = self.menu.entries[entry].slide.as_mut();
+        let row = &mut self.rows[index];
+        if let Some(glide) = &mut row.glide {
+            glide.goes(step);
+        }
+        let slide = self.menu.entries[row.entry].slide.as_mut();
         slide.is_some_and(|slide| slide.at.replace(step) != Some(step))
+    }
+
+    /// `rows` of `menu`, which is drawn in place of this one: the handle of a scale that is in both
+    /// goes on from where it is.
+    fn go_on_in(&self, menu: &Menu, rows: &mut [Row]) {
+        for row in rows {
+            let now = &menu.entries[row.entry];
+            let was = self.rows.iter().find(|row| {
+                let was = &self.menu.entries[row.entry];
+                was.title == now.title && steps_of(was) == steps_of(now)
+            });
+            let to = now.slide.as_ref().and_then(|slide| slide.at);
+            let (Some(glide), Some(to)) = (was.and_then(|was| was.glide.clone()), to) else {
+                continue;
+            };
+            row.glide.insert(glide).goes(to);
+        }
     }
 
     /// The pointer left the panel. A row whose submenu is open stays lit while the pointer is in
@@ -378,6 +422,11 @@ impl Panel {
         }
         self.lit = None;
     }
+}
+
+/// The steps of an entry that is slid.
+fn steps_of(entry: &Entry) -> Option<&[(String, String)]> {
+    entry.slide.as_ref().map(|slide| slide.steps.as_slice())
 }
 
 /// A row whose handle the pointer holds: how deep its menu is, which row it is, and the step it was
@@ -716,12 +765,15 @@ impl Menus {
     /// The handle `held` was let go, or a key stepped it: runs the step it is at now, when that is
     /// not the one it came from. The menu stays open, with the row as the person left it.
     fn slid(&mut self, held: Held, window: &mut Window, cx: &mut Context<Self>) {
-        let entry = self
-            .panels
-            .get(held.depth)
-            .map(|panel| panel.entry(held.index));
-        let slide = entry.and_then(|entry| Some((entry, entry.slide.as_ref()?)));
-        let Some((entry, slide)) = slide.filter(|(_, slide)| slide.at != held.from) else {
+        let Some(panel) = self.panels.get_mut(held.depth) else {
+            return;
+        };
+        if let Some(glide) = &mut panel.rows[held.index].glide {
+            glide.hold(None);
+        }
+        let entry = panel.entry(held.index);
+        let slide = entry.slide.as_ref();
+        let Some(slide) = slide.filter(|slide| slide.at != held.from) else {
             return;
         };
         let step = slide.at.and_then(|at| slide.steps.get(at));
@@ -764,12 +816,11 @@ impl Menus {
         };
         let panel = &mut self.panels[depth];
         let found = panel.index_at(at);
-        let step = found.and_then(|index| Some((index, panel.step_at(index, at, false)?)));
-        let Some((index, step)) = step else {
+        let Some(index) = found.filter(|&index| panel.on_scale(index, at)) else {
             return false;
         };
         let from = panel.entry(index).slide.as_ref().and_then(|slide| slide.at);
-        panel.slide(index, step);
+        panel.pull(index, at);
         panel.lit = Some(index);
         self.held = Some(Held { depth, index, from });
         true
@@ -781,7 +832,13 @@ impl Menus {
         let Some(old) = self.panels.pop() else {
             return;
         };
-        let laid = lay_out(&menu);
+        let mut laid = lay_out(&menu);
+        old.go_on_in(&menu, &mut laid.rows);
+        let depth = self.panels.len();
+        self.held = self.held.filter(|held| {
+            let row = laid.rows.get(held.index);
+            held.depth != depth || row.is_some_and(|row| row.glide.is_some())
+        });
         let view_height = f64::from(window.viewport_size().height);
         let top = view_height - f64::from(old.at.y);
         let corner = Bounds {
@@ -846,12 +903,8 @@ impl Menus {
 
     fn mouse_move(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Held { depth, index, .. }) = self.held {
-            let panel = self.panels.get_mut(depth);
-            let moved = panel.is_some_and(|panel| {
-                let step = panel.step_at(index, at, true);
-                step.is_some_and(|step| panel.slide(index, step))
-            });
-            if moved {
+            if let Some(panel) = self.panels.get_mut(depth) {
+                panel.pull(index, at);
                 cx.notify();
             }
             return;
@@ -1058,6 +1111,8 @@ impl Menus {
             .iter()
             .chain(&self.leaving)
             .any(|panel| panel.motion.as_ref().is_some_and(Move::runs));
+        let rows = self.panels.iter_mut().flat_map(|panel| &mut panel.rows);
+        slide::go_on(rows.filter_map(|row| row.glide.as_mut()), window, cx);
         for panel in self.leaving.iter().chain(&self.panels) {
             draw_panel(panel, window, cx);
         }
@@ -1252,7 +1307,9 @@ impl RowPainter<'_> {
         }
         let enabled = row.is_label() || entry.enabled;
         let fade = if enabled { 1.0 } else { 0.5 };
-        if self.panel.lit == Some(index) {
+        let is_lit = self.panel.lit == Some(index);
+        // A scale says so itself.
+        if is_lit && entry.slide.is_none() {
             self.draw_light(window, entry, place.frame);
         }
         let drawn = DrawnRow {
@@ -1266,8 +1323,9 @@ impl RowPainter<'_> {
         match row.kind {
             NrMenuRowKind::Item => {
                 self.draw_item_marks(window, cx, &drawn);
+                self.draw_slide(window, cx, &drawn, is_lit);
                 self.draw_title(window, cx, &drawn);
-                if self.panel.lit == Some(index) && !entry.ends.is_empty() {
+                if is_lit && !entry.ends.is_empty() {
                     self.draw_end(window, cx, place.frame);
                 }
             }
@@ -1368,46 +1426,6 @@ impl RowPainter<'_> {
             );
         }
         self.draw_keys(window, cx, drawn);
-        if let Some(slide) = &entry.slide {
-            self.draw_slide(window, cx, slide, drawn);
-        }
-    }
-
-    /// The scale of a row that is slid, as the slider in Settings is drawn, with a dot for each step
-    /// that is further on; and what it is at, muted, at the row's far edge. At no step it has no
-    /// handle.
-    fn draw_slide(&self, window: &mut Window, cx: &mut App, slide: &Slide, drawn: &DrawnRow) {
-        const LINE: f32 = 4.0;
-        const DOT: f32 = 2.0;
-        let place = &drawn.place;
-        let (left, wide) = (
-            f32::from(place.track.origin.x),
-            f32::from(place.track.size.width),
-        );
-        let middle = f32::from(place.track.center().y);
-        let x_of = |at| {
-            let scale = (f64::from(left), f64::from(wide));
-            layout::step_x(scale, slide.steps.len(), at) as f32
-        };
-        let line = |to: f32| crate::core::frame(left, middle - LINE / 2.0, to - left, LINE);
-        let round = |x: f32, across: f32| {
-            crate::core::frame(x - across / 2.0, middle - across / 2.0, across, across)
-        };
-        let rail = mixed(Token::Foreground, 0.16);
-        self.fill(window, line(left + wide), rail, LINE / 2.0);
-        for further in slide.at.map_or(0, |at| at + 1)..slide.steps.len() {
-            self.fill(window, round(x_of(further), DOT), self.muted, DOT / 2.0);
-        }
-        if let Some(at) = slide.at {
-            let handle = layout::HANDLE as f32;
-            self.fill(window, line(x_of(at)), drawn.ink, LINE / 2.0);
-            self.fill(window, round(x_of(at), handle), drawn.ink, handle / 2.0);
-        }
-        let now = slide.now();
-        let mut end = place.keys;
-        let spare = end.size.width - px(crate::text::width(now, place.keys_face));
-        end.origin.x += spare.max(px(0.0));
-        self.draw_words(window, cx, now, place.keys_face, self.muted, end);
     }
 
     /// The row's shortcut at its far edge, if any.
@@ -1428,8 +1446,10 @@ impl RowPainter<'_> {
 
     /// An item's or label's title.
     fn draw_title(&self, window: &mut Window, cx: &mut App, drawn: &DrawnRow) {
-        // Quiet labels (the page's block menu) use the muted colour.
-        let quiet = drawn.row.is_label() && self.panel.menu.quiet_labels;
+        // Quiet labels (the page's block menu) use the muted colour, and so does what a scale is
+        // of, beside what it is at.
+        let is_quiet_label = drawn.row.is_label() && self.panel.menu.quiet_labels;
+        let quiet = is_quiet_label || drawn.entry.slide.is_some();
         let ink = if quiet { self.muted } else { drawn.ink };
         let place = &drawn.place;
         self.draw_words(
@@ -1524,6 +1544,121 @@ mod tests {
         assert!(!opens_with(Some(opened), point(px(410.0), px(740.0))));
         // Pressed again since, the release is that press's.
         assert!(!opens_with(None, opened));
+    }
+
+    /// A menu of two rows, the second slid along five steps and at the second.
+    fn effort(names: &str) -> Menu {
+        let steps = names
+            .chars()
+            .map(|name| (format!("to {name}"), name.into()));
+        let slide = Slide {
+            steps: steps.collect(),
+            at: Some(1),
+            off: String::new(),
+        };
+        let rows = vec![
+            Entry::item("model", "Model"),
+            Entry::sliding("Effort", slide),
+        ];
+        Menu::new("", rows)
+    }
+
+    #[gpui::test]
+    fn a_scale_follows_the_pointer_and_sets_its_step_once_as_it_is_let_go(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::cell::RefCell;
+        crate::nr::nr_app_start();
+        cx.update(|cx| crate::text::install(cx.text_system().clone()));
+        let ran = Rc::new(RefCell::new(Vec::new()));
+        let runs = ran.clone();
+        let (menus, cx) = cx.add_window_view(|_, cx| Menus::new(cx));
+        cx.update(|window, cx| {
+            let run: Run = Rc::new(move |entry, _, _| runs.borrow_mut().push(entry.id.clone()));
+            let again: Again = Rc::new(|_| effort("abcde"));
+            menus.update(cx, |menus, cx| {
+                menus.open_below(effort("abcde"), Point::default(), run, again, window, cx);
+            });
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let at = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let panel = &menus.read(cx).panels[0];
+                panel.entry(1).slide.as_ref().and_then(|slide| slide.at)
+            })
+        };
+        draw(cx);
+        let track = cx.read(|cx| menus.read(cx).panels[0].track(1));
+        let none = gpui::Modifiers::default();
+        let left = MouseButton::Left;
+        // The words over the scale are not the scale.
+        cx.simulate_click(track.origin - point(px(0.0), px(16.0)), none);
+        assert_eq!((at(cx), ran.borrow().len()), (Some(1), 0));
+        cx.simulate_mouse_down(track.center(), left, none);
+        assert_eq!(at(cx), Some(2));
+        // Held, it goes with the pointer wherever that is.
+        cx.simulate_mouse_move(
+            track.bottom_right() + point(px(90.0), px(200.0)),
+            left,
+            none,
+        );
+        draw(cx);
+        assert_eq!((at(cx), ran.borrow().len()), (Some(4), 0));
+        cx.simulate_mouse_up(
+            track.bottom_right() + point(px(90.0), px(200.0)),
+            left,
+            none,
+        );
+        cx.run_until_parked();
+        assert_eq!(*ran.borrow(), ["to e"]);
+        cx.simulate_keystrokes("left");
+        cx.run_until_parked();
+        assert_eq!(*ran.borrow(), ["to e", "to d"]);
+        assert!(cx.read(|cx| menus.read(cx).is_open()));
+        // Read again with other rows while it is held, it is held no longer.
+        cx.simulate_mouse_down(track.center(), left, none);
+        cx.update(|window, cx| {
+            menus.update(cx, |menus, cx| {
+                let short = Menu::new("", vec![Entry::item("model", "Model")]);
+                menus.replace_last(short, window, cx);
+            });
+        });
+        cx.simulate_mouse_move(track.origin, left, none);
+        cx.simulate_mouse_up(track.origin, left, none);
+        draw(cx);
+        assert_eq!(ran.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_menu_read_again_lets_the_handle_go_on_and_new_steps_start_anew() {
+        let laid = |names: &str| lay_out(&effort(names)).rows;
+        let panel = |rows| Panel {
+            serial: 0,
+            menu: effort("abcde"),
+            rows,
+            width: 0.0,
+            height: 0.0,
+            content_height: 0.0,
+            at: Point::default(),
+            slide: Point::default(),
+            origin: Point::default(),
+            motion: None,
+            lit: None,
+            offset: 0.0,
+            from_row: None,
+            pointed: false,
+            over_end: false,
+        };
+        let mut old = panel(laid("abcde"));
+        old.slide(1, 4);
+        let along = |rows: &[Row]| rows[1].glide.as_ref().map(Glide::moves);
+        for (names, goes_on) in [("abcde", true), ("abc", false)] {
+            let mut rows = laid(names);
+            old.go_on_in(&effort(names), &mut rows);
+            assert_eq!(along(&rows), Some(goes_on), "{names}");
+        }
     }
 
     #[test]

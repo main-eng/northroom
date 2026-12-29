@@ -185,6 +185,19 @@ pub struct Moves {
     pub lights: Vec<([f32; 4], [f32; 4])>,
 }
 
+/// What falls or floats in a scene, for what a shell draws of it by itself (`menus::glide`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Falls {
+    Snow,
+    Embers,
+    Petals,
+    Dust,
+    Rain,
+}
+
+/// The colour rain has there, which a scene does not name.
+const RAIN: [f32; 3] = [0.81, 0.9, 1.0];
+
 /// How far a picture follows the pointer at 1, as a share of its width.
 const PARALLAX: f32 = 0.012;
 /// How far a leaf sways at 1, as a share of the picture's width.
@@ -274,6 +287,23 @@ impl Scene {
 }
 
 impl Moves {
+    /// What falls or floats here, and its colour: what drifts, else the rain. `None` in a scene
+    /// with neither.
+    pub fn falls(&self) -> Option<(Falls, [f32; 3])> {
+        let [amount, kind, ..] = self.drift;
+        let drifts = match kind as u8 {
+            1 => Falls::Snow,
+            2 => Falls::Embers,
+            3 => Falls::Petals,
+            _ => Falls::Dust,
+        };
+        if amount > 0.0 {
+            Some((drifts, self.drift_colour))
+        } else {
+            (self.rain[0] > 0.0).then_some((Falls::Rain, RAIN))
+        }
+    }
+
     /// What moves while the day's scene passes into the `night`'s, `share` of the way: what both
     /// have goes from one to the other, and what one alone has is gone by the middle, before the
     /// other's comes.

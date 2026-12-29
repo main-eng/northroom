@@ -10,6 +10,7 @@
 pub mod app;
 pub mod computers;
 pub mod ffi;
+pub mod glide;
 mod icons;
 pub mod keys;
 pub mod layout;

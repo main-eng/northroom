@@ -2269,7 +2269,8 @@ pub struct NrMenuRowPlace {
     /// An item's second line; empty for a row without one.
     pub detail: NrRect,
     pub detail_font: crate::board::ffi::NrCardFont,
-    /// The scale the row is slid along (`menus::layout::step_x`); empty for any other row.
+    /// The scale the row is slid along, a pill as round as it is tall (`menus::layout::step_x`);
+    /// empty for any other row.
     pub track: NrRect,
 }
 
@@ -2283,7 +2284,7 @@ pub struct NrMenuLayout {
 }
 
 /// Lays out a drawn menu of `count` `items` in `style`, measuring text with the core's
-/// typesetter (`typeset`). The results are valid until the next call.
+/// typesetter (`typeset`). The results are valid until the next call on the same thread.
 ///
 /// # Safety
 /// `items` must point to `count` rows whose texts are NUL-terminated strings.
@@ -2294,7 +2295,9 @@ pub unsafe extern "C" fn nr_menu_layout(
     style: NrMenuStyle,
 ) -> NrMenuLayout {
     use crate::menus::layout::{layout, Kind, Row, Style};
-    static PLACES: Mutex<Vec<NrMenuRowPlace>> = Mutex::new(Vec::new());
+    thread_local! {
+        static PLACES: std::cell::RefCell<Vec<NrMenuRowPlace>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
     let items: &[NrMenuItem] = if items.is_null() || count == 0 {
         &[]
     } else {
@@ -2349,8 +2352,7 @@ pub unsafe extern "C" fn nr_menu_layout(
         slanted: font.slanted,
         tabular: font.tabular,
     };
-    let mut places = PLACES.relock();
-    *places = placed
+    let places: Vec<NrMenuRowPlace> = placed
         .places
         .iter()
         .map(|place| NrMenuRowPlace {
@@ -2368,13 +2370,16 @@ pub unsafe extern "C" fn nr_menu_layout(
             track: rect(place.track),
         })
         .collect();
-    NrMenuLayout {
-        width: placed.width,
-        height: placed.height,
-        content_height: placed.content_height,
-        places: places.as_ptr(),
-        count: places.len(),
-    }
+    PLACES.with_borrow_mut(|lent| {
+        *lent = places;
+        NrMenuLayout {
+            width: placed.width,
+            height: placed.height,
+            content_height: placed.content_height,
+            places: lent.as_ptr(),
+            count: lent.len(),
+        }
+    })
 }
 
 // MARK: A drawn menu's keys and place

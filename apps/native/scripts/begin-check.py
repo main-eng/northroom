@@ -242,7 +242,7 @@ def check_sends(folder, app):
         "ev:text:More,ev:wait,ev:shot:typed,ev:key:a:cmd,ev:key:delete,ev:wait,"
         f"ev:shot:emptied,ev:click:{MODEL},ev:wait,ev:shot:menu,"
         # The effort is the last row: from its first step to past its last, and one back by a key.
-        "ev:drag:918:715:1200:640,ev:wait,ev:shot:slid,ev:key:left,ev:wait,ev:shot:stepped,"
+        "ev:drag:855:701:1200:640,ev:wait,ev:shot:slid,ev:key:left,ev:wait,ev:shot:stepped,"
         "ev:key:return,ev:wait,"
         # The agent works on this until it is stopped.
         "ev:click:600:762,ev:text:steer,ev:key:return,ev:wait,ev:shot:works,"
