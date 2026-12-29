@@ -4,10 +4,12 @@
 //! environment and answered through the core (`files`). Every other request is refused with a
 //! 403 before it leaves. Below that, the whole browser's network is closed: traffic those
 //! requests do not cover (WebSockets, WebRTC) goes to a dead proxy and no name resolves. The core
-//! decides navigations, downloads and new windows. Pictures are WebView2 previews, and input goes
-//! through the browser's own protocol (`protocol`).
+//! decides navigations, downloads and new windows. What a page draws comes as frames (`frames`), a
+//! single picture is a WebView2 preview, and input goes through the browser's own protocol
+//! (`protocol`).
 
 use super::files::Files;
+use super::frames::Frames;
 use super::pages::{Said, Setup, bridge_script};
 use super::protocol::{HANDED_OVER, HANDS_OVER_DRAGS, Pointer};
 use super::{Input, Opened, WebEvent};
@@ -18,9 +20,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, COREWEBVIEW2_COLOR,
-    COREWEBVIEW2_WEB_ERROR_STATUS, COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2,
-    ICoreWebView2_4, ICoreWebView2_8, ICoreWebView2_21, ICoreWebView2Controller,
+    COREWEBVIEW2_SCROLLBAR_STYLE_FLUENT_OVERLAY, COREWEBVIEW2_WEB_ERROR_STATUS,
+    COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_4, ICoreWebView2_8,
+    ICoreWebView2_21, ICoreWebView2CompositionController, ICoreWebView2Controller,
     ICoreWebView2Controller2, ICoreWebView2Controller3, ICoreWebView2CustomSchemeRegistration,
     ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions,
     ICoreWebView2ExecuteScriptResult, ICoreWebView2WebResourceRequestedEventArgs,
@@ -29,6 +32,7 @@ use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CallDevToolsProtocolMethodCompletedHandler, CapturePreviewCompletedHandler,
     CoreWebView2CustomSchemeRegistration, CoreWebView2EnvironmentOptions,
+    CreateCoreWebView2CompositionControllerCompletedHandler,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     DevToolsProtocolEventReceivedEventHandler, DownloadStartingEventHandler,
     ExecuteScriptWithResultCompletedHandler, NavigationCompletedEventHandler,
@@ -86,6 +90,9 @@ async fn environment() -> Result<ICoreWebView2Environment, String> {
         scheme.set_has_authority_component(true);
         scheme.set_treat_as_secure(true);
         options.set_additional_browser_arguments(BROWSER_ARGUMENTS.to_owned());
+        // Thin, over the page, and there only while it scrolls or the pointer is on it, as a
+        // Mac's and WebKitGTK's are.
+        options.set_scroll_bar_style(COREWEBVIEW2_SCROLLBAR_STYLE_FLUENT_OVERLAY);
         let scheme: ICoreWebView2CustomSchemeRegistration = scheme.into();
         options.set_scheme_registrations(vec![Some(scheme)]);
     }
@@ -176,6 +183,8 @@ pub(crate) struct Engine {
     files: Rc<Files>,
     environment: ICoreWebView2Environment,
     controller: ICoreWebView2Controller,
+    /// What the page draws as it draws it; none on a Windows that can't hand it over.
+    frames: Option<Frames>,
     view: ICoreWebView2,
     window: HWND,
     handler: Rc<Handler>,
@@ -328,9 +337,16 @@ impl Engine {
         let failed = |why: String| HostError::of(setup.failure, &why);
         let environment = environment().await.map_err(failed)?;
         let window = stage_window(setup.width, setup.height).map_err(failed)?;
-        let made = Self::controller(&environment, window).await;
-        let controller = match made {
-            Ok(controller) => controller,
+        let made = match Self::drawn(&environment, window, (setup.width, setup.height)).await {
+            Ok((controller, frames)) => Ok((controller, Some(frames))),
+            Err(why) => {
+                eprintln!("html\tpages are shown by previews: {why}");
+                let made = Self::controller(&environment, window).await;
+                made.map(|controller| (controller, None))
+            }
+        };
+        let (controller, frames) = match made {
+            Ok(made) => made,
             Err(why) => {
                 // SAFETY: the window made above, on its thread.
                 let _ = unsafe { DestroyWindow(window) };
@@ -343,6 +359,7 @@ impl Engine {
             files: setup.files.clone(),
             environment,
             controller,
+            frames,
             view,
             window,
             handler: Rc::new(handler),
@@ -355,6 +372,56 @@ impl Engine {
             .await
             .map_err(|error| failed(error.message()))?;
         Ok(engine)
+    }
+
+    /// Creates a view that draws where its frames are handed over (`frames`).
+    async fn drawn(
+        environment: &ICoreWebView2Environment,
+        window: HWND,
+        size: (u32, u32),
+    ) -> Result<(ICoreWebView2Controller, Frames), String> {
+        let said = |error: windows::core::Error| error.message();
+        let newer = environment
+            .cast::<ICoreWebView2Environment10>()
+            .map_err(said)?;
+        let (resolver, made) = promise::<Result<ICoreWebView2CompositionController, String>>();
+        let once = Rc::new(Once::new(resolver));
+        let told = once.clone();
+        let handler = CreateCoreWebView2CompositionControllerCompletedHandler::create(Box::new(
+            move |result, controller| {
+                told.resolve(
+                    result
+                        .map_err(|error| error.message())
+                        .and_then(|()| controller.ok_or_else(String::new)),
+                );
+                Ok(())
+            },
+        ));
+        // SAFETY: plain WebView2 calls on the main thread with a live window and handler.
+        let asked = unsafe {
+            newer
+                .CreateCoreWebView2ControllerOptions()
+                .and_then(|options| {
+                    // A private profile keeps no state between openings.
+                    options.SetIsInPrivateModeEnabled(true)?;
+                    newer.CreateCoreWebView2CompositionControllerWithOptions(
+                        window, &options, &handler,
+                    )
+                })
+        };
+        if let Err(error) = asked {
+            once.resolve(Err(error.message()));
+        }
+        let drawing = made.await?;
+        let controller: ICoreWebView2Controller = drawing.cast().map_err(said)?;
+        match Frames::of(&drawing, size) {
+            Ok(frames) => Ok((controller, frames)),
+            Err(error) => {
+                // SAFETY: the view made above, which nothing else has.
+                let _ = unsafe { controller.Close() };
+                Err(error.message())
+            }
+        }
     }
 
     async fn controller(
@@ -758,6 +825,11 @@ impl Engine {
         }
     }
 
+    /// The page's next frame, once it drew something new (`Frames::next`).
+    pub async fn next_drawing(&self) -> Option<super::Drawing> {
+        self.frames.as_ref()?.next().await
+    }
+
     /// Snapshots what the view last drew, at one pixel per CSS pixel.
     pub fn snapshot(&self) -> Promise<Result<Picture, String>> {
         let (resolver, answer) = promise();
@@ -789,6 +861,9 @@ impl Engine {
     }
 
     pub fn resize(&self, width: u32, height: u32) {
+        if let Some(frames) = &self.frames {
+            frames.resize((width, height));
+        }
         // SAFETY: plain Win32 and WebView2 calls on the main thread.
         unsafe {
             let _ = SetWindowPos(

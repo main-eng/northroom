@@ -29,7 +29,7 @@ pub mod run;
 pub use core::HostError;
 pub use host::HtmlPage;
 #[cfg(not(target_os = "macos"))]
-pub use host::{Button, Input, Modifiers};
+pub use host::{Button, Drawing, Input, Modifiers};
 #[cfg(target_os = "macos")]
 pub use host::{SEAL_PROBE, Shown, TabEvent, WebTab};
 pub use picture::Picture;

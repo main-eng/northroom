@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 
 /// Whether this system shows web tabs. On a Mac the web view is a real view in the window
 /// (`kit::hosted`). On Windows and Linux a live page is drawn as pictures of an offscreen web
-/// view, about 30 a second, with input passed to it: enough for an agent's page, not for
-/// browsing. There an address opens in the system's browser, as before.
+/// view, on Linux about 30 a second, with input passed to it: enough for an agent's page, not
+/// for browsing. There an address opens in the system's browser, as before.
 pub const TABS: bool = cfg!(target_os = "macos");
 
 /// The website data store every web tab shares (WebKit's `dataStoreForIdentifier:`): its

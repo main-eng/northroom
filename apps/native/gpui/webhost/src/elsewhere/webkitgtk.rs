@@ -401,6 +401,11 @@ impl Engine {
         self.clear.set(clear);
     }
 
+    /// WebKitGTK does not say when a page drew: it is asked for pictures (`snapshot`).
+    pub async fn next_drawing(&self) -> Option<super::Drawing> {
+        None
+    }
+
     /// Snapshots what the view last drew, at one pixel per CSS pixel.
     pub fn snapshot(&self) -> Promise<Result<Picture, String>> {
         let (resolver, answer) = promise();

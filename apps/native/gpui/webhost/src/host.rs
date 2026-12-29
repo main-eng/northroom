@@ -7,4 +7,4 @@
 pub use crate::mac::{HtmlPage, SEAL_PROBE, Said, Shown, TabEvent, WebTab, decode, png};
 
 #[cfg(not(target_os = "macos"))]
-pub use crate::elsewhere::{Button, HtmlPage, Input, Modifiers, Said, decode, png};
+pub use crate::elsewhere::{Button, Drawing, HtmlPage, Input, Modifiers, Said, decode, png};

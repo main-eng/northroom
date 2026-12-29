@@ -273,7 +273,7 @@ impl Html {
                 let _ = html.update(cx, |html, cx| {
                     html.scrolled.settled.set(true);
                     #[cfg(not(target_os = "macos"))]
-                    html.drawn.shown.loaded.set(true);
+                    html.drawn.shown.load();
                     cx.notify();
                 });
             }));
@@ -869,7 +869,7 @@ impl Screen for Html {
             self.scrolled.settled.set(false);
             self.opening = None;
             #[cfg(not(target_os = "macos"))]
-            self.drawn.shown.loaded.set(false);
+            self.drawn.shown.reload();
             self.page.reload();
         } else if self.page.data_changed() {
             let page = self.page.clone();
@@ -1013,23 +1013,28 @@ fn probe_step(_: &Step, _: &mut Pointer, window: &mut Window, cx: &mut App) -> A
 }
 
 /// Off macOS a live page is a web view in an offscreen window (`webhost`). The view draws
-/// snapshots of it, frequently while the person interacts and occasionally otherwise, and
-/// forwards presses, drags, scrolls and keys.
+/// pictures of it and forwards presses, drags, scrolls and keys. On Windows each is a frame the
+/// page drew, as it draws it; on Linux it is asked for one, frequently while the person interacts
+/// and occasionally otherwise. A page out of sight has none taken.
 #[cfg(not(target_os = "macos"))]
 pub mod drawn {
     use crate::screens::{on_bubble, on_bubble_over};
+    use futures::FutureExt;
     use gpui::{
         App, AsyncApp, Bounds, Context, Hitbox, KeyDownEvent, KeyUpEvent, MouseButton,
         MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderImage, ScrollEvent, Task,
         WeakEntity, Window,
     };
     use std::cell::{Cell, RefCell};
+    use std::future::poll_fn;
     use std::rc::Rc;
     use std::sync::Arc;
+    use std::task::{Poll, Waker};
     use std::time::Duration;
-    use webhost::{Button, HtmlPage, Input, Modifiers};
+    use webhost::{Button, Drawing, HtmlPage, Input, Modifiers};
 
-    /// Snapshot interval while the person interacts with the page, and otherwise.
+    /// Snapshot interval while the person interacts with the page, and otherwise, where the page
+    /// does not say when it drew.
     const BUSY: Duration = Duration::from_millis(33);
     const IDLE: Duration = Duration::from_millis(250);
     /// How long after the last press or key snapshots stay frequent.
@@ -1038,7 +1043,7 @@ pub mod drawn {
     pub struct Shown {
         pub page: Rc<HtmlPage>,
         image: RefCell<Option<Arc<RenderImage>>>,
-        pub(super) loaded: Cell<bool>,
+        loaded: Cell<bool>,
         pub(super) ready: Cell<bool>,
         /// Snapshots stay frequent until this time (motion clock seconds).
         busy_until: Cell<f64>,
@@ -1051,6 +1056,10 @@ pub mod drawn {
         frame: Cell<Bounds<Pixels>>,
         /// Whether the snapshot kept now was drawn, and so has a place in the window's atlas.
         painted: Cell<bool>,
+        /// Whether the page was in the window since its last snapshot was taken, and who waits
+        /// for that.
+        seen: Cell<bool>,
+        waits: RefCell<Option<Waker>>,
         /// Snapshots drawn and since replaced, whose atlas slots the next paint frees: a
         /// pinned page is in sight for as long as the window is, and nothing else frees them.
         retired: RefCell<Vec<Arc<RenderImage>>>,
@@ -1088,6 +1097,8 @@ pub mod drawn {
                 right_pressed: Cell::new(None),
                 frame: Cell::new(Bounds::default()),
                 painted: Cell::new(false),
+                seen: Cell::new(false),
+                waits: RefCell::default(),
                 retired: RefCell::default(),
             });
             let kept = shown.clone();
@@ -1114,6 +1125,7 @@ pub mod drawn {
             window: &mut Window,
         ) {
             self.shown.frame.set(frame);
+            self.shown.see();
             self.shown.page.resize(
                 f32::from(frame.size.width).round() as u32,
                 f32::from(frame.size.height).round() as u32,
@@ -1129,29 +1141,94 @@ pub mod drawn {
         }
     }
 
-    /// Takes snapshots of the page, redrawing `view` after each, while the view lives.
+    /// Takes snapshots of the page while it is in sight, redrawing `view` after each, while the
+    /// view lives.
     async fn keep_pictures<T: 'static>(shown: &Shown, view: WeakEntity<T>, cx: &mut AsyncApp) {
         loop {
-            if shown.loaded.get()
-                && let Ok(picture) = shown.page.picture().await
-                && let Some(image) = image(picture)
-            {
-                shown.keep(image);
-                shown.ready.set(true);
-                if view.update(cx, |_, cx| cx.notify()).is_err() {
-                    return;
-                }
-            }
-            cx.background_executor()
-                .timer(shown.picture_interval())
-                .await;
-            if view.upgrade().is_none() {
+            shown.in_sight().await;
+            let Some(image) = shown.next_image(cx).await else {
+                // Nothing redraws the window for a picture that could not be read.
+                shown.see();
+                cx.background_executor().timer(IDLE).await;
+                continue;
+            };
+            shown.keep(image);
+            shown.ready.set(true);
+            if view.update(cx, |_, cx| cx.notify()).is_err() {
                 return;
             }
         }
     }
 
     impl Shown {
+        /// The page loads again: it shows as it was until it has.
+        pub(super) fn reload(&self) {
+            self.loaded.set(false);
+        }
+
+        /// The page has loaded and drawn itself: it has something to show.
+        pub(super) fn load(&self) {
+            self.loaded.set(true);
+            self.wake();
+        }
+
+        /// The page is in the window: its next snapshot is wanted.
+        fn see(&self) {
+            self.seen.set(true);
+            self.wake();
+        }
+
+        fn wake(&self) {
+            if let Some(waits) = self.waits.take() {
+                waits.wake();
+            }
+        }
+
+        /// Waits until the page has loaded and is in the window, which it says each time it is
+        /// drawn there.
+        async fn in_sight(&self) {
+            self.until(|| self.loaded.get() && self.seen.replace(false))
+                .await;
+        }
+
+        /// Waits until `is`, asked each time the page loads or is drawn.
+        async fn until(&self, is: impl Fn() -> bool) {
+            poll_fn(|cx| {
+                if is() {
+                    return Poll::Ready(());
+                }
+                self.waits.replace(Some(cx.waker().clone()));
+                Poll::Pending
+            })
+            .await;
+        }
+
+        /// What the page shows next, read off the main thread.
+        async fn next_image(&self, cx: &AsyncApp) -> Option<Arc<RenderImage>> {
+            let mut drawing = self.next_drawing(cx).await?;
+            if !self.loaded.get() {
+                // It loads again: what it drew meanwhile is not what it comes to, unless it drew
+                // nothing since.
+                self.until(|| self.loaded.get()).await;
+                if let Some(newer) = self.page.next_drawing().now_or_never().flatten() {
+                    drawing = newer;
+                }
+            }
+            let read = async move { drawing.picture().and_then(image) };
+            cx.background_executor().spawn(read).await
+        }
+
+        async fn next_drawing(&self, cx: &AsyncApp) -> Option<Drawing> {
+            if let Some(drawing) = self.page.next_drawing().await {
+                return Some(drawing);
+            }
+            if self.ready.get() {
+                let apart = self.picture_interval();
+                cx.background_executor().timer(apart).await;
+            }
+            self.page.picture().await.ok().map(Drawing::Picture)
+        }
+
         /// Keeps `image` as the snapshot to draw. The one it takes over from, when that was
         /// drawn, gives its place in the atlas back at the next paint.
         fn keep(&self, image: Arc<RenderImage>) {

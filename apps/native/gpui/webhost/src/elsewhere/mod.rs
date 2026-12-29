@@ -5,6 +5,8 @@
 //! user's pointer and key events (`Input`). `pictures` encodes them with the `image` crate.
 
 mod files;
+#[cfg(target_os = "windows")]
+mod frames;
 mod pages;
 mod pictures;
 #[cfg(target_os = "windows")]
@@ -46,6 +48,25 @@ impl Opened {
 impl Drop for Opened {
     fn drop(&mut self) {
         let _ = OPEN.try_with(|open| open.set(open.get().saturating_sub(1)));
+    }
+}
+
+/// What a page drew (`HtmlPage::next_drawing`), to be read on any thread.
+pub enum Drawing {
+    /// Read already.
+    Picture(crate::picture::Picture),
+    #[cfg(target_os = "windows")]
+    Frame(frames::Frame),
+}
+
+impl Drawing {
+    /// Reads it. None once the graphics card that holds it is gone.
+    pub fn picture(self) -> Option<crate::picture::Picture> {
+        match self {
+            Self::Picture(picture) => Some(picture),
+            #[cfg(target_os = "windows")]
+            Self::Frame(frame) => frame.picture().ok(),
+        }
     }
 }
 

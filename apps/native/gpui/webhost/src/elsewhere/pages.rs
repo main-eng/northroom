@@ -3,7 +3,7 @@
 
 use super::engine::Engine;
 use super::files::Files;
-use super::{Input, WebEvent};
+use super::{Drawing, Input, WebEvent};
 use crate::core::{self, HostError, HostLog};
 use crate::picture::Picture;
 use northroom_core::page::host::ffi::{
@@ -238,6 +238,14 @@ impl HtmlPage {
                 .map_err(|why| HostError::of(NR_HOST_NO_PICTURE, &why)),
             None => Err(HostError::of(NR_HOST_NOT_LOADED, "")),
         }
+    }
+
+    /// What the page shows, once it drew something since the last time: it waits for as long as
+    /// the page is still. None at once where the system does not say when a page drew, for the
+    /// caller to ask for a `picture` when it likes.
+    pub async fn next_drawing(&self) -> Option<Drawing> {
+        let engine = self.inner.engine.borrow().clone()?;
+        engine.next_drawing().await
     }
 
     /// Forwards a pointer or key event to the page.
