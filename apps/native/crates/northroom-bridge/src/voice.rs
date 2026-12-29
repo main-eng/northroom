@@ -203,6 +203,8 @@ impl Voice {
         let mut does = Vec::new();
         if self.thread != thread {
             does.extend(self.left());
+            // That its call closed is said of the conversation left, which is no longer heard.
+            self.ending = None;
             thread.clone_into(&mut self.thread);
         }
         let (account, asks_account) = self.request("account/read", json!({}));

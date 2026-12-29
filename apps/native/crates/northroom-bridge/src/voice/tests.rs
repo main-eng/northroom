@@ -212,6 +212,10 @@ fn a_call_ends_with_its_conversation_and_with_codex() {
     let over = note(json!({ "call": "c-1", "over": "" }));
     let opens = voice.opened("t-2");
     assert!(opens.contains(&over) && told(&opens).contains(&"thread/realtime/stop"));
+    // Codex says that it closed of the conversation left, and the next one has its own calls.
+    let closed = says("thread/realtime/closed", json!({ "reason": "requested" }));
+    assert_eq!(voice.heard(&closed, false), []);
+    assert_eq!(told(&voice.call("c-2", OFFER)), ["thread/realtime/start"]);
 
     let mut voice = on_a_call();
     let turn = says("turn/started", json!({ "turn": { "id": "turn-1" } }));

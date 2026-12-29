@@ -369,8 +369,8 @@ const ACTIVITY_PREFIX: &str = "northroom;activity=";
 const SESSION_PREFIX: &str = "northroom;session=";
 const SESSION_FOLDER_PREFIX: &str = "northroom;session-dir=";
 const OPENED_PREFIX: &str = "northroom;opened=";
-/// A permission the agent asks for: the tool, a semicolon, then what it would run or touch.
 const NAME_PREFIX: &str = "northroom;name=";
+/// A permission the agent asks for: the tool, a semicolon, then what it would run or touch.
 const ALLOW_PREFIX: &str = "northroom;allow=";
 const QUESTION_PREFIX: &str = "northroom;question=";
 const NOTICE_PREFIX: &str = "northroom;notice=";
