@@ -284,11 +284,11 @@ pub struct Begins {
 }
 
 impl Begins {
-    /// What a session starts with, laid out in at most `room` of the box: the model and effort,
-    /// or for an agent that is not known to have any, its name while there is another to choose.
-    /// The box names the agent itself while it is empty.
+    /// What a session starts with, laid out in at most `room` of the box: the model, or for an
+    /// agent that is not known to have any, its name while there is another to choose. The box
+    /// names the agent itself while it is empty.
     pub fn options(&self, room: f64) -> Options {
-        let mut names = Names::of(&self.takes.settings);
+        let mut names = self.names();
         if self.chooses {
             names.model = names.model.or(Some(&self.name));
         }
@@ -297,7 +297,11 @@ impl Begins {
 
     /// Whether the agent's model or effort is known.
     fn has_options(&self) -> bool {
-        Names::of(&self.takes.settings).model.is_some()
+        self.names().model.is_some()
+    }
+
+    fn names(&self) -> Names<'_> {
+        Names::of(&self.takes.settings, &self.takes.settings)
     }
 }
 
@@ -356,7 +360,8 @@ pub fn begins(picked: Option<&str>) -> Option<Begins> {
         (true, true) => key::SESSIONS_OPTIONS_BEGIN,
         (true, false) => key::SESSIONS_OPTIONS_HINT,
         (false, _) => key::SESSIONS_BEGIN_CHOOSES,
-    });
+    })
+    .replace("{set}", &options::said(&begins.takes.settings));
     Some(begins)
 }
 

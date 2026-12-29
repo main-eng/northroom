@@ -238,13 +238,13 @@ pub fn conversation_options(
     lines: Lines,
 ) -> Option<Options> {
     let row = placed(number, width, height, lines).options;
-    let laid = screen::shown(number, |shown| shown.options(row.width))?;
+    let (laid, set) = screen::shown(number, |shown| (shown.options(row.width), shown.set_to()))?;
     let hint = |which| {
         let hint = match which {
             Which::Model => crate::strings::key::SESSIONS_OPTIONS_HINT,
             Which::Mode => crate::strings::key::SESSIONS_OPTIONS_MODE,
         };
-        crate::strings::text(crate::ffi::interface_language(), hint).to_owned()
+        crate::strings::format(crate::ffi::interface_language(), hint, &[("set", &set)])
     };
     (!laid.marks.is_empty()).then(|| Options::of(laid.at(row), hint))
 }

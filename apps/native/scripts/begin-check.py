@@ -7,7 +7,8 @@ in it. A press on the agent's name in it must leave the menu open once it is let
 agent picked there must be the one that starts. With an agent that had a conversation before, a
 model picked in that menu and a command picked in the list for "/" or the plus must reach the
 session, with what was typed left alone. A file carried from the tree to a conversation must go
-with what is typed next. It needs FFmpeg and a desktop session, and keeps its pictures and logs
+with what is typed next. A session's box must name its mode only while that is not the one a new
+session opens with. It needs FFmpeg and a desktop session, and keeps its pictures and logs
 under the printed scratch directory.
 """
 
@@ -36,6 +37,8 @@ ROW = "600:655"
 OVER_LIST = (800, 300)
 # The plus at the left end of the box.
 PLUS = "422:762"
+# Where a session's box names a mode, before its model: points of the window, clear of both.
+MODE = "50:16:940:754"
 
 
 def providers():
@@ -92,6 +95,16 @@ def start(folder, app, steps):
     )
     run = ["sh", HERE / "native-run.sh", "24", folder / "app.log"]
     subprocess.run(run, env=env, check=True)
+
+
+def contrast(shot, crop):
+    """How far apart the lightest and the darkest of the points in `crop` are: next to nothing on
+    the box alone, and far with a word on it."""
+    command = ["ffmpeg", "-loglevel", "error", "-i", str(shot)]
+    command += ["-vf", f"scale=1280:800,crop={crop},format=gray"]
+    command += ["-frames:v", "1", "-f", "rawvideo", "-"]
+    points = subprocess.check_output(command)
+    return max(points) - min(points)
 
 
 def told(folder):
@@ -178,6 +191,33 @@ def check_carried(folder, app):
         raise ValueError(f"what was typed after the file was not said: {sent}")
     if "plan.md" not in json.dumps(sent[1][1:]):
         raise ValueError(f"the file carried did not go with what was typed: {sent}")
+
+
+def check_mode(folder, app):
+    """The box names the mode while Shift-Tab has set another than the one a new session opens
+    with, and not before, nor once it is that one again."""
+    module = providers()
+    module.prepare(folder, "claude", "claude-acp")
+    steps = (
+        "ev:wait,ev:wait,ev:wait,ev:click:700:762,ev:wait,ev:text:Begin,ev:key:return,"
+        "ev:wait,ev:wait,ev:wait,ev:wait,ev:click:600:762,ev:wait,ev:shot:usual,"
+        "ev:key:tab:shift,ev:wait,ev:wait,ev:shot:other,"
+        "ev:key:tab:shift,ev:wait,ev:key:tab:shift,ev:wait,ev:wait,ev:shot:again,ev:state"
+    )
+    start(folder, app, steps)
+    sets = [
+        (call["params"]["configId"], call["params"]["value"])
+        for call in told(folder)[0]
+        if call["method"] == "session/set_config_option"
+    ]
+    if sets != [("mode", "plan"), ("mode", "auto"), ("mode", "default")]:
+        raise ValueError(f"Shift-Tab did not go through the modes: {sets}")
+    names = {
+        shot: contrast(folder / f"shots/{shot}.png", MODE) > 60
+        for shot in ("usual", "other", "again")
+    }
+    if names != {"usual": False, "other": True, "again": False}:
+        raise ValueError(f"the box named the mode at the wrong time: {names}")
 
 
 def check_known(folder, app):
@@ -270,6 +310,7 @@ def main():
         ("known", lambda folder: check_known(folder, app)),
         ("draft", lambda folder: check_draft(folder, app)),
         ("carried", lambda folder: check_carried(folder, app)),
+        ("mode", lambda folder: check_mode(folder, app)),
     ]
     for name, run in checks:
         try:

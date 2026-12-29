@@ -44,7 +44,7 @@ use crate::terminal::agent::Agent;
 use crate::terminal::files::Files;
 use crate::text::typeset;
 use crate::Relock;
-use northroom_bridge::order::Order;
+use northroom_bridge::{next, order::Order};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::thread;
@@ -138,9 +138,10 @@ pub(super) struct OnScreen {
     reading: Option<Read>,
     /// What its agent offers and asks (`Reading::live`), as the reading thread last saw.
     live: Live,
-    /// What its agent is taken to open with (`history::opens_with`), which the message box names
-    /// until it is open; `None` until that is looked for.
-    before: Option<Vec<Setting>>,
+    /// What its agent's next conversation opens with (`history::opens_with`): the message box
+    /// names it until this one's agent is open, and after, what is not as that has it
+    /// (`options::Names`). `None` until that is looked for.
+    usual: Option<Vec<Setting>>,
     /// The questions it asks, as far as the person has answered them.
     answering: Answering,
     /// How many changes to parts already read (`Reading::changed_since`) the view has taken
@@ -242,7 +243,7 @@ impl OnScreen {
             held,
             reading: None,
             live: Live::default(),
-            before: None,
+            usual: None,
             answering: Answering::default(),
             changes_seen: 0,
             replaced_seen: 0,
@@ -630,12 +631,18 @@ impl OnScreen {
     /// while it asks to be signed in to first there are none.
     fn names(&self) -> (options::Names<'_>, bool) {
         let opens = options::opens(&self.live);
+        let usual = self.usual.as_deref().unwrap_or_default();
         let settings = match opens {
             false => self.live.settings.as_slice(),
-            true if self.live.asks.is_empty() => self.before.as_deref().unwrap_or_default(),
+            true if self.live.asks.is_empty() => usual,
             true => &[],
         };
-        (options::Names::of(settings), !opens)
+        (options::Names::of(settings, usual), !opens)
+    }
+
+    /// All that the agent is set to, in words (`options::said`).
+    pub fn set_to(&self) -> String {
+        options::said(&self.live.settings)
     }
 
     /// What the agent is set to, laid out in at most `room` of the message box
@@ -1743,7 +1750,8 @@ fn catch_all_up() -> bool {
                 changes_seen: shown.changes_seen,
                 replaced_seen: shown.replaced_seen,
                 opens: options::opens(&shown.live),
-                looked: shown.before.is_some(),
+                looked: shown.usual.is_some(),
+                far: shown.files.far().is_some(),
             };
             (*number, watched)
         })
@@ -1758,7 +1766,8 @@ fn catch_all_up() -> bool {
 /// One conversation on screen, as the reading thread found it: which it is, its log as far
 /// as it is found, which state of what the agent offers and asks it keeps, how many changes
 /// to parts already read it has taken in, how many times it took in that the log was replaced,
-/// whether its agent `opens`, and whether what it is taken to open with was `looked` for.
+/// whether its agent `opens`, whether what the next one opens with was `looked` for, and whether
+/// it is in another computer's session.
 struct Watched {
     held: Held,
     reading: Option<Read>,
@@ -1767,17 +1776,18 @@ struct Watched {
     replaced_seen: u64,
     opens: bool,
     looked: bool,
+    far: bool,
 }
 
 /// What the reading thread found of a conversation on screen: its log, how many times the log
 /// was replaced when that is more than the view took in, what its agent offers and asks when
-/// that changed, what that agent is taken to open with when that was looked for, the parts
+/// that changed, what that agent's next one opens with when that was looked for, the parts
 /// changed (with how many changes there have been), and whether its agent works.
 struct Found {
     reading: Option<Read>,
     replaced: Option<u64>,
     live: Option<Live>,
-    before: Option<Vec<Setting>>,
+    usual: Option<Vec<Setting>>,
     revised: (Vec<usize>, u64),
     working: bool,
 }
@@ -1793,11 +1803,8 @@ impl OnScreen {
         if let Some(live) = found.live {
             self.offered(live);
         }
-        if found.before.is_some() {
-            self.before = found.before;
-        } else if !options::opens(&self.live) {
-            // A conversation begun in this one's place opens with what was picked since.
-            self.before = None;
+        if found.usual.is_some() {
+            self.usual = found.usual;
         }
         let (revised, told) = found.revised;
         self.revised(&revised, told);
@@ -1806,6 +1813,16 @@ impl OnScreen {
         }
         now < self.lively_until
     }
+}
+
+/// What `agent`'s next conversation opens with, from what this computer's bridge `keeps_in` its
+/// folder; for a session on another computer, as that one last said.
+fn usual(keeps_in: &std::path::Path, agent: Agent, far: bool) -> Vec<Setting> {
+    let next = match far {
+        false => agent.bridged().map(|agent| next::read(keeps_in, agent)),
+        true => crate::sessions::starts::shown().map(|there| there.next_of(agent)),
+    };
+    next.map(|next| opens_with(&next)).unwrap_or_default()
 }
 
 /// Finds the log of the conversation terminal `number` shows, when it is not found yet,
@@ -1834,14 +1851,18 @@ fn catch_up(number: u64, watched: Watched) -> bool {
         revised(reading, watched.changes_seen)
     });
     let opens = live.as_ref().map_or(watched.opens, options::opens);
-    let before =
-        (opens && !watched.looked).then(|| opens_with(&keeps_in.unwrap_or_default(), held.0));
-    changed |= replaced.is_some() || live.is_some() || !revised.is_empty() || before.is_some();
+    // Looked for anew as the agent begins to open, since something else may have been picked, and
+    // once it is open, since it may be the first to say.
+    let looks = !watched.looked || opens != watched.opens;
+    let usual = keeps_in
+        .filter(|_| looks)
+        .map(|keeps_in| usual(&keeps_in, held.0, watched.far));
+    changed |= replaced.is_some() || live.is_some() || !revised.is_empty() || usual.is_some();
     let found = Found {
         reading,
         replaced,
         live,
-        before,
+        usual,
         revised: (revised, told),
         working: works(number),
     };
@@ -2569,7 +2590,7 @@ mod tests {
             reading: Some(Arc::clone(&reading)),
             replaced: replaced(&reading, shown.replaced_seen),
             live: None,
-            before: None,
+            usual: None,
             revised: (Vec::new(), 0),
             working: false,
         };
