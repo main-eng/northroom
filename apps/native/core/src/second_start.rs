@@ -35,7 +35,7 @@ const NAME_LETTERS: usize = 16;
 /// Who started the app a second time, as far as the system says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartedBy {
-    /// The person, from the program they were in: a file pressed in File Explorer.
+    /// The person, from the program they are in: a file pressed in File Explorer.
     Person,
     /// Something out of the person's sight, such as an agent or a scheduled job, or nobody knows.
     Program,
@@ -100,16 +100,51 @@ fn arrival_of(said: &str) -> Arrival {
     Arrival::File(std::path::absolute(path).unwrap_or_else(|_| path.to_owned()))
 }
 
-/// Windows lets a program bring a window forward when the person started it from the program they
-/// were in, and refuses one that runs behind their back.
+/// The person, when the program that started this one is the one they are in: its window is in
+/// front, or it is the system's own, which draws the desktop, the taskbar and the folders. What the
+/// system lets come forward says less: a program out of sight may too, when what started it might,
+/// and any may once the person has touched nothing for a while.
 #[cfg(windows)]
 fn started_by() -> StartedBy {
-    use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
-    // SAFETY: lets this program itself do what it only may if it could already.
-    match unsafe { AllowSetForegroundWindow(std::process::id()) } {
-        Ok(()) => StartedBy::Person,
-        Err(_) => StartedBy::Program,
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetShellWindow};
+    // SAFETY: each asks the system for one of its windows.
+    let theirs = unsafe { [GetForegroundWindow(), GetShellWindow()] };
+    let mut theirs = theirs.into_iter().filter_map(program_of);
+    match starter() {
+        Some(starter) if theirs.any(|program| program == starter) => StartedBy::Person,
+        _ => StartedBy::Program,
     }
+}
+
+/// The process whose window `window` is; `None` for no window.
+#[cfg(windows)]
+fn program_of(window: windows::Win32::Foundation::HWND) -> Option<u32> {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let mut process = 0;
+    // SAFETY: the system writes the number to `process`, and nothing for a window that is gone.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+    (process != 0).then_some(process)
+}
+
+/// The process that started this one.
+#[cfg(windows)]
+fn starter() -> Option<u32> {
+    use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
+    use windows::Win32::System::Threading::{GetCurrentProcess, PROCESS_BASIC_INFORMATION};
+    let mut about = PROCESS_BASIC_INFORMATION::default();
+    // SAFETY: the system writes at most the size it is told to `about`, which has it.
+    unsafe {
+        NtQueryInformationProcess(
+            GetCurrentProcess(),
+            ProcessBasicInformation,
+            (&raw mut about).cast(),
+            size_of::<PROCESS_BASIC_INFORMATION>() as u32,
+            std::ptr::null_mut(),
+        )
+    }
+    .ok()
+    .ok()?;
+    u32::try_from(about.InheritedFromUniqueProcessId).ok()
 }
 
 /// A Mac's own openings come another way, and Linux offers the app for no file, so what starts it
@@ -349,6 +384,12 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    /// What runs the tests has no window, as an agent's shell and a scheduled job have none.
+    #[test]
+    fn a_start_by_a_program_with_no_window_is_not_the_persons() {
+        assert_eq!(Handed::of(Some("a plan.md")).by, StartedBy::Program);
     }
 
     #[test]
