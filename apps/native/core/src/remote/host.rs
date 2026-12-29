@@ -825,15 +825,17 @@ mod tests {
             }
         });
         let waits = || said.recv_timeout(Duration::from_millis(50)).is_err();
+        // A busy machine takes its time to wake who waited, Windows more than 50 ms.
+        let goes_on = || said.recv_timeout(Duration::from_secs(20)).is_ok();
         let [one, other] = apps;
         assert!(waits());
         drop(one);
         assert!(waits(), "the other window is still open");
         drop(other);
-        assert!(!waits());
+        assert!(goes_on());
         assert!(waits(), "a host serves");
         drop(host);
-        assert!(!waits());
+        assert!(goes_on());
     }
 
     #[test]
