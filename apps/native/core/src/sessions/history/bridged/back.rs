@@ -168,6 +168,7 @@ fn moved(log: &mut Log, now_at: &dyn Fn(usize) -> Option<usize>) {
     log.aloud = Aloud {
         person: log.aloud.person.and_then(now_at),
         voice: log.aloud.voice.and_then(now_at),
+        writes: log.aloud.writes.and_then(now_at),
     };
     (log.thinks, log.saying, log.parted) = (None, None, true);
 }

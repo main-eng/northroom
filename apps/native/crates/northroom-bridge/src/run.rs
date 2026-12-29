@@ -449,7 +449,6 @@ impl Passing<'_> {
                     if self.client.keeps(&message) {
                         self.log.got(&message);
                     }
-                    self.voice.reads(&message);
                     self.client.heard(&message)
                 }
                 Event::Called(call) => {

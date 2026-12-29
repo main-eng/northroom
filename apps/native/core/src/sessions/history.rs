@@ -520,6 +520,8 @@ pub struct Log {
 struct Aloud {
     person: Option<usize>,
     voice: Option<usize>,
+    /// The part the agent was writing as they began to speak, which it may go on with.
+    writes: Option<usize>,
 }
 
 /// The agent is asked to go back: by which request of the bridge's, and the parts that go
@@ -563,11 +565,11 @@ impl Log {
         }
     }
 
-    /// The first part that may have more words yet: the last one, or one before it while what it
-    /// holds is being said aloud.
+    /// The first part that may have more words yet: the last one, or one before it while someone
+    /// speaks aloud.
     pub fn grows_from(&self) -> usize {
         let last = self.parts.len().saturating_sub(1);
-        let aloud = [self.aloud.person, self.aloud.voice];
+        let aloud = [self.aloud.person, self.aloud.voice, self.aloud.writes];
         aloud.into_iter().flatten().fold(last, usize::min)
     }
 

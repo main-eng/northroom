@@ -357,6 +357,9 @@ fn says(more: Option<&str>, message: Option<&str>, log: &mut Log) {
         return;
     };
     log.thinks = None;
+    if aloud::writes_on(more, message, log) {
+        return;
+    }
     // What it plans is its own part, not words to add to; nor is another message, nor words
     // after the turn ended.
     let planned = log.plans.values().any(|plan| plan + 1 == log.parts.len());
@@ -660,7 +663,7 @@ fn voiced(voice: &Value, held: &mut Held) {
             over: text("/over"),
         });
         if voice.get("over").is_some() {
-            held.log.aloud = Aloud::default();
+            (held.log.aloud.person, held.log.aloud.voice) = (None, None);
         }
     }
     held.live.revision += 1;

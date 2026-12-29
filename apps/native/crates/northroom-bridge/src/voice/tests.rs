@@ -94,97 +94,39 @@ fn whole(role: &str, words: &str) -> Value {
     says("thread/realtime/transcript/done", said)
 }
 
-/// What the adapter passes on as the agent of `conversation` writes.
-fn writes(conversation: &str) -> Value {
-    let update = json!({ "sessionUpdate": "agent_message_chunk", "content": { "text": "I" } });
-    json!({ "method": "session/update",
-        "params": { "sessionId": conversation, "update": update } })
-}
-
 #[test]
-fn what_is_said_aloud_is_written_as_it_is_said_by_both_at_once() {
-    // As Codex told of a story that was interrupted (0.180.0).
+fn what_is_said_aloud_is_written_as_codex_tells_it() {
     let mut voice = on_a_call();
-    let mut hears = |message: Value| voice.heard(&message, false);
-    let story = "On the edge of a town";
+    // As it told of an answer that was spoken over (0.180.0), then of work it did.
+    let tells = [
+        (more("assistant", " On the"), json!({ "says": " On the" })),
+        (more("user", " Stop"), json!({ "hears": " Stop" })),
+        (
+            whole("assistant", " On the edge"),
+            json!({ "said": "On the edge" }),
+        ),
+        (more("user", " .What"), json!({ "hears": " .What" })),
+        (more("user", " "), json!({ "hears": " " })),
+        (
+            whole("user", " Stop .What ?"),
+            json!({ "you": "Stop .What ?" }),
+        ),
+    ];
+    for (message, written) in tells {
+        assert_eq!(voice.heard(&message, false), [note(written)]);
+    }
+    let turn = |method: &str| says(method, json!({ "turn": { "id": "turn-1" } }));
+    assert_eq!(voice.heard(&turn("turn/started"), false), [Does::Works]);
+    assert_eq!(voice.heard(&turn("turn/completed"), false), [Does::Rests]);
+    let three = whole("assistant", " There are three.");
     assert_eq!(
-        hears(more("assistant", " On the")),
-        [note(json!({ "says": " On the" }))]
+        voice.heard(&three, false),
+        [note(json!({ "said": "There are three." }))]
     );
-    assert_eq!(
-        hears(more("user", " Stop")),
-        [note(json!({ "hears": " Stop" }))]
-    );
-    assert_eq!(
-        hears(whole("assistant", " On the edge of a town")),
-        [note(json!({ "said": story }))]
-    );
-    assert_eq!(
-        hears(more("user", ". What")),
-        [note(json!({ "hears": ". What" }))]
-    );
-    assert_eq!(
-        hears(more("assistant", " Two")),
-        [note(json!({ "says": " Two" }))]
-    );
-    // A pause in what is being said is part of it.
-    assert_eq!(hears(more("user", " ")), [note(json!({ "hears": " " }))]);
-    assert_eq!(
-        hears(whole("user", " Stop. What ?")),
-        [note(json!({ "you": "Stop. What ?" }))]
-    );
-    assert_eq!(
-        hears(whole("assistant", " Two.")),
-        [note(json!({ "said": "Two." }))]
-    );
-    // One with nothing said around it is none, and nor is the end of nothing.
-    assert_eq!(hears(more("user", " .")), []);
-    assert_eq!(hears(whole("user", " .")), []);
-    // One whose pieces never came is written whole.
-    let thanks = [note(json!({ "you": "Thanks." }))];
-    assert_eq!(hears(whole("user", " Thanks.")), thanks);
     // After the call nothing is.
     voice.hang_up("c-1");
     assert_eq!(voice.heard(&more("user", " Bye"), false), []);
     assert_eq!(voice.heard(&whole("user", " Bye"), false), []);
-}
-
-#[test]
-fn what_the_agent_wrote_is_not_written_again_as_its_voice_says_it() {
-    let mut voice = on_a_call();
-    let turn = |method: &str| says(method, json!({ "turn": { "id": "turn-1" } }));
-    voice.heard(&more("user", " How many files are here?"), false);
-    assert_eq!(voice.heard(&turn("turn/started"), false), [Does::Works]);
-    voice.heard(&whole("user", " How many files are here?"), false);
-    // Until the agent writes, the voice alone answers, and one begun is written to its end.
-    let looks = [note(json!({ "says": " I'll" }))];
-    assert_eq!(voice.heard(&more("assistant", " I'll"), false), looks);
-    voice.reads(&writes("another"));
-    voice.reads(&writes("t-1"));
-    let looks = [note(json!({ "said": "I'll look." }))];
-    assert_eq!(
-        voice.heard(&whole("assistant", " I'll look."), false),
-        looks
-    );
-    assert_eq!(voice.heard(&turn("turn/completed"), false), [Does::Rests]);
-    assert_eq!(voice.heard(&more("assistant", " There"), false), []);
-    let three = whole("assistant", " There are three.");
-    assert_eq!(voice.heard(&three, false), []);
-
-    // What the person says next, the voice answers by itself.
-    voice.heard(&more("user", " Thanks."), false);
-    assert_eq!(
-        voice.heard(&more("assistant", " Any"), false),
-        [note(json!({ "says": " Any" }))]
-    );
-    // What another conversation's agent writes, one that this one started, is none of it.
-    voice.heard(&whole("assistant", " Any time."), false);
-    voice.reads(&writes("another"));
-    let more = more("assistant", " Bye.");
-    assert_eq!(
-        voice.heard(&more, false),
-        [note(json!({ "says": " Bye." }))]
-    );
 }
 
 #[test]

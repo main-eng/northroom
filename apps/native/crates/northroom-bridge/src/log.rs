@@ -28,7 +28,7 @@
 //!   neither side that ended it.
 //! - `{"voice":{"hears":" Hello"}}` and `{"voice":{"says":" Hi"}}`: a few words more of what the person
 //!   is saying aloud, and of what the agent's voice is saying to them, as they come. The two may speak
-//!   at once. What the voice says that the agent wrote already is left out.
+//!   at once.
 //! - `{"voice":{"you":"…"}}` and `{"voice":{"said":"…"}}`: the whole of that, once it is said, in place of
 //!   those pieces; with nothing in it, they stay as they are.
 //! - `{"error":{"text":"…","code":-32000}}`: something failed, in the agent's or the system's

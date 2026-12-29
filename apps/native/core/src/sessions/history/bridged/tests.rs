@@ -286,7 +286,7 @@ fn what_is_said_aloud_grows_word_by_word_for_both_at_once() {
     log.note(&voice(json!({ "says": " of" })));
     log.note(&voice(json!({ "hears": " .What" })));
     reading.catch_up();
-    let both = [said_part("On the edge of"), you("Stop. What")];
+    let both = [said_part("On the edge of"), you("Stop .What")];
     assert_eq!(reading.parts(), both);
     assert_eq!(reading.log().grows_from(), 0);
     let (changed, seen) = reading.changed_since(seen);
@@ -294,6 +294,7 @@ fn what_is_said_aloud_grows_word_by_word_for_both_at_once() {
 
     // What each said whole stands in place of the pieces, and what is said next is a part of its own.
     log.note(&voice(json!({ "said": "On the edge of a town" })));
+    log.note(&voice(json!({ "says": " " })));
     log.note(&voice(json!({ "says": " Four." })));
     log.note(&voice(json!({ "you": "" })));
     log.note(&voice(json!({ "said": "Four." })));
@@ -301,7 +302,7 @@ fn what_is_said_aloud_grows_word_by_word_for_both_at_once() {
     reading.catch_up();
     let all = [
         said_part("On the edge of a town"),
-        you("Stop. What"),
+        you("Stop .What"),
         said_part("Four."),
         said_part("Done."),
     ];
@@ -315,6 +316,37 @@ fn what_is_said_aloud_grows_word_by_word_for_both_at_once() {
     log.note(&voice(json!({ "hears": " Hello" })));
     reading.catch_up();
     assert_eq!(reading.parts()[4..], [you("And"), you("Hello")]);
+}
+
+#[test]
+fn what_the_agent_writes_stays_whole_while_someone_speaks() {
+    let (folder, mut log) = kept();
+    let voice = |note: Value| json!({ "voice": note });
+    let writes = |text: &str, message: &str| {
+        update(
+            json!({ "sessionUpdate": "agent_message_chunk", "messageId": message,
+            "content": { "type": "text", "text": text } }),
+        )
+    };
+    log.got(&writes("There are", "m1"));
+    log.note(&voice(json!({ "hears": " Thanks" })));
+    log.got(&writes(" three", "m1"));
+    log.note(&voice(json!({ "says": " Any" })));
+    log.got(&writes(" files.", "m1"));
+    let mut reading = reading(&folder);
+    assert_eq!(reading.log().grows_from(), 0);
+    log.note(&voice(json!({ "you": "Thanks." })));
+    log.note(&voice(json!({ "said": "Any time." })));
+    log.got(&writes("Done.", "m2"));
+    reading.catch_up();
+    let all = [
+        said_part("There are three files."),
+        you("Thanks."),
+        said_part("Any time."),
+        said_part("Done."),
+    ];
+    assert_eq!(reading.parts(), all);
+    assert_eq!(reading.log().grows_from(), 3);
 }
 
 #[test]

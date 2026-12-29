@@ -136,33 +136,6 @@ struct Call {
     id: String,
     /// The number of the request that began it.
     asked: String,
-    /// The person is saying something. The voice may be at the same time.
-    hears: bool,
-    /// The voice is saying something, and whether the log says what.
-    says: Option<bool>,
-    /// The agent wrote something since the person last began to speak. What the voice says after is
-    /// that in other words.
-    wrote: bool,
-}
-
-impl Call {
-    /// Whether `words` are for the log, said by the person or by the voice. That is settled as they
-    /// begin, which they do with a word: a pause is told as a space or a full stop.
-    fn logs(&mut self, by_person: bool, words: &str) -> bool {
-        let begun = if by_person {
-            self.hears
-        } else {
-            self.says.is_some()
-        };
-        if !begun && !words.contains(char::is_alphanumeric) {
-            return false;
-        }
-        if by_person {
-            self.wrote &= std::mem::replace(&mut self.hears, true);
-            return true;
-        }
-        *self.says.get_or_insert(!self.wrote)
-    }
 }
 
 /// Whether there is a voice, while that is asked: the number of each request, and what was answered
@@ -271,9 +244,6 @@ impl Voice {
         self.call = Some(Call {
             id: id.to_owned(),
             asked,
-            hears: false,
-            says: None,
-            wrote: false,
         });
         vec![begins]
     }
@@ -391,38 +361,23 @@ impl Voice {
             .collect()
     }
 
-    /// The adapter passed on `message`. The words the agent writes in this conversation are what the
-    /// voice says next.
-    pub fn reads(&mut self, message: &Value) {
-        let params = &message["params"];
-        let writes = params["update"]["sessionUpdate"] == "agent_message_chunk";
-        if let Some(call) = self.call.as_mut().filter(|_| writes) {
-            call.wrote |= params["sessionId"] == *self.thread;
-        }
-    }
-
-    /// Someone said a few words more: each comes as it is said.
-    fn goes_on(&mut self, params: &Value) -> Option<Does> {
-        let (call, words) = (self.call.as_mut()?, params["delta"].as_str()?);
-        let by_person = params["role"] == "user";
-        let who = if by_person { "hears" } else { "says" };
-        let logs = call.logs(by_person, words);
-        logs.then(|| Does::Note(json!({ "voice": { who: words } })))
+    /// Someone said a few words more: each comes as it is said, the person's and the voice's between
+    /// one another when both speak.
+    fn goes_on(&self, params: &Value) -> Option<Does> {
+        let (who, words) = (&params["role"], params["delta"].as_str()?);
+        let who = if who == "user" { "hears" } else { "says" };
+        self.call
+            .as_ref()
+            .map(|_| Does::Note(json!({ "voice": { who: words } })))
     }
 
     /// What someone said was written down whole.
-    fn said(&mut self, params: &Value) -> Option<Does> {
-        let (call, words) = (self.call.as_mut()?, params["text"].as_str()?);
-        let by_person = params["role"] == "user";
-        let logs = call.logs(by_person, words);
-        let who = if by_person {
-            call.hears = false;
-            "you"
-        } else {
-            call.says = None;
-            "said"
-        };
-        logs.then(|| Does::Note(json!({ "voice": { who: words.trim() } })))
+    fn said(&self, params: &Value) -> Option<Does> {
+        let (who, words) = (&params["role"], params["text"].as_str()?.trim());
+        let who = if who == "user" { "you" } else { "said" };
+        self.call
+            .as_ref()
+            .map(|_| Does::Note(json!({ "voice": { who: words } })))
     }
 
     /// The call closed: the one that was being ended, else the one that is on. One that waited for
