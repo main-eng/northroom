@@ -54,7 +54,8 @@ struct HomeTests {
         #expect(page("/d/A.html", height: 5).height(holding: 40) == 120)
         #expect(page("/d/A.html", height: 32).height(holding: 400) == 460)
         #expect(page("/d/A.html", height: 23).height(holding: 512) == 512)
-        #expect(page("/d/A.html", height: 23).height(holding: 4000) == LiveWeb.widgetMost)
+        #expect(page("/d/A.html", height: 32).height(holding: 1240) == 1240)
+        #expect(page("/d/A.html", height: 23).height(holding: 40000) == LiveWeb.widgetMost)
     }
 
     /// A page at least as tall as its view says how tall what it holds is, when that grows and
@@ -93,6 +94,60 @@ struct HomeTests {
             "document.querySelector('#a').style.height = '60px'; document.body.append(document.createElement('hr')); document.querySelector('hr').style = 'margin: 0; border: 0; height: 20px'")
         #expect(try await waitFor(100))
         #expect(try await view.evaluateJavaScript("document.documentElement.hasAttribute('data-nr-widget')") as? Bool == true)
+    }
+
+    /// Its card is made as tall as it says. A page a little taller than any room it is given would grow
+    /// without end; one whose rows come later grows for them.
+    @Test func aWidgetTallerThanItsRoomHoweverTallStaysAsItIs() async throws {
+        final class Card: NSObject, WKScriptMessageHandler {
+            struct Said: Decodable, Equatable {
+                var height: CGFloat
+                var inside: Bool?
+            }
+            weak var view: WKWebView?
+            var said: [Said] = []
+            func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) {
+                guard let text = message.body as? String,
+                    let said = try? JSONDecoder().decode(Said.self, from: Data(text.utf8))
+                else { return }
+                self.said.append(said)
+                view?.frame.size.height = max(200, min(said.height, LiveWeb.widgetMost))
+            }
+        }
+        func shows(_ page: String) async throws -> (Card, WKWebView) {
+            let card = Card(), configuration = WKWebViewConfiguration()
+            configuration.userContentController.add(card, name: LiveWeb.bridge)
+            for script in [LiveWeb.bridgeScript, LiveWeb.widgetScript] {
+                configuration.userContentController.addUserScript(
+                    WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            }
+            let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 300, height: 200), configuration: configuration)
+            card.view = view
+            view.loadHTMLString("<!doctype html><style>body { margin: 0 }</style>" + page, baseURL: nil)
+            try await rests(card)
+            return (card, view)
+        }
+        /// Waits until it has said nothing new for half a second.
+        func rests(_ card: Card) async throws {
+            var before = -1
+            for _ in 0..<40 where before != card.said.count || before == 0 {
+                before = card.said.count
+                try await Task.sleep(for: .milliseconds(500))
+            }
+        }
+        let rows = "document.body.insertAdjacentHTML('beforeend', '<p style=\"margin: 0; height: 700px\"></p>'); null"
+
+        let (filling, full) = try await shows("<main style='height: 100vh; margin: 16px; overflow: hidden'></main>")
+        #expect(filling.said == [.init(height: 216), .init(height: 216, inside: true)])
+        _ = try await full.evaluateJavaScript(rows)
+        try await rests(filling)
+        #expect(filling.said.last?.inside == true && filling.said.count < 6, "\(filling.said)")
+
+        let (plain, view) = try await shows("<p style='margin: 0; height: 1240px'></p>")
+        #expect(plain.said == [.init(height: 1240)])
+        _ = try await view.evaluateJavaScript(rows)
+        try await rests(plain)
+        #expect(plain.said == [.init(height: 1240), .init(height: 1940)])
     }
 
     @Test func aPageNamesAFileFromItsFolderOrFromTheTopOfTheDrive() {

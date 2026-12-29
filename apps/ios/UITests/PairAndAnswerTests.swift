@@ -1122,8 +1122,56 @@ final class SharedPageTests: XCTestCase {
 /// `NR_LIVE_EXPECT` the words a widget says once a database it asked is changed, which whoever
 /// runs this does once the log names the picture "7 further down". `NR_PAGE_LINK` is a page at the
 /// top of the drive, the label of its button that opens another file, and that file's name.
-/// `NR_HOME_WORDS` is what each widget of Home says, from its top to its end.
+/// `NR_HOME_WORDS` is what each widget of Home says, from its top to its end. `NR_TALL_WIDGET` is the
+/// name of a tab whose widget is taller than the phone, words at its top and words at its end.
 final class HomeTests: XCTestCase {
+    /// Home and a page in it never both wait for the finger: what the widget holds goes with its card,
+    /// to its end and back.
+    @MainActor
+    func testATallWidgetScrollsWithHomeAlone() throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let link = given["NR_PAIR_LINK"], let url = URL(string: link),
+            let tall = given["NR_TALL_WIDGET"]?.split(separator: "|").map(String.init), tall.count == 3
+        else { throw XCTSkip("no pairing link or tall widget given") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES"]
+        app.launch()
+        pair(with: url, in: app)
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
+        if allow.waitForExistence(timeout: 6) { allow.tap() }
+        let tab = barTab(tall[0], in: app)
+        XCTAssertTrue(tab.waitForExistence(timeout: 40), "the widget has its tab")
+        tab.tap()
+        let card = app.descendants(matching: .any).matching(identifier: "Widget").firstMatch
+        let first = app.webViews.staticTexts[tall[1]].firstMatch
+        let ends = app.webViews.staticTexts.matching(identifier: tall[2])
+        XCTAssertTrue(first.waitForExistence(timeout: 40), "it runs")
+        sleep(3)
+        let last = ends.element(boundBy: ends.count - 1)
+        keep("1 its top")
+
+        let window = app.windows.firstMatch
+        let low = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        let high = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+        let within = first.frame.minY - card.frame.minY
+        func goes(from: XCUICoordinate, to: XCUICoordinate, until there: () -> Bool) -> Int {
+            for drag in 0..<20 {
+                if there() { return drag }
+                from.press(forDuration: 0.05, thenDragTo: to, withVelocity: 700, thenHoldForDuration: 0.1)
+                sleep(1)
+                XCTAssertEqual(
+                    first.frame.minY - card.frame.minY, within, accuracy: 1,
+                    "it scrolls inside: drag \(drag + 1), the card at \(card.frame.minY), \(card.frame.height) tall")
+            }
+            return 20
+        }
+        let end = window.frame.maxY - 90
+        XCTAssertLessThan(goes(from: low, to: high) { last.exists && last.frame.maxY < end }, 20, "its end shows")
+        keep("2 its end")
+        XCTAssertLessThan(goes(from: high, to: low) { card.frame.minY > 0 }, 20, "and its top again")
+        keep("3 its top again")
+    }
+
     /// The computer runs eight pages at once for a phone. Home may hold more, and each in sight runs.
     @MainActor
     func testEveryWidgetInSightRuns() throws {

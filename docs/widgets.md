@@ -148,7 +148,9 @@ of links can still open them. A tab with `hidden` is kept but not shown, unless 
 again.
 
 - A widget is as wide as the phone and about as tall as on your computer. When its page holds more, it
-  grows to show it, up to 900 points; after that it scrolls inside.
+  grows to show all of it, and your finger moves Home alone. Past 5,000 points, about seven screens, it
+  scrolls inside. A page that is always a little taller than the room it gets, as `height: 100vh` with a
+  margin is, scrolls inside too: leave the margin out.
 - The page gets `data-nr-widget` and the `--nr-` colours there too, and stands on the theme's glass or
   on the background you chose for it. With a computer on 1.16.0 there are no `--nr-` colours, so give
   each one a fallback: `var(--nr-foreground, light-dark(#202722, #f0f4f1))`.

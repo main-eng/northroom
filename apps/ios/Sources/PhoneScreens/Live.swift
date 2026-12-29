@@ -121,16 +121,24 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
     /// Marks the page's root as the computer marks one that is pinned (docs/widgets.md), and says
     /// how tall all the page holds is, whenever that changes. The page's own height would not do:
     /// one at least as tall as its view would never say that it holds less.
+    ///
+    /// One that grew by just the room it was given, as `100vh` with a margin does, would do so
+    /// without end: it stays as it is, and its last bit is scrolled to `inside`.
     static let widgetScript = """
         document.documentElement.setAttribute("data-nr-widget", "");
         addEventListener("DOMContentLoaded", function () {
-          var body = document.body, said = 0, sizes = new ResizeObserver(say);
+          var body = document.body, said = 0, room = innerHeight, sizes = new ResizeObserver(say);
           function say() {
             var all = document.createRange(), style = getComputedStyle(body);
             all.selectNodeContents(body);
             var foot = all.getBoundingClientRect().bottom + scrollY;
             var tall = Math.ceil(foot + parseFloat(style.paddingBottom) + parseFloat(style.marginBottom));
-            if (tall !== said) window.__nrPost({ type: "tall", height: (said = tall) });
+            var given = innerHeight - room, grew = tall - said;
+            room = innerHeight;
+            if (!grew) return;
+            said = tall;
+            var chases = given > 0 && tall > room && Math.abs(grew - given) <= 1;
+            window.__nrPost(chases ? { type: "tall", height: room, inside: true } : { type: "tall", height: tall });
           }
           function watch() {
             sizes.disconnect();
@@ -138,11 +146,14 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
             say();
           }
           new MutationObserver(watch).observe(body, { childList: true });
+          addEventListener("resize", say);
           watch();
         });
         """
-    /// The tallest a widget grows to show all its page holds. A taller page scrolls inside.
-    nonisolated static let widgetMost: CGFloat = 900
+    /// The tallest a widget grows to show all its page holds, some seven screens: a finger on it
+    /// then moves Home and nothing else. At three pixels a point more would not fit the 16,384 an
+    /// iPhone draws in one piece. A taller page scrolls inside.
+    nonisolated static let widgetMost: CGFloat = 5000
     /// How long after a press a page may open a file for it, as on the computer.
     static let actsWithin: Duration = .seconds(5)
     /// How long after a finger's press its click may come.
@@ -416,6 +427,8 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
         var path: String?
         /// How `tall` what a widget holds is.
         var height: CGFloat?
+        /// It holds a little more than that, however tall it is made.
+        var inside: Bool?
     }
 
     /// What the page posted. Its script errors and what would not load, which the computer's web
@@ -431,7 +444,7 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
         case ("tall", _, let height?) where asWidget != nil:
             #if os(iOS)
                 // One that is all in sight leaves the finger to Home.
-                webView.scrollView.isScrollEnabled = height > LiveWeb.widgetMost
+                webView.scrollView.isScrollEnabled = said?.inside == true || height > LiveWeb.widgetMost
             #endif
             asWidget?(height)
         default: print("live page \(page.live): \(message)")
