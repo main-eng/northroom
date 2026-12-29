@@ -28,6 +28,7 @@ use super::options;
 use super::questions::{Answering, Picked};
 use super::readings::Read;
 use super::select::{self, At};
+use super::sending::Sending;
 use super::skills;
 use super::view::{CopyAt, EditAt, SheetAt, SourceAt, SpeakAt, Unfolded, View};
 use crate::app;
@@ -210,6 +211,8 @@ pub(super) struct OnScreen {
     judged: Option<usize>,
     /// The gap check's line over the message box (`gap`).
     gap: Gap,
+    /// The button of the message box that says what is in it or stops the agent.
+    pub sending: Sending,
     /// While the person says anew something they said, from when they press the button
     /// beside it until they send what the box holds or end it: what the bridge is ordered as
     /// they send it, before the words, so the conversation is as it was before them.
@@ -275,6 +278,7 @@ impl OnScreen {
             waits: None,
             judged: None,
             gap: Gap::default(),
+            sending: Sending::default(),
             editing: None,
         }
     }
@@ -640,9 +644,9 @@ impl OnScreen {
         (options::Names::of(settings, usual), !opens)
     }
 
-    /// All that the agent is set to, in words (`options::said`).
-    pub fn set_to(&self) -> String {
-        options::said(&self.live.settings)
+    /// What the pointer resting on the model is told (`options::hint`).
+    pub fn options_hint(&self) -> String {
+        options::hint(&self.live.settings, interface_language())
     }
 
     /// What the agent is set to, laid out in at most `room` of the message box
@@ -665,7 +669,7 @@ impl OnScreen {
             options::Which::Mode => options::mode(&self.live).map(options::mode_menu),
             options::Which::Model => {
                 let settings = &self.live.settings;
-                Some(options::menu(settings, Vec::new(), interface_language()))
+                Some(options::menu(settings, None, interface_language()))
             }
         }
     }
@@ -1025,6 +1029,7 @@ impl OnScreen {
             self.draft.clear();
             self.attached.clear();
             self.gap.said();
+            self.sending.said(Instant::now());
         }
         self.view.go_to_end();
         self.lively_until = Instant::now() + LINGER;

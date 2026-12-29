@@ -1,9 +1,8 @@
 //! What a conversation's agent is set to, in its message box before the buttons at the right
 //! (ADR-0020): its model, as the agent names it, and the menu a press on it opens, which has how
-//! hard it thinks and its mode too. Beside the model is only what is set for this conversation
-//! alone (`alone`): a mode a new one would not open with, or the hardest thinking. The start box
-//! says the model of the conversation it would start (`sessions::begin`), where the menu also
-//! lists the other agents.
+//! hard it thinks too. Beside the model is only what is set for this conversation alone (`alone`):
+//! a mode a new one would not open with, or the hardest thinking. The start box says the model of
+//! the conversation it would start (`sessions::begin`), where the menu also has the other agents.
 //!
 //! Until an agent is open, and set to what the person last picked, the box names what its next
 //! conversation opens with (`history::opens_with`), which no press acts on yet. Shift-Tab sets
@@ -14,7 +13,7 @@ use super::footer::width_of;
 use super::layout::BUTTON;
 use crate::board::card::{Font, Mark, Measure};
 use crate::board::Frame;
-use crate::menus::{Entry, Menu};
+use crate::menus::{Check, Entry, Menu, Slide};
 use crate::sessions::history::{Live, Role, Setting, Value};
 use crate::strings::{self, key};
 use crate::theme::Token;
@@ -28,12 +27,15 @@ const PRESS_IN: f64 = 8.0;
 const APART: f64 = 5.0;
 /// The least room a model's name is cut to: with less the box says nothing.
 const NAME_LEAST: f64 = 48.0;
-/// The most models the menu lists before the rest go in a menu of their own, and how wide it is.
-const MODELS_MOST: usize = 5;
+/// The most models the menu lists before the rest go in a menu of their own, and the least it is
+/// wide.
+const MODELS_MOST: usize = 4;
 const MENU_WIDE: f64 = 232.0;
-/// The most letters the efforts have together where they are side by side in the menu. With more
-/// each has a row.
-const LETTERS_MOST: usize = 44;
+/// What agents list among their models or their efforts for what they would pick themselves: a
+/// second name of one listed beside it, and so not one of the first models or a step of the efforts.
+const DEFAULT: &str = "default";
+/// What Codex lists among its efforts that is not how hard it thinks but that it goes on by itself.
+const PERSISTENT: &str = "persistent";
 /// The room between the menu and what it opens over.
 const MENU_OVER: f64 = 8.0;
 /// What an entry of a menu here begins with, and what parts its option from the value it sets.
@@ -43,7 +45,7 @@ const SETS: char = '\n';
 /// One of the box's words, which a press lists the values of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Which {
-    /// The model, whose menu has the effort and the mode too; before a session, the agent.
+    /// The model, whose menu has the effort too, and before a session the agent.
     Model,
     /// The mode, while it is named.
     Mode,
@@ -108,7 +110,7 @@ fn current(settings: &[Setting], role: Role) -> Option<&str> {
 fn alone<'a>(settings: &'a [Setting], usual: &[Setting], role: Role) -> Option<&'a str> {
     let now = &of(settings, role)?.current;
     let is_usual = of(usual, role).is_some_and(|usual| usual.current == *now);
-    let is_carried = role == Role::Effort && now != MOST;
+    let is_carried = role == Role::Effort && !MOST.contains(&now.as_str());
     match is_usual || is_carried {
         true => None,
         false => current(settings, role),
@@ -137,6 +139,23 @@ pub fn said(settings: &[Setting]) -> String {
     let roles = [Role::Model, Role::Effort, Role::Mode];
     let names = roles.into_iter().filter_map(|role| current(settings, role));
     names.collect::<Vec<_>>().join(" · ")
+}
+
+/// What the pointer resting on the model in a conversation is told: all that `settings` are set to,
+/// and what new sessions keep of it, or that the hardest thinking is not kept.
+pub fn hint(settings: &[Setting], language: &str) -> String {
+    let set = said(settings);
+    let effort = of(settings, Role::Effort);
+    let most = effort.filter(|effort| MOST.contains(&effort.current.as_str()));
+    let most = most.and_then(|_| current(settings, Role::Effort));
+    match most {
+        Some(most) => strings::format(
+            language,
+            key::SESSIONS_OPTIONS_HINT_MOST,
+            &[("set", &set), ("most", most)],
+        ),
+        None => strings::format(language, key::SESSIONS_OPTIONS_HINT, &[("set", &set)]),
+    }
 }
 
 /// The agent's mode, when it has one: what Shift-Tab changes.
@@ -251,10 +270,14 @@ impl Options {
 
 // MARK: The menus
 
+/// The id of what sets `setting` to `value` (`picked`).
+fn id_of(setting: &Setting, value: &Value) -> String {
+    format!("{ENTRY}{}{SETS}{}", setting.id, value.id)
+}
+
 /// The entry that sets `setting` to `value`, ticked while it is set to it.
 fn entry(setting: &Setting, value: &Value) -> Entry {
-    let id = format!("{ENTRY}{}{SETS}{}", setting.id, value.id);
-    Entry::item(id, name_of(value)).ticked(value.id == setting.current)
+    Entry::item(id_of(setting, value), name_of(value)).ticked(value.id == setting.current)
 }
 
 /// The option and the value the entry `id` of a menu here sets it to.
@@ -268,107 +291,100 @@ pub fn menu_top(top: f64, height: f64) -> f64 {
     (top - MENU_OVER - height).max(0.0)
 }
 
-/// The menu a press on the model opens: the models of `settings`, the efforts, the mode with the
-/// others in a menu of their own, and before a session the `agents` one can start with.
-pub fn menu(settings: &[Setting], agents: Vec<Entry>, language: &str) -> Menu {
+/// The menu a press on the model opens: the models of `settings`, then how hard it thinks and,
+/// before a session, the `agents` one can start with, each on one row. `None` for them in one.
+/// It has no headings: a model is known by its name, and the other two rows say what they are.
+/// The mode is not in it: the plus lists it and Shift-Tab changes it, and one that is unusual is
+/// named in the box, where a press lists the others.
+pub fn menu(settings: &[Setting], agents: Option<Vec<Entry>>, language: &str) -> Menu {
     let mut menu = Menu::new("", Vec::new()).wide(MENU_WIDE);
-    menu.quiet_labels = true;
     let says = |key| strings::text(language, key);
     if let Some(model) = of(settings, Role::Model) {
-        headed(&mut menu, says(key::SESSIONS_OPTIONS_MODEL));
         models(&mut menu, model, says(key::SESSIONS_OPTIONS_MORE));
     }
-    if let Some(effort) = of(settings, Role::Effort) {
-        headed(&mut menu, &effort_heading(effort, language));
-        efforts(&mut menu, effort);
+    let effort = of(settings, Role::Effort).and_then(|effort| scale(effort, agents.is_some()));
+    let effort = effort.map(|scale| Entry::sliding(says(key::SESSIONS_OPTIONS_EFFORT), scale));
+    let agents = agents.unwrap_or_default();
+    if menu.entries.is_empty() && effort.is_none() {
+        menu.entries = agents;
+        return menu;
     }
-    if let Some(mode) = of(settings, Role::Mode) {
-        headed(&mut menu, says(key::SESSIONS_OPTIONS_MODES));
-        let now = current(settings, Role::Mode).unwrap_or(&mode.current);
-        menu.entries.push(Entry::submenu(now, mode_menu(mode)));
+    let agent = (!agents.is_empty()).then(|| {
+        let now = agents.iter().find(|agent| agent.check == Check::On);
+        let now = now.map(|agent| agent.title.clone()).unwrap_or_default();
+        let agents = Menu::new("", agents);
+        Entry::submenu(says(key::SESSIONS_OPTIONS_AGENT), agents).at(now)
+    });
+    let under: Vec<Entry> = effort.into_iter().chain(agent).collect();
+    if !menu.entries.is_empty() && !under.is_empty() {
+        menu.entries.push(Entry::separator());
     }
-    if !agents.is_empty() {
-        headed(&mut menu, says(key::SESSIONS_OPTIONS_AGENT));
-        menu.entries.extend(agents);
-    }
+    menu.entries.extend(under);
     menu
 }
 
-/// The menu of the mode, which a press on its name opens too: its values, each with what the
+/// The menu of the mode, which a press on its name opens: its values, each with what the
 /// agent says of it.
 pub fn mode_menu(mode: &Setting) -> Menu {
     let row = |value: &Value| entry(mode, value).detail(value.about.clone());
     Menu::new("", mode.values.iter().map(row).collect()).wide(MENU_WIDE)
 }
 
-/// Begins a part of `menu` under `heading`.
-fn headed(menu: &mut Menu, heading: &str) {
-    if !menu.entries.is_empty() {
-        menu.entries.push(Entry::separator());
-    }
-    menu.entries.push(Entry::label(heading));
-}
-
-/// Adds the values of `model` to `menu`: the first the agent lists and the one it is set to, then
-/// the others in a menu titled `more`.
+/// Adds the values of `model` to `menu`: the first few the agent lists and the one it is set to,
+/// then the others in a menu titled `more`.
 fn models(menu: &mut Menu, model: &Setting, more: &str) {
+    let named = model.values.iter().filter(|value| value.id != DEFAULT);
+    let first: Vec<&str> = named
+        .take(MODELS_MOST)
+        .map(|value| value.id.as_str())
+        .collect();
+    let is_shown = |value: &&Value| first.contains(&value.id.as_str()) || value.id == model.current;
+    let (shown, rest): (Vec<&Value>, Vec<&Value>) = model.values.iter().partition(is_shown);
+    let rows = |values: Vec<&Value>| -> Vec<Entry> {
+        let row = |value| entry(model, value);
+        values.into_iter().map(row).collect()
+    };
     // One more row is no longer than the row that would list it.
-    let most = match model.values.len() {
-        count if count <= MODELS_MOST + 1 => count,
-        _ => MODELS_MOST,
-    };
-    let (shown, rest): (Vec<_>, Vec<_>) = model
-        .values
-        .iter()
-        .enumerate()
-        .partition(|(at, value)| *at < most || value.id == model.current);
-    let rows = |values: Vec<(usize, &Value)>| -> Vec<Entry> {
-        values
-            .into_iter()
-            .map(|(_, value)| entry(model, value))
-            .collect()
-    };
+    if rest.len() < 2 {
+        menu.entries.extend(rows(model.values.iter().collect()));
+        return;
+    }
     menu.entries.extend(rows(shown));
-    if !rest.is_empty() {
-        let rest = Menu::new(more, rows(rest));
-        menu.entries.push(Entry::submenu(more, rest));
-    }
+    let rest = Menu::new(more, rows(rest));
+    menu.entries.push(Entry::submenu(more, rest));
 }
 
-/// Adds the values of `effort` to `menu`, side by side where there is room.
-fn efforts(menu: &mut Menu, effort: &Setting) {
-    let letters: usize = effort
+/// The scale `effort` is slid along: the efforts the agent lists, which are from the least up.
+/// Before a session (`begins`) without the hardest, which is for one conversation alone and would
+/// not be kept for the next (`northroom_bridge::next::pick`). `None` with nothing to choose. What is
+/// not on it is set by typing the option's name (`commands`).
+fn scale(effort: &Setting, begins: bool) -> Option<Slide> {
+    let is_step = |value: &&Value| match value.id.as_str() {
+        DEFAULT | PERSISTENT => false,
+        id => !begins || !MOST.contains(&id) || effort.current == id,
+    };
+    let steps: Vec<&Value> = effort.values.iter().filter(is_step).collect();
+    if steps.len() < 2 {
+        return None;
+    }
+    let now = effort
         .values
         .iter()
-        .map(|value| name_of(value).chars().count())
-        .sum();
-    let first = menu.entries.len();
-    let rows = effort.values.iter().map(|value| entry(effort, value));
-    menu.entries.extend(rows);
-    if letters <= LETTERS_MOST {
-        menu.beside.extend(first + 1..menu.entries.len());
-    }
-}
-
-/// What the efforts are listed under, which says of the hardest that new sessions do not start
-/// with it once it is picked.
-fn effort_heading(effort: &Setting, language: &str) -> String {
-    let heading = strings::text(language, key::SESSIONS_OPTIONS_EFFORT);
-    let most = effort.values.iter().find(|value| value.id == MOST);
-    match most {
-        Some(most) => strings::format(
-            language,
-            key::SESSIONS_OPTIONS_EFFORT_MOST,
-            &[("effort", heading), ("most", name_of(most))],
-        ),
-        None => heading.to_owned(),
-    }
+        .find(|value| value.id == effort.current);
+    Some(Slide {
+        at: steps.iter().position(|value| value.id == effort.current),
+        steps: steps
+            .into_iter()
+            .map(|value| (id_of(effort, value), name_of(value).to_owned()))
+            .collect(),
+        off: now.map(name_of).unwrap_or_default().to_owned(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::menus::{Check, Kind as Row};
+    use crate::menus::Kind as Row;
     use crate::sessions::history::Kind;
     use crate::text::typeset::measure;
 
@@ -441,8 +457,8 @@ mod tests {
         live.settings[1] = setting(
             "effort",
             Role::Effort,
-            MOST,
-            &[("high", "High"), (MOST, "Max")],
+            "max",
+            &[("high", "High"), ("max", "Max")],
         );
         live
     }
@@ -459,6 +475,9 @@ mod tests {
         };
         // As a new one opens: the model alone, whatever the mode and the effort are.
         assert_eq!(named(&live.settings, &live.settings), ["Fable 5.2"]);
+        // So is Codex's step past the hardest.
+        let ultra = [live.settings[0].clone(), efforts("ultra")];
+        assert_eq!(named(&ultra, &live.settings), ["Fable 5.2", "Ultra"]);
         // An effort picked here is what the next one opens with, so it is not said.
         let mut picked = live.settings.clone();
         picked[1].current = "low".to_owned();
@@ -474,6 +493,11 @@ mod tests {
         assert_eq!(named(&live.settings, &[]), ["Auto", "Fable 5.2"]);
         // The pointer resting on the words is told all of it.
         assert_eq!(said(&live.settings), "Fable 5.2 · High · Auto");
+        assert_eq!(
+            hint(&hardest, "en"),
+            "Fable 5.2 · Max · Auto. Max is for this session only."
+        );
+        assert!(hint(&live.settings, "en").ends_with("the model and effort you pick."));
         assert_eq!(said(&live.settings[2..3]), "");
     }
 
@@ -584,98 +608,121 @@ mod tests {
         menu.entries.iter().map(title).collect()
     }
 
-    #[test]
-    fn the_menu_lists_models_efforts_side_by_side_and_the_agents_to_start() {
-        let live = live();
-        let agents = vec![Entry::item("begin:claude", "claude").ticked(true)];
-        // The box a session begins in has no mode to set.
-        let menu = menu(&live.settings[..3], agents, "en");
-        assert_eq!(
-            titles(&menu),
-            [
-                "Model",
-                "Opus 5.5",
-                "Fable 5.2",
-                "-",
-                "Effort",
-                "Low",
-                "High",
-                "-",
-                "Agent",
-                "claude"
-            ]
-        );
-        let ticked: Vec<&str> = menu
-            .entries
-            .iter()
-            .filter(|entry| entry.check == Check::On)
-            .map(|entry| entry.title.as_str())
-            .collect();
-        assert_eq!(ticked, ["Fable 5.2", "High", "claude"]);
-        // Each effort after the first is on the first one's line.
-        assert_eq!(menu.beside, [6]);
-        assert_eq!(picked(&menu.entries[1].id), Some(("model", "opus")));
-        assert_eq!(picked(&menu.entries[5].id), Some(("effort", "low")));
-        assert_eq!(picked("begin:claude"), None);
-
-        // In a session there is no agent to choose, the mode it is in lists the others, and the
-        // hardest effort is that session's.
-        let mut settings = live.settings.clone();
-        let most = setting(
-            "effort",
-            Role::Effort,
-            "max",
-            &[("low", "Low"), ("max", "Max")],
-        );
-        settings[1] = most;
-        let menu = super::menu(&settings, Vec::new(), "en");
-        assert_eq!(titles(&menu)[4], "Effort · Max is for this session only");
-        assert_eq!(titles(&menu)[6..], ["Max", "-", "Mode · Shift-Tab", "Auto"]);
-        let modes = menu.entries[9].submenu.as_ref();
-        assert_eq!(modes, Some(&mode_menu(&settings[3])));
-        // Efforts with long names have a row each.
-        let long = [
-            "As little as it can",
-            "As much as it takes",
-            "Without an end",
+    /// An effort set to `current`, of those Claude's adapter and Codex's list between them.
+    fn efforts(current: &str) -> Setting {
+        let names = [
+            ("default", "Default"),
+            ("low", "Low"),
+            ("high", "High"),
+            ("max", "Max"),
+            ("ultra", "Ultra"),
+            ("persistent", "Persistent"),
         ];
-        let long: Vec<(&str, &str)> = long.iter().map(|name| (*name, *name)).collect();
-        let effort = setting("effort", Role::Effort, long[0].0, &long);
-        assert!(super::menu(&[effort], Vec::new(), "en").beside.is_empty());
+        setting("effort", Role::Effort, current, &names)
+    }
+
+    #[test]
+    fn the_menu_is_the_models_then_one_row_for_the_effort_and_one_for_the_agent() {
+        let live = live();
+        // In a session: no headings, no agent to choose, and no mode, which the plus lists.
+        let menu = super::menu(&live.settings, None, "en");
+        assert_eq!(titles(&menu), ["Opus 5.5", "Fable 5.2", "-", "Effort"]);
+        assert_eq!(menu.entries[1].check, Check::On);
+        assert_eq!(picked(&menu.entries[0].id), Some(("model", "opus")));
+        let scale = menu.entries[3].slide.as_ref().expect("a scale");
+        assert_eq!((scale.at, scale.now()), (Some(1), "High"));
+        assert_eq!(picked(&scale.steps[0].0), Some(("effort", "low")));
+
+        // Before one, the agent it starts with, and the others behind it.
+        let agents = || {
+            vec![
+                Entry::item("begin:claude", "claude").ticked(true),
+                Entry::item("begin:codex", "codex"),
+            ]
+        };
+        let menu = super::menu(&live.settings, Some(agents()), "en");
+        assert_eq!(titles(&menu)[2..], ["-", "Effort", "Agent"]);
+        assert_eq!(menu.entries[4].shortcut, "claude");
+        let others = menu.entries[4].submenu.as_ref().expect("the agents");
+        assert_eq!(titles(others), ["claude", "codex"]);
+        assert_eq!(picked("begin:claude"), None);
+        // With nothing else to choose they are the menu, and with no other there is none of them.
+        let alone = super::menu(&[], Some(agents()), "en");
+        assert_eq!(titles(&alone), ["claude", "codex"]);
+        let one = super::menu(&live.settings, Some(Vec::new()), "en");
+        assert_eq!(titles(&one).last(), Some(&"Effort"));
+        // An agent with an effort and no model has that row alone.
+        assert_eq!(
+            titles(&super::menu(&live.settings[1..2], None, "en")),
+            ["Effort"]
+        );
+    }
+
+    #[test]
+    fn the_effort_s_scale_has_what_is_harder_than_the_last_and_nothing_else() {
+        let steps = |scale: &Slide| -> Vec<String> {
+            scale.steps.iter().map(|(_, name)| name.clone()).collect()
+        };
+        let session = scale(&efforts("high"), false).expect("a scale");
+        assert_eq!(steps(&session), ["Low", "High", "Max", "Ultra"]);
+        assert_eq!(session.now(), "High");
+        // Before a session the hardest would not be kept, so it is not offered, unless the
+        // agent's own settings have it.
+        let begins = scale(&efforts("high"), true).expect("a scale");
+        assert_eq!(steps(&begins), ["Low", "High"]);
+        let theirs = scale(&efforts("max"), true).expect("a scale");
+        assert_eq!((theirs.at, theirs.now()), (Some(2), "Max"));
+        // At what is not on it, it is at no step and says what it is at.
+        for (current, name) in [("default", "Default"), ("persistent", "Persistent")] {
+            let off = scale(&efforts(current), false).expect("a scale");
+            assert_eq!((off.at, off.now()), (None, name));
+        }
+        // One effort is nothing to choose.
+        let one = [("default", "Default"), ("low", "Low")];
+        assert_eq!(
+            scale(&setting("effort", Role::Effort, "low", &one), false),
+            None
+        );
     }
 
     #[test]
     fn the_models_past_the_first_few_are_in_a_menu_of_their_own_but_for_the_one_in_use() {
         let names: Vec<String> = (1..=9).map(|at| format!("Model {at}")).collect();
-        let values: Vec<(&str, &str)> = names
-            .iter()
-            .map(|name| (name.as_str(), name.as_str()))
-            .collect();
-        let of = |current: &str, count: usize| {
-            let model = setting("model", Role::Model, current, &values[..count]);
-            menu(&[model], Vec::new(), "en")
+        let mut values = vec![("default", "Default (recommended)")];
+        values.extend(names.iter().map(|name| (name.as_str(), name.as_str())));
+        let of = |current: &str, values: &[(&str, &str)]| {
+            menu(
+                &[setting("model", Role::Model, current, values)],
+                None,
+                "en",
+            )
         };
-        // Six are no longer than five and the row that would list the sixth.
-        assert_eq!(titles(&of("Model 1", 6)).len(), 7);
-        let menu = of("Model 8", 9);
-        assert_eq!(
-            titles(&menu),
-            [
-                "Model",
-                "Model 1",
-                "Model 2",
-                "Model 3",
-                "Model 4",
-                "Model 5",
-                "Model 8",
-                "More models"
-            ]
-        );
-        let more = menu.entries.last().and_then(|entry| entry.submenu.as_ref());
-        assert_eq!(
-            titles(more.expect("the others")),
-            ["Model 6", "Model 7", "Model 9"]
-        );
+        let more = |menu: &Menu| -> Vec<String> {
+            let more = menu.entries.last().and_then(|entry| entry.submenu.clone());
+            let more = more.expect("the others");
+            titles(&more).into_iter().map(str::to_owned).collect()
+        };
+        // Five are no longer than four and the row that would list the fifth.
+        assert_eq!(titles(&of("Model 1", &values[1..6])).len(), 5);
+        assert_eq!(titles(&of("Model 1", &values[..5])).len(), 5);
+        let menu = of("Model 8", &values);
+        let first = ["Model 1", "Model 2", "Model 3", "Model 4"];
+        assert_eq!(titles(&menu)[..4], first);
+        assert_eq!(titles(&menu)[4..], ["Model 8", "More models"]);
+        // The agent's own pick is another name of one of them, and is with the others.
+        let rest = [
+            "Default (recommended)",
+            "Model 5",
+            "Model 6",
+            "Model 7",
+            "Model 9",
+        ];
+        assert_eq!(more(&menu), rest);
+        // Until it is the one in use.
+        let default = of("default", &values);
+        assert_eq!(titles(&default)[0], "Default (recommended)");
+        assert_eq!(titles(&default)[1..5], first);
+        assert_eq!(more(&default).len(), 5);
     }
 
     #[test]

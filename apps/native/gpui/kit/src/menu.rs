@@ -1,7 +1,8 @@
 //! Drawn menus. The core describes the menu (`menus::Menu`), lays out its rows
 //! (`nr_menu_layout`), handles keys and hover (`nr_menu_key`, `nr_menu_hover`) and places it
 //! (`nr_menu_place`). This module draws it on the popover surface with a 1 px border and 10 px
-//! corners, including submenus, the field, ticks, shortcuts and the core's entrance and exit.
+//! corners, including submenus, ticks, shortcuts, rows that are slid along a scale
+//! (`menus::Slide`) and the core's entrance and exit.
 //!
 //! As in GPUI Kit's popover and dialog, open menus share one deferred layer at the window
 //! origin. Each panel's hitbox blocks the pointer from what is under it, as AppKit's menu window
@@ -11,7 +12,7 @@
 
 use crate::core::{c, contains, rect};
 use crate::icons::{self, Glyph};
-use crate::menu_model::{Check, Entry, Kind, Menu};
+use crate::menu_model::{Check, Entry, Kind, Menu, Slide};
 use crate::motion::{Move, Pose, number};
 use crate::popover::{Layer, fitted_height, place};
 use crate::theme::{Face, Token, color, mixed};
@@ -30,6 +31,7 @@ use northroom_core::menus::ffi::{
     nr_menu_hover, nr_menu_key, nr_menu_layout, nr_menu_light, nr_menu_replacing_y,
     nr_menu_revealed, nr_menu_stays_lit,
 };
+use northroom_core::menus::layout;
 use std::ffi::CString;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -56,8 +58,8 @@ struct Place {
     keys_face: Face,
     detail: Bounds<Pixels>,
     detail_face: Face,
-    /// It shares its line with other items, and is ticked by a ground in place of a tick.
-    shares: bool,
+    /// The scale it is slid along; empty for any other row.
+    track: Bounds<Pixels>,
 }
 
 /// One drawn row: its entry's index in the menu, its row kind and where its parts go.
@@ -94,8 +96,9 @@ fn kind_of(entry: &Entry) -> NrMenuRowKind {
     }
 }
 
-/// A row's title, shortcut and detail line for the core; empty for a separator.
-fn texts_of(entry: &Entry, kind: NrMenuRowKind) -> (CString, CString, CString) {
+/// A row's title, shortcut and detail line for the core, and what one that is slid can be at, one a
+/// line; empty for a separator.
+fn texts_of(entry: &Entry, kind: NrMenuRowKind) -> [CString; 4] {
     let title = match kind {
         NrMenuRowKind::Separator => "",
         _ => &entry.title,
@@ -106,7 +109,9 @@ fn texts_of(entry: &Entry, kind: NrMenuRowKind) -> (CString, CString, CString) {
         NrMenuRowKind::Label => (entry.shortcut.as_str(), ""),
         _ => ("", ""),
     };
-    (c(title), c(shortcut), c(detail))
+    let slides = entry.slide.iter().flat_map(Slide::names);
+    let slides = slides.collect::<Vec<_>>().join("\n");
+    [c(title), c(shortcut), c(detail), c(&slides)]
 }
 
 fn lay_out(menu: &Menu) -> Laid {
@@ -119,7 +124,7 @@ fn lay_out(menu: &Menu) -> Laid {
         .collect();
     let kinds: Vec<NrMenuRowKind> = shown.iter().map(|&(_, entry)| kind_of(entry)).collect();
     let item = |kind: NrMenuRowKind| kind == NrMenuRowKind::Item;
-    let texts: Vec<(CString, CString, CString)> = shown
+    let texts: Vec<[CString; 4]> = shown
         .iter()
         .zip(&kinds)
         .map(|(&(_, entry), &kind)| texts_of(entry, kind))
@@ -129,7 +134,7 @@ fn lay_out(menu: &Menu) -> Laid {
         .zip(&kinds)
         .zip(&texts)
         .map(
-            |((&(index, entry), &kind), (title, shortcut, detail))| NrMenuItem {
+            |((&(index, entry), &kind), [title, shortcut, detail, slides])| NrMenuItem {
                 kind,
                 title: title.as_ptr(),
                 shortcut: shortcut.as_ptr(),
@@ -144,7 +149,7 @@ fn lay_out(menu: &Menu) -> Laid {
                     _ => entry.enabled,
                 },
                 tight: menu.tight.contains(&index),
-                beside: menu.beside.contains(&index),
+                slides: slides.as_ptr(),
             },
         )
         .collect();
@@ -182,7 +187,7 @@ fn lay_out(menu: &Menu) -> Laid {
                 keys_face: Face::of(&place.keys_font),
                 detail: rect(&place.detail),
                 detail_face: Face::of(&place.detail_font),
-                shares: place.shares,
+                track: rect(&place.track),
             },
         })
         .collect();
@@ -334,9 +339,33 @@ impl Panel {
             .map(|row| NrMenuRow {
                 selectable: row.place.selectable,
                 has_submenu: self.menu.entries[row.entry].submenu.is_some(),
-                beside: self.menu.beside.contains(&row.entry),
+                slides: self.menu.entries[row.entry].slide.is_some(),
             })
             .collect()
+    }
+
+    /// The step of row `index`'s scale nearest window point `at`, when the row has one and `at` is
+    /// on it, or, as the handle is `dragged`, anywhere.
+    fn step_at(&self, index: usize, at: Point<Pixels>, dragged: bool) -> Option<usize> {
+        let slide = self.entry(index).slide.as_ref()?;
+        let row = self.row_frame(index);
+        let track = Bounds {
+            origin: point(
+                self.at.x + self.rows[index].place.track.origin.x,
+                row.origin.y,
+            ),
+            size: self.rows[index].place.track.size,
+        };
+        let across = (f64::from(track.origin.x), f64::from(track.size.width));
+        (dragged || contains(&track, at))
+            .then(|| layout::step_at(across, slide.steps.len(), f64::from(at.x)))
+    }
+
+    /// Slides row `index` to `step`. True when that is another than it was at.
+    fn slide(&mut self, index: usize, step: usize) -> bool {
+        let entry = self.rows[index].entry;
+        let slide = self.menu.entries[entry].slide.as_mut();
+        slide.is_some_and(|slide| slide.at.replace(step) != Some(step))
     }
 
     /// The pointer left the panel. A row whose submenu is open stays lit while the pointer is in
@@ -349,6 +378,15 @@ impl Panel {
         }
         self.lit = None;
     }
+}
+
+/// A row whose handle the pointer holds: how deep its menu is, which row it is, and the step it was
+/// at before.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    depth: usize,
+    index: usize,
+    from: Option<usize>,
 }
 
 /// The open menus, deepest last, plus those leaving.
@@ -365,6 +403,8 @@ pub struct Menus {
     /// Where the pointer was as the menu opened, until the button is pressed again or let go:
     /// the release of the press that opened it picks nothing (`opens_with`).
     opened_at: Option<Point<Pixels>>,
+    /// The handle the pointer holds, until the button comes up.
+    held: Option<Held>,
     /// The letters typed lately, which light the first row they start.
     typed: Typed,
     /// Hears the keys before the text that has the focus, while a menu over text is open.
@@ -397,6 +437,7 @@ impl Menus {
             run: None,
             again: None,
             opened_at: None,
+            held: None,
             typed: Typed::default(),
             hears: None,
         }
@@ -556,6 +597,7 @@ impl Menus {
     pub fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_submenu = None;
         self.hears = None;
+        self.held = None;
         if self.panels.is_empty() {
             return;
         }
@@ -605,7 +647,7 @@ impl Menus {
             NrMenuRow {
                 selectable: true,
                 has_submenu: wanted.is_some(),
-                beside: false,
+                slides: false,
             },
             enabled,
             deeper_open,
@@ -671,6 +713,68 @@ impl Menus {
         window.defer(cx, move |window, cx| run(&entry, window, cx));
     }
 
+    /// The handle `held` was let go, or a key stepped it: runs the step it is at now, when that is
+    /// not the one it came from. The menu stays open, with the row as the person left it.
+    fn slid(&mut self, held: Held, window: &mut Window, cx: &mut Context<Self>) {
+        let entry = self
+            .panels
+            .get(held.depth)
+            .map(|panel| panel.entry(held.index));
+        let slide = entry.and_then(|entry| Some((entry, entry.slide.as_ref()?)));
+        let Some((entry, slide)) = slide.filter(|(_, slide)| slide.at != held.from) else {
+            return;
+        };
+        let step = slide.at.and_then(|at| slide.steps.get(at));
+        let (Some((id, _)), Some(run)) = (step, self.run.clone()) else {
+            return;
+        };
+        let chosen = Entry {
+            id: id.clone(),
+            ..entry.clone()
+        };
+        window.defer(cx, move |window, cx| run(&chosen, window, cx));
+    }
+
+    /// Steps row `index` of the deepest menu along its scale, `up` it or down. From no step it
+    /// goes to the first.
+    fn step(&mut self, index: usize, up: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(depth) = self.panels.len().checked_sub(1) else {
+            return;
+        };
+        let panel = &mut self.panels[depth];
+        let Some(slide) = &panel.entry(index).slide else {
+            return;
+        };
+        let (from, last) = (slide.at, slide.steps.len().saturating_sub(1));
+        let to = match (from, up) {
+            (Some(at), true) => (at + 1).min(last),
+            (Some(at), false) => at.saturating_sub(1),
+            (None, _) => 0,
+        };
+        if panel.slide(index, to) {
+            self.slid(Held { depth, index, from }, window, cx);
+        }
+    }
+
+    /// The button went down on, or came up over, the scale under `at`: the handle goes there and is
+    /// held, and its row is lit, so → and ← go on from there.
+    fn hold(&mut self, at: Point<Pixels>) -> bool {
+        let Some(depth) = self.panel_at(at) else {
+            return false;
+        };
+        let panel = &mut self.panels[depth];
+        let found = panel.index_at(at);
+        let step = found.and_then(|index| Some((index, panel.step_at(index, at, false)?)));
+        let Some((index, step)) = step else {
+            return false;
+        };
+        let from = panel.entry(index).slide.as_ref().and_then(|slide| slide.at);
+        panel.slide(index, step);
+        panel.lit = Some(index);
+        self.held = Some(Held { depth, index, from });
+        true
+    }
+
     /// Replaces the deepest open menu with `menu`, keeping its top-left and its scroll, as far
     /// as the new rows reach. Used after an entry that keeps the menu open.
     fn replace_last(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
@@ -714,7 +818,15 @@ impl Menus {
         let ([panel], Some(again)) = (self.panels.as_slice(), self.again.clone()) else {
             return;
         };
-        let now = again(cx);
+        let mut now = again(cx);
+        // A row the person slid stays where they left it: what it sets may not have said so yet.
+        for (entry, shown) in now.entries.iter_mut().zip(&panel.menu.entries) {
+            if let (Some(slide), Some(shown)) = (&mut entry.slide, &shown.slide)
+                && slide.steps == shown.steps
+            {
+                slide.at = shown.at;
+            }
+        }
         if now != panel.menu {
             self.replace_last(now, window, cx);
         }
@@ -733,6 +845,17 @@ impl Menus {
     }
 
     fn mouse_move(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Held { depth, index, .. }) = self.held {
+            let panel = self.panels.get_mut(depth);
+            let moved = panel.is_some_and(|panel| {
+                let step = panel.step_at(index, at, true);
+                step.is_some_and(|step| panel.slide(index, step))
+            });
+            if moved {
+                cx.notify();
+            }
+            return;
+        }
         let over = self.panel_at(at);
         for (depth, panel) in self.panels.iter_mut().enumerate() {
             if panel.pointed && over != Some(depth) {
@@ -756,11 +879,22 @@ impl Menus {
         self.opened_at = None;
         if self.panel_at(event.position).is_none() {
             self.close_all(window, cx);
+        } else if event.button == MouseButton::Left && self.hold(event.position) {
+            cx.notify();
         }
     }
 
     fn mouse_up(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if opens_with(self.opened_at.take(), at) {
+            return;
+        }
+        // A press on another control that came to a scale and was let go there sets it too.
+        if self.held.is_none() {
+            self.hold(at);
+        }
+        if let Some(held) = self.held.take() {
+            self.slid(held, window, cx);
+            cx.notify();
             return;
         }
         let Some(depth) = self.panel_at(at) else {
@@ -770,27 +904,30 @@ impl Menus {
         let Some(found) = panel.index_at(at) else {
             return;
         };
+        let entry = panel.entry(found);
         if panel.on_end(found, at) {
-            // The X runs its own entry and the menu stays open, read again as it now stands, so
-            // the next row's X is under the pointer. A dialog the entry asks for closes it.
             let ending = Entry {
-                id: panel.entry(found).ends.clone(),
-                ..panel.entry(found).clone()
+                id: entry.ends.clone(),
+                ..entry.clone()
             };
-            let Some(run) = self.run.clone() else { return };
-            let menus = cx.entity();
-            window.defer(cx, move |window, cx| {
-                run(&ending, window, cx);
-                menus.update(cx, |menus, cx| {
-                    menus.read_again(window, cx);
-                    menus.mouse_move(window.mouse_position(), window, cx);
-                });
-            });
-            return;
-        }
-        if panel.entry(found).submenu.is_none() {
+            self.end(ending, window, cx);
+        } else if entry.submenu.is_none() && entry.slide.is_none() {
             self.choose(depth, found, window, cx);
         }
+    }
+
+    /// The X of a row runs its own entry and the menu stays open, read again as it now stands, so
+    /// the next row's X is under the pointer. A dialog the entry asks for closes it.
+    fn end(&mut self, ending: Entry, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(run) = self.run.clone() else { return };
+        let menus = cx.entity();
+        window.defer(cx, move |window, cx| {
+            run(&ending, window, cx);
+            menus.update(cx, |menus, cx| {
+                menus.read_again(window, cx);
+                menus.mouse_move(window.mouse_position(), window, cx);
+            });
+        });
     }
 
     /// Scrolls a menu taller than its drawn height (`nr_wheel_scrolled`).
@@ -858,6 +995,8 @@ impl Menus {
                 let deepest = self.panels.pop().expect("a menu is open");
                 self.dismiss(deepest);
             }
+            NrMenuIntent::SlideDown => self.step(row, false, window, cx),
+            NrMenuIntent::SlideUp => self.step(row, true, window, cx),
             NrMenuIntent::Nothing => self.find(press),
         }
         cx.notify();
@@ -965,14 +1104,15 @@ impl Menus {
         });
     }
 
-    /// A left-button release over an open menu stops at the menu.
+    /// A left-button release over an open menu, or that lets a handle in it go, stops at the menu.
     fn release_over_menu(
         menus: &Entity<Self>,
         at: Point<Pixels>,
         window: &mut Window,
         cx: &mut App,
     ) {
-        if menus.read(cx).panel_at(at).is_none() {
+        let open = menus.read(cx);
+        if open.panel_at(at).is_none() && open.held.is_none() {
             return;
         }
         cx.stop_propagation();
@@ -1089,6 +1229,7 @@ impl RowPainter<'_> {
             words: scrolled(place.words),
             keys: scrolled(place.keys),
             detail: scrolled(place.detail),
+            track: scrolled(place.track),
             ..*place
         }
     }
@@ -1161,13 +1302,9 @@ impl RowPainter<'_> {
         self.fill(window, frame, light, 6.0);
     }
 
-    /// A tick, or a dash when mixed, if the row has room for one. An item that shares its line is
-    /// on a ground in its place.
+    /// A tick, or a dash when mixed, if the row has room for one.
     fn draw_check(&self, window: &mut Window, cx: &mut App, drawn: &DrawnRow) {
         let check = drawn.place.check;
-        if drawn.place.shares && drawn.entry.check == Check::On {
-            self.draw_light(window, drawn.entry, drawn.place.frame);
-        }
         if crate::core::is_empty(&check) {
             return;
         }
@@ -1231,6 +1368,46 @@ impl RowPainter<'_> {
             );
         }
         self.draw_keys(window, cx, drawn);
+        if let Some(slide) = &entry.slide {
+            self.draw_slide(window, cx, slide, drawn);
+        }
+    }
+
+    /// The scale of a row that is slid, as the slider in Settings is drawn, with a dot for each step
+    /// that is further on; and what it is at, muted, at the row's far edge. At no step it has no
+    /// handle.
+    fn draw_slide(&self, window: &mut Window, cx: &mut App, slide: &Slide, drawn: &DrawnRow) {
+        const LINE: f32 = 4.0;
+        const DOT: f32 = 2.0;
+        let place = &drawn.place;
+        let (left, wide) = (
+            f32::from(place.track.origin.x),
+            f32::from(place.track.size.width),
+        );
+        let middle = f32::from(place.track.center().y);
+        let x_of = |at| {
+            let scale = (f64::from(left), f64::from(wide));
+            layout::step_x(scale, slide.steps.len(), at) as f32
+        };
+        let line = |to: f32| crate::core::frame(left, middle - LINE / 2.0, to - left, LINE);
+        let round = |x: f32, across: f32| {
+            crate::core::frame(x - across / 2.0, middle - across / 2.0, across, across)
+        };
+        let rail = mixed(Token::Foreground, 0.16);
+        self.fill(window, line(left + wide), rail, LINE / 2.0);
+        for further in slide.at.map_or(0, |at| at + 1)..slide.steps.len() {
+            self.fill(window, round(x_of(further), DOT), self.muted, DOT / 2.0);
+        }
+        if let Some(at) = slide.at {
+            let handle = layout::HANDLE as f32;
+            self.fill(window, line(x_of(at)), drawn.ink, LINE / 2.0);
+            self.fill(window, round(x_of(at), handle), drawn.ink, handle / 2.0);
+        }
+        let now = slide.now();
+        let mut end = place.keys;
+        let spare = end.size.width - px(crate::text::width(now, place.keys_face));
+        end.origin.x += spare.max(px(0.0));
+        self.draw_words(window, cx, now, place.keys_face, self.muted, end);
     }
 
     /// The row's shortcut at its far edge, if any.

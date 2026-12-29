@@ -8,8 +8,9 @@ agent picked there must be the one that starts. With an agent that had a convers
 model picked in that menu and a command picked in the list for "/" or the plus must reach the
 session, with what was typed left alone. A file carried from the tree to a conversation must go
 with what is typed next. A session's box must name its mode only while that is not the one a new
-session opens with. It needs FFmpeg and a desktop session, and keeps its pictures and logs
-under the printed scratch directory.
+session opens with. Either box must have the button that sends only while it holds something, and
+the effort slid along its scale must reach the agent once, as the pointer lets it go. It needs
+FFmpeg and a desktop session, and keeps its pictures and logs under the printed scratch directory.
 """
 
 import importlib.util
@@ -28,17 +29,20 @@ SAID = "Tidy the notes"
 # clear of its words and its buttons, and one of the tab over it.
 IN_BOX = [(x, 762) for x in range(820, 941, 20)]
 OVER_BOX = (800, 600)
-# The agent's name in the box, before its buttons at the right.
-AGENT = "1010:762"
+# The agent's name in the empty box, before the microphone at its right end.
+AGENT = "1042:762"
 # The model there in its place, of an agent that had a conversation before.
-MODEL = "1030:762"
+MODEL = "1062:762"
+# A corner of the button that sends, at the box's right end, clear of its arrow and of the
+# microphone, which is there while the box has no such button.
+SENDS = (1089, 753)
 # The second of four rows of the list over the box, and a point of the widget over the list.
 ROW = "600:655"
 OVER_LIST = (800, 300)
 # The plus at the left end of the box.
 PLUS = "422:762"
-# Where a session's box names a mode, before its model: points of the window, clear of both.
-MODE = "50:16:940:754"
+# Where a session's empty box names a mode, before its model: points of the window, clear of both.
+MODE = "50:16:972:754"
 
 
 def providers():
@@ -74,7 +78,7 @@ def apart(one, other):
     return max(abs(a - b) for a, b in zip(one, other))
 
 
-def start(folder, app, steps):
+def start(folder, app, steps, seconds=24):
     silence = folder / "silence.raw"
     silence.write_bytes(bytes(64000))
     kept = ("NR_", "STAND_IN_")
@@ -93,7 +97,7 @@ def start(folder, app, steps):
         # The box has its microphone, which nothing here presses.
         NR_MICROPHONE_HEARS=str(silence),
     )
-    run = ["sh", HERE / "native-run.sh", "24", folder / "app.log"]
+    run = ["sh", HERE / "native-run.sh", str(seconds), folder / "app.log"]
     subprocess.run(run, env=env, check=True)
 
 
@@ -105,6 +109,12 @@ def contrast(shot, crop):
     command += ["-frames:v", "1", "-f", "rawvideo", "-"]
     points = subprocess.check_output(command)
     return max(points) - min(points)
+
+
+def sends(shot, least=10):
+    """Whether the box has the button that sends: its ground is at least `least` from the box's,
+    also when it is dim."""
+    return apart(colour(shot, SENDS), colour(shot, IN_BOX[0])) > least
 
 
 def told(folder):
@@ -220,6 +230,41 @@ def check_mode(folder, app):
         raise ValueError(f"the box named the mode at the wrong time: {names}")
 
 
+def check_sends(folder, app):
+    """A session's box has the button that sends while something is typed in it and while the agent
+    works, where it stops it, and no such button otherwise. The effort's handle goes along its scale
+    with the pointer, and the agent is told of it once, where it is let go; a key steps it."""
+    module = providers()
+    module.prepare(folder, "claude", "claude-acp")
+    steps = (
+        "ev:wait,ev:wait,ev:wait,ev:click:700:762,ev:wait,ev:text:Begin,ev:key:return,"
+        "ev:wait,ev:wait,ev:wait,ev:wait,ev:click:600:762,ev:wait,ev:shot:rests,"
+        "ev:text:More,ev:wait,ev:shot:typed,ev:key:a:cmd,ev:key:delete,ev:wait,"
+        f"ev:shot:emptied,ev:click:{MODEL},ev:wait,ev:shot:menu,"
+        # The effort is the last row: from its first step to past its last, and one back by a key.
+        "ev:drag:918:715:1200:640,ev:wait,ev:shot:slid,ev:key:left,ev:wait,ev:shot:stepped,"
+        "ev:key:return,ev:wait,"
+        # The agent works on this until it is stopped.
+        "ev:click:600:762,ev:text:steer,ev:key:return,ev:wait,ev:shot:works,"
+        "ev:click:1098:762,ev:move:600:600,ev:wait,ev:wait,ev:shot:stopped,ev:state"
+    )
+    start(folder, app, steps, 30)
+    shots = ("rests", "typed", "emptied", "works", "stopped")
+    has = {shot: sends(folder / f"shots/{shot}.png") for shot in shots}
+    if has != {"rests": False, "typed": True, "emptied": False, "works": True, "stopped": False}:
+        raise ValueError(f"the box had the button that sends at the wrong time: {has}")
+    calls, _ = told(folder)
+    sets = [
+        (call["params"]["configId"], call["params"]["value"])
+        for call in calls
+        if call["method"] == "session/set_config_option"
+    ]
+    if sets != [("effort", "high"), ("effort", "medium")]:
+        raise ValueError(f"sliding the effort did not set it as it was let go: {sets}")
+    if not any(call["method"] == "session/cancel" for call in calls):
+        raise ValueError("the button did not stop the agent")
+
+
 def check_known(folder, app):
     """That agent's model and commands, listed over the widget: a press on a row is the row's
     and not the widget's."""
@@ -272,6 +317,11 @@ def check(folder, app, skin):
     )
     start(folder, app, steps)
     empty = folder / "shots/empty.png"
+    # Over a skin's picture the box itself changes by more than a dim button would.
+    least = 60 if skin else 10
+    has = [sends(folder / f"shots/{shot}.png", least) for shot in ("empty", "typed")]
+    if has != [False, True]:
+        raise ValueError(f"the box had the button that sends at the wrong time: {has}")
     box = [colour(empty, point) for point in IN_BOX]
     # The box is one flat colour, or glass, whose colour changes slowly. A picture drawn over
     # it, or a tab with no box, changes by 40 and more from one point to the next.
@@ -279,7 +329,8 @@ def check(folder, app, skin):
         raise ValueError(f"the tab's foot has no box: {box}")
     if skin and apart(box[0], colour(empty, OVER_BOX)) <= 6:
         raise ValueError("the skin's picture is not over the box")
-    if '"menus":[["Agent","claude","codex"]]' not in (folder / "app.log").read_text():
+    # Neither had a conversation before, so they are all there is to choose.
+    if '"menus":[["claude","codex"]]' not in (folder / "app.log").read_text():
         raise ValueError("the agents' menu did not stay open once the press was let go")
     calls, lines = told(folder)
     if lines[0]["note"]["opened"]["agent"] != "codex-acp":
@@ -311,6 +362,7 @@ def main():
         ("draft", lambda folder: check_draft(folder, app)),
         ("carried", lambda folder: check_carried(folder, app)),
         ("mode", lambda folder: check_mode(folder, app)),
+        ("sends", lambda folder: check_sends(folder, app)),
     ]
     for name, run in checks:
         try:

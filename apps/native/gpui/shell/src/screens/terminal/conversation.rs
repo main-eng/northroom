@@ -36,11 +36,12 @@
 //! the box begins with "Sent back: " for the person to say why, and Escape again takes that
 //! out.
 //!
-//! The box has a button at each end (`conversation_buttons`). The one at its left lists what
-//! the box takes, as typing the mark that begins a command does, without touching what is
-//! typed. The one at its right says what is in the box, as Return does, or stops the agent
-//! while it works and there is nothing to say. Left of that one are the words that say what the
-//! agent is set to, a press on which opens a menu (`conversation_options`).
+//! The button at the box's left end lists what the box takes (`conversation_buttons`), as typing
+//! the mark that begins a command does, without touching what is typed. The one at its right says
+//! what is in the box, as Return does, or stops the agent while it works and there is nothing to
+//! say; with neither to do the box has none (`conversation_sends`, `sending`). Left of that one are
+//! the words that say what the agent is set to, a press on which opens a menu
+//! (`conversation_options`).
 //!
 //! Between them is the microphone, where the app dictates (ADR-0022): a press or its key
 //! has the microphone heard, bars in its place show how loud the person is, and what they
@@ -52,6 +53,7 @@ use crate::screens::command_list::{CommandList, PressedOn};
 use crate::screens::microphone::{self, Microphone, paint_quiet, placed};
 use crate::screens::options;
 use crate::screens::page::marks::{self, Ready};
+use crate::screens::sending::Arrival;
 use gpui::{
     App, AppContext, Bounds, ContentMask, CursorStyle, Entity, FocusHandle, Focusable, Hitbox,
     MouseDownEvent, Pixels, Point, ScrollDelta, ScrollEvent, Window, point, px, size,
@@ -86,11 +88,11 @@ use northroom_core::sessions::conversation::ffi::{
     conversation_picks_files, conversation_picks_files_with, conversation_picture_at,
     conversation_press_for_menu, conversation_pressed, conversation_presses, conversation_put_away,
     conversation_read_out, conversation_recalled, conversation_refer, conversation_released,
-    conversation_say, conversation_scroll_code, conversation_select_all, conversation_sends_back,
-    conversation_sheet_button, conversation_show_other, conversation_shown,
-    conversation_source_button, conversation_speak, conversation_speak_button, conversation_stop,
-    conversation_to_latest, conversation_tray, conversation_tray_point, conversation_tray_press,
-    conversation_verdict_at, conversation_works,
+    conversation_say, conversation_scroll_code, conversation_select_all, conversation_sends,
+    conversation_sends_back, conversation_sheet_button, conversation_show_other,
+    conversation_shown, conversation_source_button, conversation_speak, conversation_speak_button,
+    conversation_stop, conversation_to_latest, conversation_tray, conversation_tray_point,
+    conversation_tray_press, conversation_verdict_at, conversation_works,
 };
 use std::time::Duration;
 
@@ -200,8 +202,12 @@ pub struct Shown {
     typing: FocusHandle,
     /// The box's microphone, and what it hears.
     microphone: Microphone,
-    /// The box's buttons as the core last gave them.
+    /// The box's buttons as the core last gave them, and how the one at its right comes and goes.
     buttons: Option<Buttons>,
+    arrival: Arrival,
+    /// In how many milliseconds that one is to be settled again though nothing else changes; 0 for
+    /// no such time.
+    sends_again_ms: u32,
     /// The button the pointer is over.
     over: Option<Control>,
     /// The list was opened by the button at the box's left: what it lists for, in place of
@@ -385,6 +391,8 @@ impl Shown {
             typing,
             microphone: Microphone::default(),
             buttons: None,
+            arrival: Arrival::default(),
+            sends_again_ms: 0,
             over: None,
             menu: None,
             gap: None,
@@ -429,9 +437,10 @@ impl Shown {
     }
 
     /// Puts the message box where the core places it in the screen at `frame`.
-    /// The gap check's line is settled first, once a draw, since the box and what is over it
-    /// are placed with it or without it.
+    /// The button at its right and the gap check's line are settled first, once a draw, since the
+    /// box and what is over it are placed with them or without them.
     pub fn place_message(&mut self, number: u64, frame: Bounds<Pixels>, cx: &mut App) {
+        self.sends_again_ms = conversation_sends(number, &self.message.read(cx).editing.content);
         let lines = self.lines(number, frame, cx);
         let over = match self.menu {
             Some(_) => Over::List,
@@ -1280,22 +1289,38 @@ impl Shown {
     // MARK: The box's buttons
 
     /// The buttons of terminal `number`'s message box in the screen at `frame`, in the
-    /// window, as the core says they are now: the one that lists, then the one that says.
+    /// window, as the core says they are now: the one that lists, then the one that says while
+    /// the box has it.
     pub fn buttons(
         &mut self,
         number: u64,
         frame: Bounds<Pixels>,
         cx: &App,
-    ) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    ) -> (Bounds<Pixels>, Option<Bounds<Pixels>>) {
         let lines = self.lines(number, frame, cx);
-        let typed = &self.message.read(cx).editing.content;
-        let buttons = conversation_buttons(number, extent(frame), lines, typed);
+        let buttons = conversation_buttons(number, extent(frame), lines);
+        let sends = buttons.sends.as_ref();
         let squares = (
             placed(&buttons.lists.square, frame),
-            placed(&buttons.sends.square, frame),
+            sends.map(|(sends, _)| placed(&sends.square, frame)),
         );
+        self.arrival.settle(number, squares.1.is_some());
         self.buttons = Some(buttons);
         squares
+    }
+
+    /// The button the pointer was over is gone from under it, so it is told nothing of it any more:
+    /// a button that is not there says nothing of the pointer leaving it. True when it was.
+    pub fn left_sends(&mut self) -> bool {
+        let gone = self
+            .buttons
+            .as_ref()
+            .is_some_and(|buttons| buttons.sends.is_none());
+        let was_over = gone && self.over == Some(Control::Sends);
+        if was_over {
+            self.over = None;
+        }
+        was_over
     }
 
     /// What the pointer resting on `control` is told, and where the control is in the screen
@@ -1311,7 +1336,7 @@ impl Shown {
                 (&lists.square, &lists.hint)
             }
             Control::Sends => {
-                let sends = &self.buttons.as_ref()?.sends;
+                let (sends, _) = self.buttons.as_ref()?.sends.as_ref()?;
                 (&sends.square, &sends.hint)
             }
             Control::Microphone => {
@@ -1345,30 +1370,15 @@ impl Shown {
         paint_quiet(Glyph::Plus, mark, square, window, cx);
     }
 
-    /// Draws the button that says what is in the box or stops the agent: its square filled
-    /// with the corners of every control, as the box's other buttons are lit, with an arrow on
-    /// it or the square that stands for stopping; faint while it does nothing. Lit, it is the
-    /// theme's call to action (Primary in Settings), as the first run's button is: the text
-    /// colour in a monochrome theme, a skin's accent in a skin.
+    /// Draws the button that says what is in the box or stops the agent, while the box has it.
     pub fn paint_sends(&self, frame: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        let Some(buttons) = &self.buttons else {
-            return;
-        };
-        let (square, mark) = (
-            placed(&buttons.sends.square, frame),
-            placed(&buttons.sends.mark, frame),
-        );
-        let (ground, ink) = match buttons.does {
-            Sends::Says | Sends::Stops => (color(Token::Cta), color(Token::CtaForeground)),
-            Sends::Rests => (
-                kit::theme::mixed(Token::Foreground, 0.1),
-                color(Token::MutedForeground),
-            ),
-        };
-        kit::draw::rounded(window, square, ground, CONTROL_RADIUS);
-        match buttons.does {
-            Sends::Says | Sends::Rests => kit::icons::draw(window, cx, Glyph::ArrowUp, mark, ink),
-            Sends::Stops => kit::draw::rounded(window, mark, ink, 2.0),
+        let sends = self
+            .buttons
+            .as_ref()
+            .and_then(|buttons| buttons.sends.as_ref());
+        if let Some((sends, does)) = sends {
+            let (square, mark) = (placed(&sends.square, frame), placed(&sends.mark, frame));
+            self.arrival.paint(*does, square, mark, window, cx);
         }
     }
 
@@ -1401,14 +1411,18 @@ impl Shown {
     /// The button at the box's right was pressed: what is in the box is said, which ends
     /// listening first while the person is heard; or the agent is stopped.
     pub fn press_sends(&mut self, number: u64, cx: &mut App) -> Said {
-        match self.buttons.as_ref().map(|buttons| buttons.does) {
+        let sends = self
+            .buttons
+            .as_ref()
+            .and_then(|buttons| buttons.sends.as_ref());
+        match sends.map(|(_, does)| *does) {
             Some(Sends::Says) if dictation_ended(number) => Said::Changed,
             Some(Sends::Says) => self.say(number, cx),
             Some(Sends::Stops) => {
                 conversation_stop(number);
                 Said::Changed
             }
-            Some(Sends::Rests) | None => Said::Nothing,
+            None => Said::Nothing,
         }
     }
 
@@ -1447,10 +1461,16 @@ impl Shown {
         self.end_edit(number, cx) || self.take_gap(number, cx)
     }
 
-    /// In how many milliseconds the window is to be drawn again for the gap check's line to
-    /// show, once the person has stopped typing; 0 for no such time.
+    /// In how many milliseconds the window is to be drawn again though nothing else changes: for
+    /// the gap check's line to show, once the person has stopped typing, or for the button at the
+    /// box's right to go, when the agent did not work on what was said; 0 for no such time.
     pub fn again_in_ms(&self) -> u32 {
-        self.gap_again_ms
+        let times = [self.gap_again_ms, self.sends_again_ms];
+        times
+            .into_iter()
+            .filter(|time| *time != 0)
+            .min()
+            .unwrap_or(0)
     }
 
     /// Draws the gap check's line in the screen at `frame`, on a ground while the pointer is
@@ -1515,7 +1535,7 @@ impl Shown {
             _ => None,
         };
         if let Some(words) = &self.options {
-            options::paint(words, frame, over, window, cx);
+            options::paint(words, self.arrival.aside(frame, window), over, window, cx);
         }
     }
 
@@ -1835,6 +1855,7 @@ impl Shown {
     /// Draws the box's microphone in the screen at `frame` (`Microphone::paint`).
     pub fn paint_microphone(&self, frame: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let lit = self.over == Some(Control::Microphone);
+        let frame = self.arrival.aside(frame, window);
         self.microphone.paint(frame, lit, window, cx);
     }
 

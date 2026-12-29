@@ -171,6 +171,8 @@ pub struct Entry {
     pub keeps_open: bool,
     pub role: Role,
     pub submenu: Option<Menu>,
+    /// A scale the row is slid along, in place of a row for each step of it.
+    pub slide: Option<Slide>,
     /// The entry id run by an X at the row's far end while the row is highlighted; a row of
     /// the new-session menu uses it to take the row off. Empty for no X.
     pub ends: String,
@@ -194,6 +196,7 @@ impl Entry {
             keeps_open: false,
             role: Role::None,
             submenu: None,
+            slide: None,
             ends: String::new(),
         }
     }
@@ -232,8 +235,22 @@ impl Entry {
         }
     }
 
+    /// A row titled `title` that is slid along the steps of `slide`.
+    pub fn sliding(title: &str, slide: Slide) -> Self {
+        Self {
+            slide: Some(slide),
+            ..Self::item("", title)
+        }
+    }
+
     pub fn icon(mut self, icon: Glyph) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Says what the row is at now, muted at its far end, where another has its shortcut.
+    pub fn at(mut self, now: impl Into<String>) -> Self {
+        self.shortcut = now.into();
         self
     }
 
@@ -285,6 +302,32 @@ impl Entry {
     }
 }
 
+/// A scale with a few steps on it, which a row lets the person slide along: how hard an agent
+/// thinks. The menu stays open as it is slid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Slide {
+    /// Its steps from the least up: the id passed on as it is slid there, and its name.
+    pub steps: Vec<(String, String)>,
+    /// The step it is at. `None` while it is at something that is not on the scale.
+    pub at: Option<usize>,
+    /// What that is called.
+    pub off: String,
+}
+
+impl Slide {
+    /// What it is at now, as the row's far end says it.
+    pub fn now(&self) -> &str {
+        let step = self.at.and_then(|at| self.steps.get(at));
+        step.map_or(&self.off, |(_, name)| name)
+    }
+
+    /// Every name `now` can give.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        let steps = self.steps.iter().map(|(_, name)| name.as_str());
+        steps.chain([self.off.as_str()])
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Menu {
     pub title: String,
@@ -294,9 +337,6 @@ pub struct Menu {
     pub min_width: f64,
     /// Row indices that follow the row above with no gap.
     pub tight: Vec<usize>,
-    /// Row indices of items on the line of the item before, which share its width: a few short
-    /// choices of one thing, the ticked one on a ground in place of a tick.
-    pub beside: Vec<usize>,
     /// Maximum height, beyond which rows scroll; 0 for no limit.
     pub max_height: f64,
     /// The size of glyphs before labels, and the gap from a glyph to its label.
@@ -327,7 +367,6 @@ impl Menu {
             entries,
             min_width: plain.min_width,
             tight: Vec::new(),
-            beside: Vec::new(),
             max_height: plain.max_height,
             icon_size: plain.icon_size,
             icon_gap: plain.icon_gap,

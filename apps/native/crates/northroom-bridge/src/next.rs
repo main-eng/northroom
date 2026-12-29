@@ -33,8 +33,9 @@ const MODE: &str = "mode";
 const PATIENCE: Duration = Duration::from_millis(250);
 /// The largest file read: many times what the longest lists of models and commands take.
 const LARGEST: u64 = 16 * 1024 * 1024;
-/// The effort that is only for the conversation it was picked in.
-pub const MOST: &str = "max";
+/// The efforts that are only for the conversation they were picked in: the most a model thinks,
+/// and Codex's step past it, which hands parts of the work to more agents.
+pub const MOST: [&str; 2] = ["max", "ultra"];
 /// The folder the files are in, inside the one the bridge keeps its files in.
 const FOLDER: &str = "next";
 /// What a note's name ends in (`note`).
@@ -143,8 +144,8 @@ pub fn picked(said: &Value, id: &str, apart: &[String]) -> Option<Change> {
             // another stays for that one.
             return true;
         };
-        let most = *category == EFFORT && text(option, "currentValue") == Some(MOST);
-        !most && (of == id || !apart.iter().any(|asked| asked == of))
+        let is_kept = text(option, "currentValue").is_none_or(|value| lasts(category, value));
+        is_kept && (of == id || !apart.iter().any(|asked| asked == of))
     };
     let categories: Vec<&'static str> = CARRIED.into_iter().filter(carried).collect();
     let mut picked = Picked::new();
@@ -165,6 +166,11 @@ pub fn picked(said: &Value, id: &str, apart: &[String]) -> Option<Change> {
     })
 }
 
+/// Whether `value`, picked for a carried option of this `category`, outlasts its conversation.
+fn lasts(category: &str, value: &str) -> bool {
+    category != EFFORT || !MOST.contains(&value)
+}
+
 impl Change {
     /// What was picked, for the conversations this bridge begins after.
     pub fn picks(&self) -> &Picked {
@@ -180,8 +186,9 @@ impl Next {
             .into_iter()
             .flatten()
             .filter_map(|(category, value)| {
-                let carried = CARRIED.contains(&category.as_str());
-                carried.then_some((category.clone(), value.as_str()?.to_owned()))
+                let value = value.as_str()?;
+                let is_carried = CARRIED.contains(&category.as_str()) && lasts(category, value);
+                is_carried.then(|| (category.clone(), value.to_owned()))
             });
         Self {
             picked: picked.collect(),
@@ -244,7 +251,7 @@ impl Next {
         let category = text(option, "category").and_then(|category| {
             CARRIED
                 .into_iter()
-                .find(|carried| *carried == category && (category, value) != (EFFORT, MOST))
+                .find(|carried| *carried == category && lasts(category, value))
         });
         if let Some(category) = category {
             option["currentValue"] = json!(value);
@@ -317,7 +324,7 @@ pub fn keep_commands(keeps_in: &Path, agent: &str, commands: &Value) -> io::Resu
 
 /// The person picked `value` for option `id` of `agent` with no conversation open: its next
 /// starts with it. Nothing for an option that is not carried, a value the agent does not list,
-/// or the effort that is for one conversation alone (`MOST`).
+/// or an effort that is for one conversation alone (`MOST`).
 pub fn pick(keeps_in: &Path, agent: &str, id: &str, value: &str) -> io::Result<()> {
     tell(
         keeps_in,
@@ -533,7 +540,7 @@ mod tests {
     fn said(model: &str, effort: &str, mode: &str) -> Value {
         json!({ "configOptions": [
             option("model", MODEL, model, &["opus", "fable"]),
-            option("effort", EFFORT, effort, &["medium", "high", "max"]),
+            option("effort", EFFORT, effort, &["medium", "high", "max", "ultra"]),
             option("fast", "speed", "off", &["on", "off"]),
             option("mode", MODE, mode, &["auto", "bypass"]),
         ] })
@@ -617,9 +624,14 @@ mod tests {
         assert_eq!(picks(&next), [("model", "opus"), (EFFORT, "high")]);
 
         // The hardest is this conversation's alone, and stays so as the model is changed.
-        assert_eq!(picked(&said("opus", "max", "auto"), "effort", &[]), None);
+        for most in MOST {
+            assert_eq!(picked(&said("opus", most, "auto"), "effort", &[]), None);
+        }
         let next = keep(picked(&said("fable", "max", "auto"), "model", &[]));
         assert_eq!(picks(&next), [("model", "fable"), (EFFORT, "high")]);
+        // One kept by a version that carried it is not carried on.
+        let older = json!({ "picked": { MODEL: "fable", EFFORT: "ultra" } });
+        assert_eq!(picks(&Next::of(&older)), [("model", "fable")]);
         assert_eq!(opens(&next)[1..], [("model", "fable"), (EFFORT, "high")]);
 
         // Another agent has its own, and a name that is no agent's has none.
@@ -641,6 +653,7 @@ mod tests {
             ("effort", "high"),
             // For one conversation alone, not carried, not listed, and no option.
             ("effort", "max"),
+            ("effort", "ultra"),
             ("mode", "bypass"),
             ("model", "retired"),
             ("speed", "on"),

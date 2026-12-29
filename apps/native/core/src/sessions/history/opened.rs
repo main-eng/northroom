@@ -39,9 +39,10 @@ pub fn offers(next: &next::Next) -> Live {
         // The hardest thinking is for one conversation alone, unless the agent's own settings
         // have it.
         let (role, current) = (setting.role, setting.current.clone());
-        setting
-            .values
-            .retain(|value| role != Role::Effort || value.id != next::MOST || value.id == current);
+        setting.values.retain(|value| {
+            let is_most = next::MOST.contains(&value.id.as_str());
+            role != Role::Effort || !is_most || value.id == current
+        });
     }
     live
 }
@@ -78,7 +79,8 @@ mod tests {
                 { "id": "effort", "category": "thought_level", "type": "select",
                     "currentValue": effort,
                     "options": [{ "value": "high", "name": "High" },
-                        { "value": "max", "name": "Max" }] },
+                        { "value": "max", "name": "Max" },
+                        { "value": "ultra", "name": "Ultra" }] },
                 { "id": "mode", "category": "mode", "type": "select", "currentValue": "plan",
                     "options": [{ "value": "plan", "name": "Plan" }] },
             ] })

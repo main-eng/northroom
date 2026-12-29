@@ -1676,7 +1676,7 @@ impl Editor {
             Row {
                 selectable: true,
                 has_submenu: false,
-                beside: false,
+                slides: false,
             };
             shown.len()
         ];
@@ -1690,7 +1690,12 @@ impl Editor {
                 self.pick_slash(pages, chosen, typing);
             }
             Intent::CloseAll => self.close_slash(),
-            Intent::Nothing | Intent::OpenSubmenu(_) | Intent::CloseSubmenu => {}
+            // Its rows open nothing and are not slid.
+            Intent::Nothing
+            | Intent::OpenSubmenu(_)
+            | Intent::CloseSubmenu
+            | Intent::SlideDown(_)
+            | Intent::SlideUp(_) => {}
         }
         true
     }

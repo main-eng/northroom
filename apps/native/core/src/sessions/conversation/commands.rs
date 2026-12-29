@@ -282,10 +282,10 @@ fn givable(live: &Live, name: &str) -> Vec<Listed> {
     let values = setting.map_or(&[][..], |setting| &setting.values);
     let language = crate::ffi::interface_language();
     let this_only = crate::strings::text(language, crate::strings::key::SESSIONS_THIS_ONLY);
-    // The one effort that new sessions do not start with once it is picked.
+    // The efforts that new sessions do not start with once they are picked.
     let ends_with_it = |value: &Value| {
         setting.is_some_and(|setting| setting.role == Role::Effort)
-            && value.id == northroom_bridge::next::MOST
+            && northroom_bridge::next::MOST.contains(&value.id.as_str())
     };
     values
         .iter()

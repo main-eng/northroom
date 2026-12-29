@@ -1494,10 +1494,11 @@ pub struct MessageBox {
     /// Its type's size and its line.
     pub face: (f64, f64),
     /// The square at its left end, at its foot, of the button that lists what the box takes; and
-    /// at its right end, of the one that says what is in it or stops the agent.
+    /// at its right end, of the one that says what is in it or stops the agent, while it has that
+    /// one (`sending`).
     pub lists: Frame,
-    pub says: Frame,
-    /// The microphone's square left of that one, when the box has one.
+    pub says: Option<Frame>,
+    /// The microphone's square left of that one, or at the right end, when the box has one.
     pub microphone: Option<Frame>,
     /// Where the words that say what the agent is set to go, left of those buttons (`options`).
     pub options: Frame,
@@ -1589,18 +1590,25 @@ pub struct Holds<'a> {
     pub attached: &'a [Attached],
     /// It has a microphone.
     pub dictates: bool,
+    /// It has the button that says what is in it or stops the agent (`sending`).
+    pub says: bool,
     /// How wide the words are that say what the agent is set to (`options`); 0 with none.
     pub options: f64,
 }
 
+/// How far what is left of the button that says what is in a box goes as that button comes or goes.
+pub const SAYS_MOVES: f64 = BUTTON + BUTTONS_APART;
+
 /// How wide the words that say what the agent is set to may be in the message box of a view
-/// `width` wide: what is typed keeps the room to be read in.
+/// `width` wide: what is typed keeps the room to be read in, and every button the box can have its
+/// own, so the words are the same whichever it has.
 pub fn options_room(width: f64, dictates: bool) -> f64 {
     let bare = message_box(
         width,
         0.0,
         Holds {
             dictates,
+            says: true,
             ..Holds::default()
         },
     );
@@ -1629,21 +1637,20 @@ pub fn message_box(width: f64, height: f64, holds: Holds) -> MessageBox {
     });
     let over = attached.map_or(top, |row| row.y);
     let bottom = top + above + tall + under;
-    let button = |x: f64| frame(x, bottom - BUTTON_IN - BUTTON, BUTTON, BUTTON);
-    let lists = button(left + BUTTON_IN);
-    let says = button(left + across - BUTTON_IN - BUTTON);
-    let microphone = holds
-        .dictates
-        .then(|| button(says.x - BUTTONS_APART - BUTTON));
-    let last = microphone.map_or(says.x, |square| square.x);
+    let row = bottom - BUTTON_IN - BUTTON;
+    let lists = frame(left + BUTTON_IN, row, BUTTON, BUTTON);
+    // From the right end, each where the one before it leaves off.
+    let mut end = left + across - BUTTON_IN;
+    let mut take = |wide: f64| {
+        let taken = frame(end - wide, row, wide, BUTTON);
+        end = taken.x - BUTTONS_APART;
+        taken
+    };
+    let says = holds.says.then(|| take(BUTTON));
+    let microphone = holds.dictates.then(|| take(BUTTON));
     let options = match holds.options > 0.0 {
-        true => frame(
-            last - BUTTONS_APART - holds.options,
-            says.y,
-            holds.options,
-            BUTTON,
-        ),
-        false => frame(last, says.y, 0.0, BUTTON),
+        true => take(holds.options),
+        false => frame(end + BUTTONS_APART, row, 0.0, BUTTON),
     };
     let (from, to) = match holds.lines {
         // Between the buttons either side of them.
@@ -2085,6 +2092,7 @@ mod tests {
             lines,
             attached,
             dictates,
+            says: true,
             options: 0.0,
         };
         message_box(width, height, holds)
@@ -2378,26 +2386,54 @@ mod tests {
         );
         // One button at each end, as far from the box's bottom as from its side.
         assert_eq!(plain.lists, frame(148.0, bottom - 36.0, 28.0, 28.0));
-        assert_eq!(plain.says, frame(right - 36.0, bottom - 36.0, 28.0, 28.0));
+        let says = plain.says.expect("a button to say it with");
+        assert_eq!(says, frame(right - 36.0, bottom - 36.0, 28.0, 28.0));
         assert_eq!(plain.microphone, None);
         assert_eq!(plain.words.x, plain.lists.x + 28.0 + 6.0);
-        assert_eq!(plain.words.x + plain.words.width, plain.says.x - 6.0);
+        assert_eq!(plain.words.x + plain.words.width, says.x - 6.0);
         // The microphone is left of the right one, and the words end before it. Nothing
         // else moves.
         let with = boxed(1000.0, 600.0, 1, &[], true);
         let square = with.microphone.expect("a microphone");
         assert_eq!((with.frame, with.over), (plain.frame, plain.over));
         assert_eq!((with.lists, with.says), (plain.lists, plain.says));
-        assert_eq!(square, frame(with.says.x - 32.0, with.says.y, 28.0, 28.0));
+        assert_eq!(square, frame(says.x - 32.0, says.y, 28.0, 28.0));
         assert_eq!(with.words.x, plain.words.x);
         assert_eq!(with.words.x + with.words.width, square.x - 6.0);
         // In a taller box they stay at its foot, under the words.
         let tall = boxed(1000.0, 600.0, 3, &[], true);
-        assert!(tall.words.y + tall.words.height <= tall.says.y);
+        assert!(tall.words.y + tall.words.height <= tall.lists.y);
         let under = tall.frame.y + tall.frame.height - 8.0;
-        for square in [tall.lists, tall.says, tall.microphone.expect("one")] {
+        let ends = [tall.says.expect("one"), tall.microphone.expect("one")];
+        for square in ends.into_iter().chain([tall.lists]) {
             assert_eq!(square.y + square.height, under);
         }
+    }
+
+    #[test]
+    fn with_nothing_to_say_the_microphone_is_at_the_box_s_end_and_the_rest_moves_up_to_it() {
+        let holds = |says, dictates| Holds {
+            says,
+            dictates,
+            options: 150.0,
+            ..Holds::default()
+        };
+        let laid = |says, dictates| message_box(1000.0, 600.0, holds(says, dictates));
+        let (rests, says) = (laid(false, true), laid(true, true));
+        assert_eq!(rests.says, None);
+        assert_eq!(rests.microphone, says.says, "where the button would be");
+        assert_eq!(rests.options.x, says.options.x + SAYS_MOVES);
+        assert_eq!(rests.words.x, says.words.x);
+        assert_eq!(rests.words.width, says.words.width + SAYS_MOVES);
+        assert_eq!((rests.frame, rests.lists), (says.frame, says.lists));
+        // With no microphone either, what the agent is set to ends the box.
+        let bare = laid(false, false);
+        assert_eq!(
+            bare.options.x + bare.options.width,
+            bare.frame.x + bare.frame.width - BUTTON_IN
+        );
+        // What it is set to is cut the same with the button and without.
+        assert_eq!(options_room(300.0, true), 0.0);
     }
 
     #[test]
@@ -2423,6 +2459,7 @@ mod tests {
         // What did not fit beside the buttons may fit on one line across the box.
         let over = Holds {
             lines: Lines::Over(1),
+            says: true,
             ..Holds::default()
         };
         let over = message_box(1000.0, 600.0, over);
@@ -2440,6 +2477,7 @@ mod tests {
     fn words_are_on_one_line_between_the_buttons_or_across_the_box_over_them() {
         let holds = |lines| Holds {
             lines,
+            says: true,
             options: 120.0,
             ..Holds::default()
         };
@@ -2461,6 +2499,7 @@ mod tests {
         let holds = |lines| Holds {
             lines,
             dictates: true,
+            says: true,
             options: 150.0,
             ..Holds::default()
         };
@@ -2472,7 +2511,7 @@ mod tests {
             microphone.x - BUTTONS_APART
         );
         assert_eq!(one.words.x + one.words.width, one.options.x - BUTTON_BESIDE);
-        assert_eq!((one.options.y, one.options.height), (one.says.y, BUTTON));
+        assert_eq!((one.options.y, one.options.height), (one.lists.y, BUTTON));
         // The box is no taller for them, and they stay where they are as lines are added.
         assert_eq!(one.frame, boxed(1000.0, 600.0, 1, &[], true).frame);
         let more = message_box(1000.0, 600.0, holds(Lines::Over(3)));

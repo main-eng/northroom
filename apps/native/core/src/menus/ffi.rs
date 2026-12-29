@@ -2223,8 +2223,9 @@ pub enum NrMenuRowKind {
 
 /// A drawn menu row (`menus::layout::Row`). `shortcut` is the text beside the label, empty for
 /// none; `image` means a glyph or image precedes the label; `ticked` reserves tick space (a
-/// tick, a dash, or a toggle); `tight` follows the row above with no gap; `beside` is on the
-/// line of the item before; `detail` is muted text on a second line, empty for none.
+/// tick, a dash, or a toggle); `tight` follows the row above with no gap; `slides` is what a row
+/// that is slid along a scale can be at (`menus::Slide::names`), one a line, empty for any other;
+/// `detail` is muted text on a second line, empty for none.
 #[repr(C)]
 pub struct NrMenuItem {
     pub kind: NrMenuRowKind,
@@ -2236,7 +2237,7 @@ pub struct NrMenuItem {
     pub submenu: bool,
     pub enabled: bool,
     pub tight: bool,
-    pub beside: bool,
+    pub slides: *const c_char,
 }
 
 /// A drawn menu's style (`menus::layout::Style`, from `menus::Menu`): `max_height` is 0 for no
@@ -2253,7 +2254,7 @@ pub struct NrMenuStyle {
 
 /// A row's part frames (`menus::layout::Place`); a missing part is an empty frame. `words` and
 /// `keys` are line boxes (top, height and maximum text width); a shortcut starts at `keys`'
-/// left.
+/// left, and what a slid row is at ends at its right.
 #[repr(C)]
 pub struct NrMenuRowPlace {
     pub frame: NrRect,
@@ -2268,8 +2269,8 @@ pub struct NrMenuRowPlace {
     /// An item's second line; empty for a row without one.
     pub detail: NrRect,
     pub detail_font: crate::board::ffi::NrCardFont,
-    /// It shares its line with other items, and is ticked by a ground in place of a tick.
-    pub shares: bool,
+    /// The scale the row is slid along (`menus::layout::step_x`); empty for any other row.
+    pub track: NrRect,
 }
 
 #[repr(C)]
@@ -2318,7 +2319,11 @@ pub unsafe extern "C" fn nr_menu_layout(
             submenu: item.submenu,
             enabled: item.enabled,
             tight: item.tight,
-            beside: item.beside,
+            // SAFETY: the same.
+            slides: unsafe { text_of(item.slides) }
+                .lines()
+                .map(str::to_owned)
+                .collect(),
         })
         .collect();
     let style = Style {
@@ -2360,7 +2365,7 @@ pub unsafe extern "C" fn nr_menu_layout(
             keys_font: font(place.keys_font),
             detail: rect(place.detail),
             detail_font: font(crate::menus::layout::DETAIL_FONT),
-            shares: place.shares,
+            track: rect(place.track),
         })
         .collect();
     NrMenuLayout {
@@ -2380,8 +2385,8 @@ pub unsafe extern "C" fn nr_menu_layout(
 pub struct NrMenuRow {
     pub selectable: bool,
     pub has_submenu: bool,
-    /// It is on the line of the row before.
-    pub beside: bool,
+    /// It is slid along a scale.
+    pub slides: bool,
 }
 
 fn rows_of(rows: *const NrMenuRow, count: usize) -> Vec<crate::menus::keys::Row> {
@@ -2394,7 +2399,7 @@ fn rows_of(rows: *const NrMenuRow, count: usize) -> Vec<crate::menus::keys::Row>
         .map(|row| crate::menus::keys::Row {
             selectable: row.selectable,
             has_submenu: row.has_submenu,
-            beside: row.beside,
+            slides: row.slides,
         })
         .collect()
 }
@@ -2414,6 +2419,9 @@ pub enum NrMenuIntent {
     Choose,
     /// Close the deepest submenu.
     CloseSubmenu,
+    /// Slide `row` a step down its scale, or up it.
+    SlideDown,
+    SlideUp,
 }
 
 /// What a key did in an open drawn menu, and the row involved.
@@ -2455,6 +2463,8 @@ pub unsafe extern "C" fn nr_menu_key(
             Intent::OpenSubmenu(row) => (NrMenuIntent::OpenSubmenu, row),
             Intent::Choose(row) => (NrMenuIntent::Choose, row),
             Intent::CloseSubmenu => (NrMenuIntent::CloseSubmenu, 0),
+            Intent::SlideDown(row) => (NrMenuIntent::SlideDown, row),
+            Intent::SlideUp(row) => (NrMenuIntent::SlideUp, row),
         };
     NrMenuKey { intent, row }
 }
@@ -2489,7 +2499,7 @@ pub extern "C" fn nr_menu_hover(
     let row = over.then_some(crate::menus::keys::Row {
         selectable: row.selectable,
         has_submenu: row.has_submenu,
-        beside: row.beside,
+        slides: row.slides,
     });
     let hover = crate::menus::keys::hover(row, enabled, deeper_open, deeper_is_rows);
     NrMenuHover {

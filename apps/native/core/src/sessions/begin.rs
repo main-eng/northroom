@@ -5,7 +5,7 @@
 //! It is the conversation's own box where a conversation has it, at the tab's foot
 //! (`conversation::layout::message_box`), so it is where it was once the session shows, and a
 //! skin's picture is whole over it. It has that box's buttons in their places: a plus that lists
-//! what the box takes, the microphone and the button that says what is in it. Where a
+//! what the box takes, the microphone and, once it holds something, the button that says it. Where a
 //! conversation says what its agent is set to (`conversation::options`) are the model and effort
 //! a session would start with, and a press on them lists the others, which are set for the next
 //! (`northroom_bridge::next`), and the agents to start in place of the one the box asks for. The
@@ -106,10 +106,10 @@ pub struct Placed {
     pub microphone: Option<Frame>,
     /// Where the words that say what a session starts with go (`Begins::options`).
     pub options: Frame,
-    /// The square at its right end of the button that starts the session, and the arrow on
-    /// it.
-    pub says: Frame,
-    pub arrow: Frame,
+    /// The square at its right end of the button that starts the session, and the arrow on it,
+    /// while the box has that button (`conversation::sending`).
+    pub says: Option<Frame>,
+    pub arrow: Option<Frame>,
     /// The rows of tiles over it that show what is attached, when something is.
     pub attached: Option<Frame>,
 }
@@ -166,8 +166,8 @@ pub fn place(area: Frame, holds: Holds) -> Placed {
         plus: moved(layout::lists_mark(laid.lists)),
         microphone: laid.microphone.map(moved),
         options: moved(laid.options),
-        says: moved(laid.says),
-        arrow: moved(layout::says_arrow(laid.says)),
+        says: laid.says.map(moved),
+        arrow: laid.says.map(layout::says_arrow).map(moved),
         attached: laid.attached.map(moved),
     }
 }
@@ -434,12 +434,12 @@ pub fn lists_hint() -> &'static str {
 }
 
 /// The menu a press on what `begins` starts with opens (`options::menu`): the agent's models and
-/// efforts, and the agents to choose from, the one of the row `chosen` in it ticked.
+/// efforts, and the agents to choose from, the one of the row `chosen` in it as the one it is at.
 pub fn begins_menu(begins: &Begins, chosen: Option<&str>) -> Menu {
     let offered = offered_now();
     let last = crate::ffi::agent_started_last();
     let agents = agents(&offered, starts(&offered, chosen, last.as_deref()));
-    options::menu(&begins.takes.settings, agents, language())
+    options::menu(&begins.takes.settings, Some(agents), language())
 }
 
 /// Starts a session that runs `command` in the folder worked in and shows it, as choosing its
@@ -714,6 +714,7 @@ mod tests {
     fn the_box_is_where_a_conversation_has_its_own_at_the_tabs_foot() {
         let holds = Holds {
             dictates: true,
+            says: true,
             options: 120.0,
             ..Holds::default()
         };
@@ -728,20 +729,21 @@ mod tests {
         assert_eq!(placed.frame.y, 42.0 + theirs.frame.y);
         let microphone = placed.microphone.expect("a microphone");
         assert_eq!(placed.lists.x, 240.0 + theirs.lists.x);
-        assert_eq!(placed.says.x, 240.0 + theirs.says.x);
+        let (says, arrow) = placed.says.zip(placed.arrow).expect("a button");
+        assert_eq!(says.x, 240.0 + theirs.says.expect("theirs").x);
         assert_eq!(placed.options.x, 240.0 + theirs.options.x);
         assert_eq!(microphone.x, 240.0 + theirs.microphone.expect("theirs").x);
         assert!(placed.lists.x > placed.frame.x && placed.lists.x < placed.words.x);
         assert!(placed.words.x + placed.words.width < placed.options.x);
         assert!(placed.options.x + placed.options.width < microphone.x);
-        assert!(placed.says.x + placed.says.width < placed.frame.x + placed.frame.width);
+        assert!(says.x + says.width < placed.frame.x + placed.frame.width);
         let within = |inner: Frame, outer: Frame| {
             inner.x >= outer.x
                 && inner.y >= outer.y
                 && inner.x + inner.width <= outer.x + outer.width
                 && inner.y + inner.height <= outer.y + outer.height
         };
-        assert!(within(placed.arrow, placed.says) && within(placed.says, placed.frame));
+        assert!(within(arrow, says) && within(says, placed.frame));
         assert!(within(placed.plus, placed.lists) && within(placed.lists, placed.frame));
         assert!(within(microphone, placed.frame) && within(placed.words, placed.frame));
         assert!(within(placed.options, placed.frame));
@@ -765,7 +767,7 @@ mod tests {
         assert_eq!(foot(&four), foot(&one));
         assert!(four.frame.height > one.frame.height + 3.0 * 24.0);
         // Its buttons stay at its foot.
-        assert_eq!((four.says.y, four.lists.y), (one.says.y, one.lists.y));
+        assert_eq!(four.lists.y, one.lists.y);
         // The box never leaves a short tab.
         let short = Frame {
             height: 120.0,

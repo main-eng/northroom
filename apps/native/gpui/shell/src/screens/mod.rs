@@ -33,6 +33,7 @@ pub mod options;
 pub mod page;
 pub mod page_players;
 pub mod preview;
+pub mod sending;
 pub mod settings;
 pub mod sidebar;
 pub mod sound;

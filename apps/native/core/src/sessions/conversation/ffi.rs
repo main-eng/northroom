@@ -8,6 +8,7 @@ use super::hit::Target;
 use super::layout::{self, message_box, message_box_over_footer, Holds, Judgement, OnTray};
 use super::questions::Picked;
 use super::screen::{self, Lent};
+use super::sending;
 use crate::board::ffi::{rect, NrCardMark};
 use crate::dictation::{self, Heard, Hears, State, BARS};
 use crate::ffi::{paths_of, with_shown, NrRect};
@@ -26,6 +27,7 @@ pub use super::gap::Over;
 /// say what the agent is set to one is (`options::Which`).
 pub use super::layout::Lines;
 pub use super::options::Which;
+pub use super::sending::{Sending, Sends};
 
 /// A film drawn in a conversation (`board::card::Mark::FilmAt`), played as pictures on a
 /// thread of the shell's own, as many at once as are drawn; on a Mac.
@@ -147,20 +149,23 @@ pub fn conversation_message(number: u64, (width, height): (f64, f64), lines: Lin
 /// The message box of terminal `number` as it is laid out everywhere: with the gap check's
 /// line over it while that shows, as last settled (`conversation_gap`), the row of what is
 /// attached over that, the tray over those while agents its agent started work (ADR-0026),
-/// the microphone when the app dictates (ADR-0022), what the agent is set to (`options`), and
-/// the room of the line under it that tells of a limit nearly used up (`footer`).
+/// the microphone when the app dictates (ADR-0022), the button that says what is in it as last
+/// settled (`conversation_sends`), what the agent is set to (`options`), and the room of the line
+/// under it that tells of a limit nearly used up (`footer`).
 fn placed(number: u64, width: f64, height: f64, lines: Lines) -> super::layout::MessageBox {
     let dictates = crate::dictation::ffi::dictation_offered();
     let over = screen::shown(number, |shown| {
         let over = (shown.tiles(), shown.tray_lines(), shown.gap_shows());
         let options = shown.options(layout::options_room(width, dictates)).width;
-        (over, options, shown.footer_has_room())
+        let says = shown.sending.does().is_some();
+        (over, (options, says), shown.footer_has_room())
     });
-    let ((tiles, tray, gap), options, footed) = over.unwrap_or_default();
+    let ((tiles, tray, gap), (options, says), footed) = over.unwrap_or_default();
     let holds = Holds {
         lines,
         attached: &tiles,
         dictates,
+        says,
         options,
     };
     let message = match footed {
@@ -238,13 +243,14 @@ pub fn conversation_options(
     lines: Lines,
 ) -> Option<Options> {
     let row = placed(number, width, height, lines).options;
-    let (laid, set) = screen::shown(number, |shown| (shown.options(row.width), shown.set_to()))?;
-    let hint = |which| {
-        let hint = match which {
-            Which::Model => crate::strings::key::SESSIONS_OPTIONS_HINT,
-            Which::Mode => crate::strings::key::SESSIONS_OPTIONS_MODE,
-        };
-        crate::strings::format(crate::ffi::interface_language(), hint, &[("set", &set)])
+    let (laid, of_model) = screen::shown(number, |shown| {
+        (shown.options(row.width), shown.options_hint())
+    })?;
+    let of_mode = crate::strings::key::SESSIONS_OPTIONS_MODE;
+    let of_mode = crate::strings::text(crate::ffi::interface_language(), of_mode);
+    let hint = |which| match which {
+        Which::Model => of_model.clone(),
+        Which::Mode => of_mode.to_owned(),
     };
     (!laid.marks.is_empty()).then(|| Options::of(laid.at(row), hint))
 }
@@ -470,82 +476,86 @@ pub struct Button {
     pub hint: String,
 }
 
-/// What the button at the right end of a message box does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sends {
-    /// Says what is in the box to the agent, as Return does: something is typed or attached,
-    /// or the person is heard, which a press ends.
-    Says,
-    /// Has the agent stop what it does, as Escape does: it works, and nothing is there to
-    /// say.
-    Stops,
-    /// Nothing: there is nothing to say or to stop, and the button is drawn faint.
-    Rests,
-}
-
 /// The buttons at either end of a message box.
 pub struct Buttons {
     /// The one at the left that lists what the box takes (`commands`), marked with a plus.
     pub lists: Button,
-    /// The one at the right, whose ground fills its square: what it does, and the mark on
-    /// that ground, an arrow while it says and a square while it stops.
-    pub sends: Button,
-    pub does: Sends,
+    /// The one at the right while the box has it, whose ground fills its square: what it does,
+    /// and the mark on that ground, an arrow while it says and a square while it stops.
+    pub sends: Option<(Button, Sends)>,
+}
+
+/// Settles whether the message box of terminal `number` has the button that says what is in it or
+/// stops the agent, while the box holds `typed`: the box is laid out with it, or without it, until
+/// this is asked again. Asked once a draw, before the box is placed. In how many milliseconds it is
+/// to be asked again though nothing else changes; 0 for no such time.
+pub fn conversation_sends(number: u64, typed: &str) -> u32 {
+    let (works, heard) = (screen::works(number), is_heard(number));
+    let again = screen::shown(number, |shown| {
+        let now = sending::Now {
+            holds: !typed.trim().is_empty() || shown.has_files(),
+            works,
+            heard,
+        };
+        shown.sending.settle(now, Instant::now())
+    });
+    again.flatten().map_or(0, |wait| {
+        u32::try_from(wait.as_millis()).unwrap_or(u32::MAX).max(1)
+    })
+}
+
+/// Settles the same button of the start box, which `holds` something or not: no agent works there.
+pub fn begin_sends(sending: &mut Sending, holds: bool) {
+    let now = sending::Now {
+        holds,
+        works: false,
+        heard: is_heard(crate::sessions::begin::NUMBER),
+    };
+    sending.settle(now, Instant::now());
+}
+
+/// Whether the person is heard for box `number`, or what they said there is being written down.
+fn is_heard(number: u64) -> bool {
+    match crate::dictation::ffi::state(number) {
+        State::Listening { .. } | State::Working { .. } => true,
+        State::Idle | State::Fetching { .. } | State::Blocked | State::Missing | State::Failed => {
+            false
+        }
+    }
 }
 
 /// The buttons of terminal `number`'s message box in a view `width` × `height`, while the
-/// box holds `typed` in `lines`.
-pub fn conversation_buttons(
-    number: u64,
-    (width, height): (f64, f64),
-    lines: Lines,
-    typed: &str,
-) -> Buttons {
+/// box holds `lines`.
+pub fn conversation_buttons(number: u64, (width, height): (f64, f64), lines: Lines) -> Buttons {
     let message = placed(number, width, height, lines);
     let language = crate::ffi::interface_language();
     let says = |key| crate::strings::text(language, key).to_owned();
-    let does = sends(number, typed);
-    let (mark, hint) = match does {
-        Sends::Says | Sends::Rests => (
-            layout::says_arrow(message.says),
-            crate::strings::key::SESSIONS_MESSAGE_SAYS,
-        ),
-        Sends::Stops => (
-            layout::stops_square(message.says),
-            crate::strings::key::SESSIONS_MESSAGE_STOPS,
-        ),
-    };
+    let does = screen::shown(number, |shown| shown.sending.does()).flatten();
+    let sends = message.says.zip(does).map(|(square, does)| {
+        let (mark, hint) = match does {
+            Sends::Says => (
+                layout::says_arrow(square),
+                crate::strings::key::SESSIONS_MESSAGE_SAYS,
+            ),
+            Sends::Stops => (
+                layout::stops_square(square),
+                crate::strings::key::SESSIONS_MESSAGE_STOPS,
+            ),
+        };
+        let button = Button {
+            square: rect(square),
+            mark: rect(mark),
+            hint: says(hint),
+        };
+        (button, does)
+    });
     Buttons {
         lists: Button {
             square: rect(message.lists),
             mark: rect(layout::lists_mark(message.lists)),
             hint: says(crate::strings::key::SESSIONS_MESSAGE_LISTS),
         },
-        sends: Button {
-            square: rect(message.says),
-            mark: rect(mark),
-            hint: says(hint),
-        },
-        does,
-    }
-}
-
-/// What the button at the right end of terminal `number`'s message box does while the box
-/// holds `typed`.
-fn sends(number: u64, typed: &str) -> Sends {
-    let heard = match crate::dictation::ffi::state(number) {
-        State::Listening { .. } | State::Working { .. } => true,
-        State::Idle | State::Fetching { .. } | State::Blocked | State::Missing | State::Failed => {
-            false
-        }
-    };
-    let files = screen::shown(number, |shown| shown.has_files()).unwrap_or(false);
-    if heard || !typed.trim().is_empty() || files {
-        Sends::Says
-    } else if screen::works(number) {
-        Sends::Stops
-    } else {
-        Sends::Rests
+        sends,
     }
 }
 

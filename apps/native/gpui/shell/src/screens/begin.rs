@@ -13,6 +13,7 @@
 
 use super::command_list::{CommandList, PressedOn};
 use super::microphone::{self, Microphone, paint_quiet, placed as in_frame};
+use super::sending::Arrival;
 use super::terminal::conversation::paint_part;
 use super::widgets::{PageAfter, PageBefore};
 use super::{Ask, Screen, on_bubble, options};
@@ -28,7 +29,7 @@ use kit::controls::input::{
 };
 use kit::menu::Run;
 use kit::nr::{NrWindowLayout, nr_script_run};
-use kit::theme::{CONTROL_RADIUS, Face, Token, color, mixed};
+use kit::theme::Face;
 use northroom_core::board::Frame;
 use northroom_core::columns::Opening;
 use northroom_core::dictation::Then;
@@ -38,8 +39,9 @@ use northroom_core::dictation::ffi::{
 use northroom_core::glyph::Glyph;
 use northroom_core::sessions::begin::{self, Begins, Does, NUMBER, Placed};
 use northroom_core::sessions::conversation::ffi::{
-    Commands, Lines, Listed, Which, begin_attached, begin_command, begin_commands, begin_dictation,
-    begin_options, begin_tiles, conversation_begins, conversation_picks_files_with, keep_pasted,
+    Commands, Lines, Listed, Sending, Sends, Which, begin_attached, begin_command, begin_commands,
+    begin_dictation, begin_options, begin_sends, begin_tiles, conversation_begins,
+    conversation_picks_files_with, keep_pasted,
 };
 use northroom_core::sessions::conversation::layout::Holds;
 use northroom_core::sessions::conversation::options::picked as picked_option;
@@ -67,6 +69,10 @@ pub struct Begin {
     /// The files that go with what is said.
     files: Vec<PathBuf>,
     microphone: Microphone,
+    /// The button that starts the session, which the box has while it holds something, and how it
+    /// comes and goes.
+    sending: Sending,
+    arrival: Arrival,
     /// The command of the agent picked in the menu of what a session starts with, which the box
     /// starts while it is offered.
     picked: Option<String>,
@@ -110,6 +116,8 @@ impl Begin {
             begins: None,
             files: Vec::new(),
             microphone: Microphone::default(),
+            sending: Sending::default(),
+            arrival: Arrival::default(),
             picked: None,
             over: None,
             list: CommandList::default(),
@@ -145,6 +153,7 @@ impl Begin {
         let holds = Holds {
             attached: &begin_tiles(&self.files),
             dictates,
+            says: self.sending.does().is_some(),
             options: options.map_or(0.0, |options| options.width),
             ..Holds::default()
         };
@@ -576,26 +585,17 @@ impl Begin {
             )
     }
 
-    /// Draws the button that starts the session, as a conversation's box draws the one that
-    /// says what is in it: lit in the theme's call to action once something is typed or
-    /// attached or the person is heard, faint until then.
-    fn paint_says(
-        &self,
-        square: Bounds<Pixels>,
-        arrow: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let heard = self.microphone.shows.as_ref();
-        let heard = heard.is_some_and(|shows| shows.bars.is_some());
+    /// Settles whether the box has the button that starts the session: while something is typed or
+    /// attached. One that goes from under the pointer says nothing of itself any more.
+    fn settle_says(&mut self, cx: &mut Context<Self>) {
         let typed = !self.field.read(cx).editing.content.trim().is_empty();
-        let (ground, ink) = if typed || heard || !self.files.is_empty() {
-            (color(Token::Cta), color(Token::CtaForeground))
-        } else {
-            (mixed(Token::Foreground, 0.1), color(Token::MutedForeground))
-        };
-        kit::draw::rounded(window, square, ground, CONTROL_RADIUS);
-        kit::icons::draw(window, cx, Glyph::ArrowUp, arrow, ink);
+        begin_sends(&mut self.sending, typed || !self.files.is_empty());
+        let there = self.sending.does().is_some();
+        self.arrival.settle(NUMBER, there);
+        if !there && self.over == Some(Control::Says) {
+            self.over = None;
+            cx.emit(Ask::Tooltip(None));
+        }
     }
 }
 
@@ -617,6 +617,7 @@ impl Render for Begin {
         let Some(area) = self.area.filter(|_| self.begins.is_some()) else {
             return root;
         };
+        self.settle_says(cx);
         let placed = self.placed(area, cx);
         // The widgets over the box make room for its lines.
         let grown = begin::rests(framed(area)).y - placed.top();
@@ -655,7 +656,7 @@ impl Render for Begin {
                 |_, _, _, _| dictation_pressed(NUMBER),
                 |screen, window, cx| {
                     let lit = screen.over == Some(Control::Microphone);
-                    let window_whole = Bounds::default();
+                    let window_whole = screen.arrival.aside(Bounds::default(), window);
                     screen.microphone.paint(window_whole, lit, window, cx);
                 },
                 cx,
@@ -663,19 +664,23 @@ impl Render for Begin {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release_microphone))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_microphone))
         });
-        let (says, arrow) = (bounds(placed.says), bounds(placed.arrow));
-        let says = Self::button(
-            "begin-says",
-            Control::Says,
-            says,
-            |screen, press, window, cx| {
-                if press.click_count <= 1 {
-                    screen.says(window, cx);
-                }
-            },
-            move |screen, window, cx| screen.paint_says(says, arrow, window, cx),
-            cx,
-        );
+        let says = placed.says.zip(placed.arrow).map(|(square, arrow)| {
+            let (square, arrow) = (bounds(square), bounds(arrow));
+            Self::button(
+                "begin-says",
+                Control::Says,
+                square,
+                |screen, press, window, cx| {
+                    if press.click_count <= 1 {
+                        screen.says(window, cx);
+                    }
+                },
+                move |screen, window, cx| {
+                    screen.arrival.paint(Sends::Says, square, arrow, window, cx);
+                },
+                cx,
+            )
+        });
         // A drag over the words selects them, and pulls nothing behind the box. A swipe over it is
         // Home's still.
         let ground =
@@ -710,7 +715,7 @@ impl Render for Begin {
             .child(drop)
             .child(lists)
             .children(microphone)
-            .child(says)
+            .children(says)
             .children(self.options(placed, cx))
             .children(self.tiles(&placed, cx))
             .children(self.commands(area, &placed, cx))
@@ -731,6 +736,7 @@ impl Begin {
             move |screen, window, cx| {
                 let over = (screen.over == Some(Control::Options)).then_some(Which::Model);
                 let whole = Bounds::from_corners(point(px(0.0), px(0.0)), word.bottom_right());
+                let whole = screen.arrival.aside(whole, window);
                 options::paint(&laid, whole, over, window, cx);
             },
             cx,

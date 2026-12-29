@@ -3,8 +3,9 @@
 //! (`readings`), laid out as marks a shell draws (`layout`), only the parts in view (`view`),
 //! with the places in them a press acts on (`hit`) and the words found in them (`find`).
 //! `screen` holds the ones on screen and keeps them read; `options` says in the message box
-//! what the agent is set to, and `footer` under it when a limit is nearly used up; `commands` is the list over the message box, of what the agent takes by
-//! name and of the choices it gives with what it asks, `questions` is how the questions it
+//! what the agent is set to, `sending` has the button that says what is in it, and `footer` is
+//! under it when a limit is nearly used up; `commands` is the list over the message box, of what
+//! the agent takes by name and of the choices it gives with what it asks, `questions` is how the questions it
 //! asks are answered there, `mentions` how a file is named there, and `gap` the line over it
 //! that offers a way to check a change; `export` saves a conversation as a Markdown file, and
 //! `as_sheet` a table of it as delimited text (`new_file`). A shell asks for what to draw
@@ -30,6 +31,7 @@ pub mod questions;
 pub mod readings;
 mod screen;
 pub mod select;
+pub mod sending;
 mod skills;
 #[cfg(test)]
 mod timed;

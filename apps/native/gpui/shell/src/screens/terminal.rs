@@ -1754,21 +1754,26 @@ impl Render for Terminal {
                     )
                     .size_full(),
                 );
-            let sends = Self::control("sends", Control::Sends, sends, cx)
-                .on_mouse_down(MouseButton::Left, cx.listener(Self::press_sends))
-                .child(
-                    canvas(
-                        |_, _, _| (),
-                        move |_, (), window, cx| {
-                            right.update(cx, |screen, cx| {
-                                screen.conversation.paint_sends(frame, window, cx);
-                            });
-                        },
+            let sends = sends.map(|square| {
+                Self::control("sends", Control::Sends, square, cx)
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::press_sends))
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |_, (), window, cx| {
+                                right.update(cx, |screen, cx| {
+                                    screen.conversation.paint_sends(frame, window, cx);
+                                });
+                            },
+                        )
+                        .size_full(),
                     )
-                    .size_full(),
-                );
-            [lists, sends]
+            });
+            std::iter::once(lists).chain(sends).collect::<Vec<_>>()
         });
+        if self.conversation.left_sends() {
+            cx.emit(Ask::Tooltip(None));
+        }
         let finder = match message {
             Some(_) => self.conversation.place_find(frame, cx),
             None => self.finder.place(frame, cx),
