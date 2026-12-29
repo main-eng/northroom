@@ -3,7 +3,9 @@
 Starts the app twice on Home in a theme with a painting, with one widget pinned: once with the
 theme's own glass, and once with clear glass whose panes touch. The painting has to show through
 the title bar and through the widget, whose page is clear where it paints nothing: blurred in the
-first, and with its lines in the second. Each window is left as a picture in <folder>.
+first, and with its lines in the second. Then the model's menu is opened from the start box: the
+slider in it has to have its white handle, which the graphics card draws as it does the light and
+the shapes round it. Each window is left as a picture in <folder>, and the first with its menu.
 
 Usage: scripts/glass-check.py <program> <folder>   (a new folder under a system temp folder)
 """
@@ -25,6 +27,13 @@ color: var(--nr-foreground); font: 13px system-ui } h1 { font-size: 15px; margin
 # The widget has the right half of Home.
 CELLS = {"x": 24, "y": 0, "width": 24, "height": 32}
 LOOKS = {"frosted": {}, "clear": {"glass": {"blur": 0, "spacing": 0}}}
+# What an agent said in a conversation before this one, so the start box names its model.
+MODEL = ("model", ["A model with a long name", "Another"])
+EFFORT = ("thought_level", ["Low", "Medium", "High", "Xhigh"])
+# The model's name, in points of the window: it is under this with a microphone beside it or none.
+NAME = "1050:762"
+# Where the slider is, and the least of it that is white: the handle is a fiftieth of it.
+SLIDER, HANDLE = (0.60, 0.80, 0.90, 0.92), 0.012
 # How long each window is up, and how much of that is left once its picture is asked for. With no GPU
 # the theme's painting and the widget's page can come many seconds after the window does.
 SECONDS = int(os.environ.get("NR_START_SECONDS", "15"))
@@ -99,6 +108,35 @@ def seen(path):
     return found
 
 
+def white(path):
+    """How much of the slider's place is white."""
+    left, top, right, foot = SLIDER
+    picture = list(rows(path))
+    found = every = 0
+    for row, step in picture[int(top * len(picture)) : int(foot * len(picture))]:
+        wide = len(row) // step
+        for at in range(int(left * wide) * step, int(right * wide) * step, step):
+            found += min(row[at : at + 3]) > 250
+            every += 1
+    return found / every
+
+
+def known():
+    options = [
+        {
+            "id": kind,
+            "name": kind,
+            "category": kind,
+            "type": "select",
+            "currentValue": values[0],
+            "options": [{"value": value, "name": value} for value in values],
+        }
+        for kind, values in (MODEL, EFFORT)
+    ]
+    options[1]["currentValue"] = "High"
+    return {"opens": {"configOptions": options}, "picked": {}, "commands": []}
+
+
 def start(program, folder, changes):
     for made in ("drive", "support", "metadata", "trash", "shots"):
         (folder / made).mkdir(parents=True)
@@ -108,6 +146,8 @@ def start(program, folder, changes):
     # As the app keeps a widget's path, which on Windows is the long form `canonicalize` gives.
     pinned = ("\\\\?\\" if os.name == "nt" else "") + str(drive / "Today.html")
     pages = [{"path": pinned, "cells": CELLS}]
+    (folder / "support/agents/next").mkdir(parents=True)
+    (folder / "support/agents/next/claude-acp.json").write_text(json.dumps(known()))
     look = {"theme": "dark", "skin": THEME, "playGif": False, "changes": {THEME: changes}}
     (folder / "metadata/view.json").write_text(json.dumps({"widgets": {"pages": pages}}))
     (folder / "metadata/settings.json").write_text(json.dumps({"appearance": look}))
@@ -123,15 +163,18 @@ def start(program, folder, changes):
         NR_SNAPSHOT_DIR=(folder / "shots").as_posix(),
         NR_SNAPSHOT_AFTER="120",
         # A wait is half a second.
-        NR_DO=",".join(["ev:wait"] * 2 * (SECONDS - LEFT) + ["ev:shot:home"]),
+        NR_DO=",".join(
+            ["ev:wait"] * 2 * (SECONDS - LEFT)
+            + ["ev:shot:home", f"ev:click:{NAME}", "ev:wait", "ev:wait", "ev:shot:menu"]
+        ),
     )
     script, log = (HERE / "native-run.sh").as_posix(), (folder / "app.log").as_posix()
     subprocess.run(["sh", script, str(SECONDS), log], env=env, check=True)
-    shot = folder / "shots/home.png"
-    if not shot.exists():
+    shots = [folder / f"shots/{shot}.png" for shot in ("home", "menu")]
+    if not all(shot.exists() for shot in shots):
         said = (folder / "app.log").read_text(encoding="utf-8", errors="replace")
         raise SystemExit(f"glass-check: no picture of the window; the app said:\n{said}")
-    return shot
+    return shots
 
 
 def main():
@@ -144,9 +187,15 @@ def main():
             name: pool.submit(start, program, out / name, changes)
             for name, changes in LOOKS.items()
         }
-    for name, shot in started.items():
+    opened = out / "menu.png"
+    opened.write_bytes(started["frosted"].result()[1].read_bytes())
+    handle = white(opened)
+    print(f"menu: {handle:.3f} of the slider's place is its handle")
+    if handle < HANDLE:
+        wrong.append("the slider in the model's menu has no handle")
+    for name, shots in started.items():
         kept = out / f"{name}.png"
-        kept.write_bytes(shot.result().read_bytes())
+        kept.write_bytes(shots.result()[0].read_bytes())
         for place, (lines, tones) in seen(kept).items():
             print(f"{name}: the {place} has lines of {lines:.2f} and tones over {tones:.1f}")
             if tones < FLAT:
