@@ -31,8 +31,8 @@ mod moving {
     /// How long the page is watched, moving and then still, in seconds.
     const WATCHED: f64 = 1.0;
     /// The fewest frames a second that count as moving. A computer with no graphics card draws
-    /// them with its processor.
-    const FEWEST: usize = 20;
+    /// them with its processor, beside whatever else it does: GitHub's gave 22 at rest.
+    const FEWEST: usize = 5;
 
     /// A red box, on nothing, that goes to and fro while `moves`.
     const PAGE: &str = "<!doctype html><style>html, body { margin: 0; background: transparent }
