@@ -21,12 +21,15 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long the open window has to take what it is handed. It may itself be just starting.
 const TAKEN_WITHIN: Duration = Duration::from_secs(10);
 /// How long a second start waits to hear: longer, so that it hears of a window that did not.
 const HEARD_WITHIN: Duration = Duration::from_secs(12);
+/// How long a window that closes, or was just opened, has to let go of the door or to answer at it.
+const SETTLES_WITHIN: Duration = Duration::from_secs(3);
+const ASKED_AGAIN_AFTER: Duration = Duration::from_millis(20);
 /// The longest line either end reads. No path or address is near it.
 const LINE_MOST_BYTES: u64 = 256 * 1024;
 /// How much of its digest names a door.
@@ -168,20 +171,7 @@ pub fn start(said: Option<&str>, wake: fn()) -> Start {
     let Some(program) = crate::update::package::started_from() else {
         return Start::Opens(None);
     };
-    let place = Place::of(&crate::paths::get().support, &program);
-    let handed = Handed::of(said);
-    if place.hand_over(&handed, HEARD_WITHIN) {
-        return Start::HandedOver;
-    }
-    match place.listen(TAKEN_WITHIN, wake) {
-        Ok(listening) => Start::Opens(Some(listening)),
-        // Another start came to listen since: two presses in a row.
-        Err(_) if place.hand_over(&handed, HEARD_WITHIN) => Start::HandedOver,
-        Err(failed) => {
-            eprintln!("a second start will open a second window: {failed}");
-            Start::Opens(None)
-        }
-    }
+    Place::of(&crate::paths::get().support, &program).start(&Handed::of(said), wake)
 }
 
 /// Where the starts of one program that keeps its files in one folder find each other.
@@ -198,6 +188,26 @@ impl Place {
         Self {
             keeps_in: keeps_in.to_owned(),
             name,
+        }
+    }
+
+    /// Hands `handed` over, or listens here. A window that closes says so a moment before it lets go
+    /// of the door, and of two starts in a row the second finds the first at it: both are asked
+    /// again. One that hangs has had its time by then.
+    fn start(&self, handed: &Handed, wake: fn()) -> Start {
+        let until = Instant::now() + SETTLES_WITHIN;
+        loop {
+            if self.hand_over(handed, HEARD_WITHIN) {
+                return Start::HandedOver;
+            }
+            match self.listen(TAKEN_WITHIN, wake) {
+                Ok(listening) => return Start::Opens(Some(listening)),
+                Err(_) if Instant::now() < until => std::thread::sleep(ASKED_AGAIN_AFTER),
+                Err(failed) => {
+                    eprintln!("a second start will open a second window: {failed}");
+                    return Start::Opens(None);
+                }
+            }
         }
     }
 
@@ -348,7 +358,6 @@ impl Drop for Listening {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     /// Longer than a slow machine takes for what is to happen at once.
     const LONG: Duration = Duration::from_secs(20);
@@ -383,6 +392,14 @@ mod tests {
                 return handed;
             }
             std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn listens(start: Start) -> Listening {
+        match start {
+            Start::Opens(Some(listening)) => listening,
+            Start::Opens(None) => panic!("it opens a window that no later start finds"),
+            Start::HandedOver => panic!("nobody took its file"),
         }
     }
 
@@ -429,16 +446,20 @@ mod tests {
         assert_eq!(hangs.take(), [], "what went back is not opened twice");
         drop(hangs);
 
-        let closes = place().listen(LONG, nobody).expect("listening again");
-        let asked = Arc::clone(&closes.asked);
-        let second = place();
-        let second = std::thread::spawn(move || second.hand_over(&a_file(StartedBy::Person), LONG));
-        while asked.0.relock().waiting.is_empty() {
-            std::thread::sleep(Duration::from_millis(2));
+        // Windows has the door held a moment after it closes, some of the time. Each start must
+        // listen all the same: later ones would open windows of their own.
+        let mut open = listens(place().start(&a_file(StartedBy::Person), nobody));
+        for _ in 0..10 {
+            let asked = Arc::clone(&open.asked);
+            let next = place();
+            let next = std::thread::spawn(move || next.start(&a_file(StartedBy::Person), nobody));
+            while asked.0.relock().waiting.is_empty() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            drop(open);
+            open = listens(next.join().expect("the next start"));
+            assert!(!asked.ask(a_file(StartedBy::Person), LONG, nobody));
         }
-        drop(closes);
-        assert!(!second.join().expect("the second start"));
-        assert!(!asked.ask(a_file(StartedBy::Person), LONG, nobody));
     }
 
     /// Each has tabs, or a build, of its own.
