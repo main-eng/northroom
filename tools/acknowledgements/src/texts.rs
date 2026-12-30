@@ -80,15 +80,20 @@ fn entry_of(path: &Path, name: &str) -> std::io::Result<Entry> {
         return Ok(Entry::Other);
     }
     let text = read_text(path)?;
-    Ok(if is_link_left_as_text(&text) {
-        Entry::Other
+    if !is_link_left_as_text(&text) {
+        return Ok(Entry::Licence(text));
+    }
+    // Git on Windows writes a link so too, and there what it names is in the same checkout.
+    let named = path.with_file_name(text);
+    Ok(if named.is_file() {
+        Entry::Licence(read_text(&named)?)
     } else {
-        Entry::Licence(text)
+        Entry::Other
     })
 }
 
 /// A link to a licence elsewhere in its repository that was packaged as a file holding only
-/// the link's target (`../LICENSE`), which is no licence at all.
+/// the link's target (`../LICENSE`), which without that is no licence at all.
 fn is_link_left_as_text(text: &str) -> bool {
     text.contains('/') && !text.contains(char::is_whitespace)
 }
@@ -340,6 +345,26 @@ mod tests {
         for name in ["copying.rs", "license.json", "README.md", "Cargo.toml"] {
             assert!(!names_licence(name), "{name}");
         }
+    }
+
+    #[test]
+    fn a_link_written_as_text_is_the_licence_it_names_where_that_is_there() {
+        let folder = format!("acknowledgements-texts-{}", std::process::id());
+        let root = std::env::temp_dir().join(folder);
+        for package in ["there", "gone"] {
+            fs::create_dir_all(root.join(package)).unwrap();
+        }
+        fs::write(root.join("LICENSE-MIT"), "The terms").unwrap();
+        fs::write(root.join("there/LICENSE-MIT"), "../LICENSE-MIT").unwrap();
+        fs::write(root.join("gone/LICENSE-MIT"), "../../LICENSE-MIT").unwrap();
+        let texts = |package: &str| {
+            let found = find_licence_files(&root.join(package)).unwrap();
+            found.into_iter().map(|one| one.text).collect::<Vec<_>>()
+        };
+        let (there, gone) = (texts("there"), texts("gone"));
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(there, ["The terms"]);
+        assert_eq!(gone.len(), 0);
     }
 
     #[test]
