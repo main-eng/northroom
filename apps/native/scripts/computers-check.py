@@ -5,7 +5,9 @@ Three computers are stood in for on this one, each with its own folders: one wit
 one just like the first, with a window of its own. The same steps are taken in both windows, over
 Home, a conversation, what its agent names, a table, a page, a picture, a live page, a search, a
 copied file and a session not yet begun. A widget on Home keeps its data in a database that a program
-there has open: what that program writes, the widget must hear of within HEARD_MS. Under the title
+there has open: what that program writes, the widget must hear of within HEARD_MS. It also reads a
+file once it has loaded, from a folder nothing else shows: written again there, the file must have
+been read again within READ_MS. Under the title
 bar and beside the sidebar's foot, which says whose drive it is, the pictures must be the same, in
 the dark and in the light. Going to the other computer and back must draw within SWITCHED_MS. While
 that computer does not answer, a widget of this one's own must go on within STOOD_STILL_MS.
@@ -40,8 +42,8 @@ WAIT = "ev:wait,ev:wait"
 # The tree's rows in the 1280 x 800 window are 30 apart from y 61, a folder's first: it is pressed
 # last, since it opens over the others.
 ROWS = {"Numbers.csv": 91, "Page.html": 121, "Picture.png": 151, "Plan.md": 181, "Films": 61}
-# `Notes.md` in the tree once Films is open.
-NOTES = "100:151"
+# `Notes.md` in the tree once Films is open, below the folder in it.
+NOTES = "100:181"
 # What is seen once the rows were opened.
 LAST = ["search", "found", "copied", "begin"]
 # The window's title bar, and the sidebar's width and its foot, in points. The foot names the
@@ -62,6 +64,10 @@ SWITCHED_MS = 100
 FOLLOWED_MS = 1000
 # How long a row a program there writes may take until a widget here wrote that it heard.
 HEARD_MS = 1500
+# How long a file a program there writes may take until a widget here read it again, and how long
+# after it has loaded the widget reads it.
+READ_MS = 2500
+READS_AFTER_MS = 300
 # How long this computer's own widget may stand still while the window goes to a computer that does
 # not answer and comes back, which the steps take a second or two of.
 STOOD_STILL_MS = 6000
@@ -96,7 +102,10 @@ asks("SELECT name FROM sold WHERE rowid = 1").then(a => first.textContent = a.ro
 const hears = () => asks("INSERT INTO heard SELECT count(*) FROM sold").catch(fault)
 addEventListener("nr:change", hears)
 hears()
-</script>"""
+const reads = () => fetch("Nights/last.txt").then(r => r.text())
+  .then(words => __nr.sql("sold.db", "INSERT INTO read VALUES (?)", [words])).catch(fault)
+addEventListener("load", () => setTimeout(reads, READS_AFTER_MS))
+</script>""".replace("READS_AFTER_MS", str(READS_AFTER_MS))
 BOARD_AT = {"x": 3, "y": 3, "width": 18, "height": 12}
 # A widget of this computer's own that writes down that it goes on, five times a second.
 GOES_ON = """<!doctype html><title>Goes on</title><p>Here</p><script>
@@ -161,9 +170,11 @@ def fill(folder):
     # A widget on its Home, which reads the file beside it, and stands on the picture there.
     (drive / "Films/Board.html").write_text(BOARD)
     (drive / "Films/sold.txt").write_text("37 this month")
+    (drive / "Films/Nights").mkdir()
+    (drive / "Films/Nights/last.txt").write_text("The Kid")
     with sqlite3.connect(drive / "Films/sold.db") as sold:
         sold.execute("PRAGMA journal_mode = WAL")
-        sold.executescript("CREATE TABLE sold (name); CREATE TABLE heard (rows)")
+        sold.executescript("CREATE TABLE sold (name); CREATE TABLE heard (rows); CREATE TABLE read (words)")
     stands_on = 'url("Dusk.png") center / cover'
     pinned = {"path": str(drive / "Films/Board.html"), "cells": BOARD_AT, "background": stands_on}
     kept = {"widgets": {"space": 8, "pages": [pinned]}}
@@ -293,25 +304,29 @@ def stood_still(here, app):
 
 def hears(folder):
     """How long the widget took to hear of a row that a program on `folder`'s computer wrote, which
-    has the database open all the while; None when it never did."""
+    has the database open all the while, and then to read a file again that it wrote; None for what
+    never came."""
     sold = sqlite3.connect(folder / "drive/Films/sold.db", isolation_level=None)
     sold.execute("INSERT INTO sold VALUES ('The Kid')")
     heard = "SELECT count(*) FROM heard WHERE rows = ?"
+    read = "SELECT count(*) FROM read WHERE words = ?"
 
-    def told(rows, seconds):
+    def told(rows, seconds, asked=heard):
         began = time.monotonic()
         while time.monotonic() < began + seconds:
-            if sold.execute(heard, [rows]).fetchone()[0]:
+            if sold.execute(asked, [rows]).fetchone()[0]:
                 return (time.monotonic() - began) * 1000
             time.sleep(0.005)
         return None
 
-    if told(1, 40) is None:
-        return None
+    if told(1, 40) is None or told("The Kid", 5, read) is None:
+        return None, None
     # Past the look at what it wrote itself, which it is not told of.
     time.sleep(1)
     sold.execute("INSERT INTO sold VALUES ('City Lights')")
-    return told(2, 5)
+    row = told(2, 5)
+    (folder / "drive/Films/Nights/last.txt").write_text("City Lights")
+    return row, told("City Lights", 10, read)
 
 
 def steps_there():
@@ -403,10 +418,13 @@ def check(root, look, app):
         finally:
             subprocess.run([host, "stop"], env=environment(there), check=False)
     wrong = compare(look, here, alone)
-    heard = hearing[0].result()
-    print(f"{look:5} a widget heard of a row written there after {heard} ms, and at its own computer after {hearing[1].result()} ms")
-    if heard is None or heard > HEARD_MS:
-        wrong.append(f"{look}: a widget heard of a change there after {heard} ms, over {HEARD_MS}")
+    for where, waited in (("there", hearing[0]), ("at its own computer", hearing[1])):
+        heard, read = waited.result()
+        print(f"{look:5} a widget heard of a row written {where} after {heard} ms, and read a file again after {read} ms")
+        if heard is None or heard > HEARD_MS:
+            wrong.append(f"{look}: a widget heard of a change {where} after {heard} ms, over {HEARD_MS}")
+        if read is None or read > READ_MS:
+            wrong.append(f"{look}: a widget read a file changed {where} after {read} ms, over {READ_MS}")
     took = switches((here / "app.log").read_text())[-3:]
     print(f"{look:5} going to the other computer and back: {took} ms")
     if len(took) < 3 or max(took) > SWITCHED_MS:

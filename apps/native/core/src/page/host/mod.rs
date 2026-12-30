@@ -986,8 +986,8 @@ pub struct Host {
     /// The URL the web view loads first.
     entry: String,
     log: Mutex<Log>,
-    /// Told of each database the page asks (`Host::telling_asked`).
-    database_asked: Option<DatabaseAsked>,
+    /// Told of what the page uses (`Host::telling`).
+    told: Option<PageUsed>,
     /// For a page that is only looked at (`Host::changing_nothing`).
     copies: Option<Copies>,
     /// Set once the page of another computer's drive asked a database: that computer answers.
@@ -1086,11 +1086,20 @@ impl Drop for Copied {
     }
 }
 
-/// Told of a database a page asked, each time it asks it. This computer's own web views pass it
-/// on to the window's watch (`page::watch`), which then watches the database's folder; a
-/// device's page (`remote::live`) needs none, since it looks at its databases itself
-/// (`Host::data_changed`).
-pub type DatabaseAsked = Box<dyn Fn(&Path) + Send + Sync>;
+/// What a page uses of its folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Used<'a> {
+    /// A database, once the page asked it.
+    Database(&'a Path),
+    /// A file, just before it is read for the page: a change after that is one it did not see.
+    File(&'a Path),
+}
+
+/// Told of what a page uses, each time it does. This computer's own web views pass it on to the
+/// window's watch (`page::watch`), which then watches the folder it is in; a device's page
+/// (`remote::live`) needs none, since it looks at its files and databases itself
+/// (`Host::served`, `Host::data_changed`).
+pub type PageUsed = Box<dyn Fn(Used) + Send + Sync>;
 
 impl Host {
     fn new(file: PathBuf, resources: &Path, entry: String) -> Self {
@@ -1103,7 +1112,7 @@ impl Host {
             resources: normalize(resources),
             entry,
             log: Mutex::new(Log::default()),
-            database_asked: None,
+            told: None,
             copies: None,
             far: OnceLock::new(),
         }
@@ -1117,11 +1126,17 @@ impl Host {
         self
     }
 
-    /// The same host, telling `told` of each database its page asks from now on.
+    /// The same host, telling `told` of what its page uses from now on.
     #[must_use]
-    pub fn telling_asked(mut self, told: DatabaseAsked) -> Self {
-        self.database_asked = Some(told);
+    pub fn telling(mut self, told: PageUsed) -> Self {
+        self.told = Some(told);
         self
+    }
+
+    fn tell(&self, used: Used) {
+        if let Some(told) = &self.told {
+            told(used);
+        }
     }
 
     /// A host running the HTML file `file` as a live page, serving its folder.
@@ -1377,15 +1392,19 @@ impl Host {
                 self.respond(Content::Bytes(answer.into_bytes()), JSON, None)
             }
             Found::Text(text, mime) => self.respond(Content::Bytes(text.into_bytes()), mime, range),
-            Found::File(file, rewrite) => match self.read(&file, rewrite) {
-                Some(content) => {
-                    if let Ok(relative) = file.strip_prefix(&self.root) {
-                        self.log().served.insert(name_in_folder(relative));
-                    }
-                    self.respond(content, mime(&file), range)
+            Found::File(file, rewrite) => {
+                let name = file.strip_prefix(&self.root).ok().map(name_in_folder);
+                if name.is_some() {
+                    self.tell(Used::File(&file));
                 }
-                None => self.missing(&address),
-            },
+                match self.read(&file, rewrite) {
+                    Some(content) => {
+                        self.log().served.extend(name);
+                        self.respond(content, mime(&file), range)
+                    }
+                    None => self.missing(&address),
+                }
+            }
         }
     }
 
@@ -1443,9 +1462,7 @@ impl Host {
         let before = self.begins(&file);
         let answer = database::ask(&runs_on, &statements, access);
         self.ends(&file, &before);
-        if let Some(told) = &self.database_asked {
-            told(&file);
-        }
+        self.tell(Used::Database(&file));
         answer
     }
 

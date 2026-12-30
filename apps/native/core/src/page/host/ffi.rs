@@ -3,10 +3,10 @@
 //! Returned text is borrowed and valid until the next host call that returns text on the same
 //! thread, unless documented otherwise. A host may be called from any thread.
 
-use super::{Body, Host, Problem, Reply};
+use super::{Body, Host, Problem, Reply, Used};
 use crate::ffi::{text_of, NrText};
 use std::ffi::c_char;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The page host of one web view.
 pub struct NrHost {
@@ -151,7 +151,8 @@ fn answer_box(reply: Reply) -> *mut NrHostAnswer {
 }
 
 /// Opens a host that runs the drive's HTML file `file` as a live page, serving its folder. The
-/// folder of each database the page asks is watched with the window's pages (`page::watch`).
+/// files the page reads and the databases it asks are watched with the window's pages
+/// (`page::watch`), whenever it does so.
 ///
 /// # Safety
 /// `file` and `resources` must point to NUL-terminated strings.
@@ -162,14 +163,18 @@ pub unsafe extern "C" fn nr_host_open_page(
 ) -> *mut NrHost {
     // SAFETY: as documented.
     let (file, resources) = unsafe { (text_of(file), text_of(resources)) };
-    let host =
-        Host::page(Path::new(&file), Path::new(&resources)).telling_asked(Box::new(|database| {
-            if crate::page::watch::with(|pages| pages.asked(database)) {
-                // Nothing else may draw the window before the database's next change.
-                crate::ffi::look_at_disk();
-            }
-        }));
-    NrHost::opened(host)
+    let host = Host::page(Path::new(&file), Path::new(&resources));
+    let page = PathBuf::from(file);
+    NrHost::opened(host.telling(Box::new(move |used| {
+        let is_new = crate::page::watch::with(|pages| match used {
+            Used::Database(database) => pages.asked(database),
+            Used::File(file) => pages.read(&page, file),
+        });
+        if is_new {
+            // Nothing else may draw the window before the next change there.
+            crate::ffi::look_at_disk();
+        }
+    })))
 }
 
 /// As `nr_host_open_page`, for pictures of the page only: it can change no database

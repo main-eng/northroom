@@ -1125,18 +1125,24 @@ fn a_script_too_large_to_rewrite_is_served_as_it_is_and_not_to_a_look() {
     assert!(read(&page().changing_nothing()).is_none());
 }
 
-/// The window's pages have the folder of a database they ask watched, and a device's page does
-/// not: who is told is the host's maker's to say, so the host reaches into no list of its own.
+/// The window's pages have what they use watched, and a device's page does not: who is told is the
+/// host's maker's to say, so the host reaches into no list of its own.
 #[test]
-fn a_host_tells_whom_it_was_given_of_each_database_its_page_asks() {
+fn a_host_tells_whom_it_was_given_of_each_file_and_database_its_page_uses() {
     let fixture = fixture();
     let heard: std::sync::Arc<Mutex<Vec<PathBuf>>> = std::sync::Arc::default();
-    let hearing = std::sync::Arc::clone(&heard);
-    let page = Host::page(&fixture.root.join("scenes/a.html"), &fixture.resources).telling_asked(
-        Box::new(move |file| {
-            hearing.relock().push(file.to_owned());
+    let read: std::sync::Arc<Mutex<Vec<PathBuf>>> = std::sync::Arc::default();
+    let hearing = (std::sync::Arc::clone(&heard), std::sync::Arc::clone(&read));
+    let page = Host::page(&fixture.root.join("scenes/a.html"), &fixture.resources).telling(
+        Box::new(move |used| match used {
+            Used::Database(file) => hearing.0.relock().push(file.to_owned()),
+            Used::File(file) => hearing.1.relock().push(file.to_owned()),
         }),
     );
+    // Whenever the page reads it: there is no load to wait for.
+    page.answer(page.entry(), None);
+    page.answer("nr://files/missing.csv", None);
+    assert_eq!(*read.relock(), [fixture.root.join("scenes/a.html")]);
     asked(&page, "live.sqlite", json!([["CREATE TABLE t (i)", []]]));
     asked(&page, "live.sqlite", json!([["SELECT i FROM t", []]]));
     let file = fixture.root.join("scenes/live.sqlite");

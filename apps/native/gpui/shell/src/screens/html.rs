@@ -245,10 +245,6 @@ impl Html {
     }
 
     fn loaded(&mut self, failure: Option<webhost::HostError>, cx: &mut Context<Self>) {
-        let served: Vec<String> = self.page.served().into_iter().collect();
-        let served = c(&served.join("\n"));
-        // SAFETY: a NUL-terminated list.
-        unsafe { nr_html_page_loaded(self.id, served.as_ptr()) };
         self.opening = None;
         let failure = failure.map(|error| error.to_string());
         if let Some(reason) = &failure {

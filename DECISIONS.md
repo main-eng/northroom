@@ -862,7 +862,7 @@ reason it was rejected.
   - A file is copied whole before it opens: a long film waits for all of it. Over 512 MB it is not copied, and over 64 MB what is saved here is not written there.
   - A folder goes to another drive or program only as an archive (Compress), since what was not opened of it is not here.
   - A widget an agent there asks to see (`see_widget`, ADR-0030) is drawn by the app there, so with no window open there it is not seen.
-  - A live page reads the files it was given and those beside it that are here; one that was never opened is asked for when the page asks for it.
+  - A live page reads the files it was given and those beside it that are here; one that was never opened is asked for when the page asks for it. Each file a page reads is followed from then on, there as here, whenever the page reads it (2026-12-30; before, only those read by the end of its load were, so a widget that read its file a moment later went on showing the copy from before).
   - A database opened in a tab is copied as the one file it is: what a program that has it open keeps in the log beside it is not shown, and a change made here is refused there meanwhile (`remote::run::is_database_in_use`).
   - A terminal that writes faster than the link carries skips: it is given as it is by then, as far back as its scrollback goes. While it goes on writing so, and in the first second it is open, it has no scrollback here.
   - Windows' firewall may ask once whether `northroom-host.exe` may be reached. Refused, the computer calls out itself and is reached by the road that opens, or through a relay. Worked out from how the link is made (ADR-0016), not seen yet.

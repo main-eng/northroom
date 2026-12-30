@@ -60,23 +60,20 @@ impl Reads {
         }
     }
 
-    /// The page loaded, having read `served` (paths in its folder): their times now are what
-    /// later looks compare with.
-    pub fn loaded(&mut self, served: &[String]) {
-        self.version = version_of(&self.file);
-        self.read.clear();
-        self.track(served);
-    }
-
     /// Watches the files of `served` (paths in its folder) not watched yet, from their times
     /// now: a page that reads as it runs is followed without a load to mark.
     pub fn track(&mut self, served: &[String]) {
         let folder = self.folder().to_owned();
         for name in served {
-            self.read
-                .entry(folder.join(name))
-                .or_insert_with_key(|path| version_of(path));
+            self.follow(folder.join(name));
         }
+    }
+
+    /// Watches `file` from its time now, unless it is watched already.
+    fn follow(&mut self, file: PathBuf) {
+        self.read
+            .entry(file)
+            .or_insert_with_key(|path| version_of(path));
     }
 
     /// Whether its file or a file it read changed since the last look. Each change is reported
@@ -121,14 +118,19 @@ impl Pages {
         self.1
     }
 
-    /// The page `id` loaded, having read `served` (paths in its folder).
-    pub fn loaded(&mut self, id: u64, served: &[String]) {
-        if let Some(page) = self.0.iter_mut().find(|page| page.id == id) {
-            page.reads.loaded(served);
+    /// The open pages of `page` are about to read `file`, as they load or at any time after.
+    /// Whether nothing in its folder was watched before, so what is watched is to be synced.
+    pub fn read(&mut self, page: &Path, file: &Path) -> bool {
+        let is_new = !self.watched().any(|folder| Some(folder) == file.parent());
+        let mut is_read = false;
+        for open in self.0.iter_mut().filter(|open| open.reads.file == page) {
+            open.reads.follow(file.to_owned());
+            is_read = true;
         }
+        is_read && is_new
     }
 
-    /// Whether a file page `id` read changed since it loaded. Each change is reported once; the
+    /// Whether a file page `id` read changed since it read it. Each change is reported once; the
     /// new times become the baseline for the next check.
     pub fn changed(&mut self, id: u64) -> bool {
         self.0
@@ -169,14 +171,18 @@ impl Pages {
     /// without duplicates.
     pub fn folders(&self) -> Vec<PathBuf> {
         let mut folders: Vec<PathBuf> = Vec::new();
-        let read = self.0.iter().flat_map(|page| page.reads.folders());
-        let asked = self.2.iter().filter_map(|file| file.parent());
-        for folder in read.chain(asked) {
+        for folder in self.watched() {
             if !folders.iter().any(|known| known == folder) {
                 folders.push(folder.to_owned());
             }
         }
         folders
+    }
+
+    /// As `folders`, duplicates included.
+    fn watched(&self) -> impl Iterator<Item = &Path> {
+        let read = self.0.iter().flat_map(|page| page.reads.folders());
+        read.chain(self.2.iter().filter_map(|file| file.parent()))
     }
 }
 
@@ -260,7 +266,8 @@ mod tests {
         touch(&art, 1_000);
         let mut pages = Pages::default();
         let id = pages.open(&page);
-        pages.loaded(id, &["assets/art.png".to_owned()]);
+        assert!(pages.read(&page, &art), "its folder is to be watched");
+        assert!(!pages.read(&page, &art), "it is");
         assert!(!pages.changed(id));
         touch(&art, 2_000);
         assert!(pages.changed(id));
@@ -292,7 +299,7 @@ mod tests {
         touch(&style, 1_000);
         let mut pages = Pages::default();
         let id = pages.open(&page);
-        pages.loaded(id, &["style.css".to_owned()]);
+        assert!(!pages.read(&page, &style), "its folder is the page's own");
         touch(&style, 2_000);
         assert!(pages.changed(id));
         std::fs::remove_file(&style).expect("remove");
@@ -347,8 +354,13 @@ mod tests {
         touch(&page, 1_000);
         let mut pages = Pages::default();
         let id = pages.open(&page);
-        pages.loaded(id, &[]);
         touch(&other, 5_000);
         assert!(!pages.changed(id));
+        // What another page reads is that page's.
+        let its = pages.open(&folder.path().join("other.html"));
+        assert!(!pages.read(&folder.path().join("other.html"), &other));
+        touch(&other, 6_000);
+        assert!(!pages.changed(id));
+        assert!(pages.changed(its));
     }
 }

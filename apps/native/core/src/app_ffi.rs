@@ -983,23 +983,6 @@ pub unsafe extern "C" fn nr_html_page_open(file: *const c_char) -> u64 {
     id
 }
 
-/// Records that page `id` loaded, reading `served` (folder paths, one per line).
-///
-/// # Safety
-/// `served` is a NUL-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn nr_html_page_loaded(id: u64, served: *const c_char) {
-    // SAFETY: the caller passes a NUL-terminated string.
-    let served = unsafe { text_of(served) };
-    let served: Vec<String> = served
-        .lines()
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-        .collect();
-    crate::page::watch::with(|pages| pages.loaded(id, &served));
-    crate::ffi::watch_open_columns();
-}
-
 /// What came of a message a live page posted (`html_page_said`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PageSaid {
