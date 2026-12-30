@@ -17,9 +17,9 @@ a message type or a field does not.
   sees who talks to whom and how much, never what.
 - The keys of a connection are agreed with X25519 and ML-KEM-768 together (TLS 1.3's
   `X25519MLKEM768`) when both sides have it, so a link recorded today is not read by a quantum
-  computer later; a side without it agrees them with X25519 alone. Northroom on a computer has
-  it. Who each side is, is still proved with its Ed25519 key, which a quantum computer at work
-  during the connection could forge; none can yet.
+  computer later; a side without it agrees them with X25519 alone. Northroom has it on a
+  computer and on a phone. Who each side is, is still proved with its Ed25519 key, which a
+  quantum computer at work during the connection could forge; none can yet.
 - The ALPN is `northroom/1`.
 - The device opens one bidirectional stream. Each message on it, either way, is its length as
   four bytes, big-endian, then that many bytes of UTF-8 JSON. The longest is 4 MiB, and a side

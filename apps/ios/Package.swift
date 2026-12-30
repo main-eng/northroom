@@ -18,7 +18,7 @@ let package = Package(
     dependencies: [
         // Connections dialled by key, the same library the computer's side uses
         // (`crates/northroom-link`).
-        .package(url: "https://github.com/n0-computer/iroh-swift", from: "1.2.0"),
+        .package(url: "https://github.com/n0-computer/iroh-swift", from: "2.0.0"),
         // The sound of a call with an agent (ADR-0035): Google's WebRTC, built for Swift packages.
         .package(url: "https://github.com/stasel/WebRTC", from: "159.0.0"),
     ],
