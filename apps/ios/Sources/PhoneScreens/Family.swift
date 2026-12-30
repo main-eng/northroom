@@ -18,6 +18,18 @@ extension Phone {
         return DeviceSet(members: [own] + known, gone: keep.gone.isEmpty ? nil : keep.gone)
     }
 
+    /// What this phone says as it leaves the person's devices: that it is out itself.
+    var leaves: DeviceSet? {
+        guard let own = devices?.members.first else { return nil }
+        return DeviceSet(members: [own], gone: [.init(key: own.key, when: max(DeviceSet.now(), own.joined))])
+    }
+
+    /// Whether a computer that turned this phone away for the reason `why` means that the person took
+    /// it out, at `when`. Not one that has only not heard that it was paired again since.
+    func isOut(_ why: String, since when: UInt64?) -> Bool {
+        why == "taken-out" && keep.joined <= when ?? .max
+    }
+
     /// Tells the computer that is shown who the devices are, unless it was told the same.
     func tellSet() {
         guard can.contains("set"), let link, let devices, devices != setTold else { return }
@@ -27,17 +39,29 @@ extension Phone {
 
     /// The computer with `key` said who the devices are. It names itself first.
     func heard(_ said: DeviceSet, from key: String) {
-        guard let teller = said.members.first, teller.at?.key == key,
-            let own = Link.publicKey(of: keep.secret())
-        else { return }
-        for gone in said.gone ?? [] where gone.key != own { tookOut(gone) }
-        for member in said.members { learn(member, byItself: member == teller) }
+        guard take(over: said, from: key) else { return }
         tellSet()
         tellOthers()
     }
 
+    /// Goes by what the computer with `key` said, where it is that one which says it.
+    private func take(over said: DeviceSet, from key: String) -> Bool {
+        guard let teller = said.members.first, teller.at?.key == key,
+            let own = Link.publicKey(of: keep.secret())
+        else { return false }
+        for gone in said.gone ?? [] where gone.key != own { tookOut(gone) }
+        for member in said.members {
+            // The devices need not have the same time: each goes by the latest any of them knows.
+            if member.key == own { keep.joined = max(keep.joined, member.joined) }
+            learn(member, byItself: member == teller)
+        }
+        return true
+    }
+
     /// `member` is one of the person's devices. Computers are kept; the rest is for them to know.
     private func learn(_ member: DeviceSet.Member, byItself: Bool) {
+        let isBack = { (gone: DeviceSet.Gone) in gone.key == member.key && gone.when < member.joined }
+        if keep.gone.contains(where: isBack) { keep.gone.removeAll(where: isBack) }
         guard let at = member.at else { return }
         if var shown = computer, shown.key == at.key {
             shown.learn(member, byItself: byItself)
@@ -48,7 +72,7 @@ extension Phone {
         }
         if let index = others.firstIndex(where: { $0.key == at.key }) {
             others[index].learn(member, byItself: byItself)
-        } else if !keep.gone.contains(where: { $0.key == member.key && $0.when >= member.joined }),
+        } else if !keep.gone.contains(where: { $0.key == member.key }),
             let new = Computer(member: member)
         {
             others.append(new)
@@ -104,21 +128,15 @@ extension Phone {
                 try await aside.ask(.set(devices))
                 while true { if case .set(let said) = try await aside.next() { return said } }
             }
-            guard !Task.isCancelled else { return }
+            // One from before devices were a set was told nothing: it may take that once it is newer.
+            guard !Task.isCancelled, let said else { return }
             keep.setsTold[other.key] = devices
-            if let said { heardAside(said, from: other.key) }
-        } catch LinkError.refused(let why) where why == "taken-out" {
+            // What is new goes to the one that is on screen.
+            if take(over: said, from: other.key) { tellSet() }
+        } catch LinkError.refused(let why, let when) where isOut(why, since: when) {
             if other.key != computer?.key { letGo(of: other) }
         } catch {
             // Not there, or slow: next time.
         }
-    }
-
-    /// As `heard`, of one that is not on screen: what is new goes to the one that is.
-    private func heardAside(_ said: DeviceSet, from key: String) {
-        guard let teller = said.members.first, teller.at?.key == key else { return }
-        for gone in said.gone ?? [] { tookOut(gone) }
-        for member in said.members { learn(member, byItself: member == teller) }
-        tellSet()
     }
 }

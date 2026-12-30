@@ -990,8 +990,9 @@ public struct Conversation: Equatable, Sendable {
 public enum Tell: Equatable, Sendable {
     /// `can` lists the messages the computer takes beyond the first set.
     case welcome(host: String, can: [String] = [])
-    /// `why` is `not-paired`, `taken-out`, `wrong-code` or `not-understood`.
-    case refused(why: String)
+    /// `why` is `not-paired`, `taken-out`, `wrong-code` or `not-understood`. `when` the person took
+    /// this device out, in milliseconds since 1970, from a computer that says so.
+    case refused(why: String, when: UInt64? = nil)
     /// The person's devices, as that computer knows them.
     case set(DeviceSet)
     case sessions([Session])
@@ -1126,6 +1127,7 @@ public enum Tell: Equatable, Sendable {
         var items: [Item]?
         var host: String?
         var why: String?
+        var when: UInt64?
         var token: String?
         var ok: Bool?
         var value: String?
@@ -1201,7 +1203,7 @@ public enum Tell: Equatable, Sendable {
         guard let wire = try? JSONDecoder().decode(Wire.self, from: data) else { return nil }
         switch (wire.type, wire.session, wire.screen) {
         case ("welcome", _, _): self = .welcome(host: wire.host ?? "", can: wire.can ?? [])
-        case ("refused", _, _): self = .refused(why: wire.why ?? "")
+        case ("refused", _, _): self = .refused(why: wire.why ?? "", when: wire.when)
         case ("receipt", _, _):
             guard let token = wire.token, let ok = wire.ok else { return nil }
             self = .receipt(token: token, ok: ok, value: wire.value)

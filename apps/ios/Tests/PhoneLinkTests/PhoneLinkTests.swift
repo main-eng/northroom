@@ -189,6 +189,8 @@ struct PhoneLinkTests {
     @Test func aRefusalIsReadAndANewerMessageIsSkipped() {
         let refused = Tell(Data(#"{"type":"refused","why":"wrong-code"}"#.utf8))
         #expect(refused == .refused(why: "wrong-code"))
+        let out = Tell(Data(#"{"type":"refused","why":"taken-out","when":1766500000000}"#.utf8))
+        #expect(out == .refused(why: "taken-out", when: 1_766_500_000_000))
         #expect(Tell(Data(#"{"type":"something-newer"}"#.utf8)) == nil)
         #expect(Tell(Data("not json".utf8)) == nil)
     }

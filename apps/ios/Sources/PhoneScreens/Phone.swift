@@ -336,12 +336,13 @@ public final class Phone {
         notice = nil
         let new = Computer(invite: invite)
         guard let old = computer else {
+            // One that knows a computer is one of the person's since before now: were it taken out,
+            // and had not heard, it would come back by this.
             keep.joined = DeviceSet.now()
             return await connect(to: new, code: invite.code)
         }
         do {
             let made = try await dial(new, as: keep.secret(), code: invite.code)
-            keep.joined = DeviceSet.now()
             await turn(to: new)
             await joined(new, by: made)
             if rests { await rest() }
@@ -417,15 +418,18 @@ public final class Phone {
         guard let left = computer, let next = others.first else { return await forgetAll() }
         if can.contains("notify") { try? await link?.ask(.notify(token: nil, sandbox: false, key: nil)) }
         await turn(to: next)
-        takeOut(left, at: DeviceSet.now())
+        // Whatever time it says it was paired at: its clock may be ahead of this one.
+        takeOut(left, at: max(DeviceSet.now(), left.joined ?? 0))
         await connect(to: next, code: nil)
     }
 
     private func forgetAll() async {
         hangUp()
-        // The computer stops sending notices to a phone that has left it.
-        if can.contains("notify"), let link {
-            try? await link.ask(.notify(token: nil, sandbox: false, key: nil))
+        if let link, can.contains("notify") || can.contains("set") {
+            // The computer stops sending notices to a phone that has left it, and lists it no more:
+            // this one is another device once it is paired again, by a key of its own.
+            if can.contains("notify") { try? await link.ask(.notify(token: nil, sandbox: false, key: nil)) }
+            if can.contains("set"), let left = leaves { try? await link.ask(.set(left)) }
             // Time for it to leave before the link closes.
             try? await Task.sleep(for: .milliseconds(300))
         }
@@ -520,8 +524,8 @@ public final class Phone {
                 return
             }
             await joined(computer, by: made)
-        } catch LinkError.refused(let why) {
-            if mine == attempt { await turnedAway(pairing: code != nil, why: why) }
+        } catch LinkError.refused(let why, let when) {
+            if mine == attempt { await turnedAway(pairing: code != nil, isOut: isOut(why, since: when)) }
         } catch {
             guard mine == attempt else { return }
             if code != nil { notice = "Couldn't reach the computer. Try the code again." }
@@ -662,10 +666,11 @@ public final class Phone {
     }
 
     /// The computer refused: the code is spent, or it has forgotten this device. One of the person's
-    /// that has only not heard of this phone yet is asked again later.
-    private func turnedAway(pairing: Bool, why: String) async {
+    /// that has only not heard of this phone yet, which `isOut` when the person took it out, is asked
+    /// again later.
+    private func turnedAway(pairing: Bool, isOut: Bool) async {
         if !pairing, let left = computer, let next = others.first {
-            guard left.device == nil || why == "taken-out" else {
+            guard left.device == nil || isOut else {
                 state = .unreachable
                 lags = true
                 return

@@ -33,9 +33,12 @@
         }
 
         /// A phone paired with both, which shows the second.
-        private func paired() async throws -> (Phone, StandInComputer, StandInComputer) {
+        private func paired(
+            desktopJoined: UInt64 = 1
+        ) async throws -> (Phone, StandInComputer, StandInComputer) {
             let first = try await StandInComputer(files: ["n1": .init(name: "l.txt", text: "l")], device: Self.laptop)
-            let second = try await StandInComputer(files: ["n2": .init(name: "d.txt", text: "d")], device: Self.desktop)
+            let second = try await StandInComputer(
+                files: ["n2": .init(name: "d.txt", text: "d")], device: Self.desktop, joined: desktopJoined)
             let phone = try phone()
             await phone.pair(link: await first.pairing)
             #expect(await until(phone.computer?.device == Self.laptop))
@@ -107,6 +110,75 @@
             #expect(phone.others.isEmpty && phone.notice?.contains("no longer knows this phone") == true)
             await laptop.close()
             await desktop.close()
+        }
+
+        /// The desktop's clock is an hour ahead.
+        @Test func aComputerIsTakenOutAndPairedAgainWhateverTimeItHas() async throws {
+            let ahead = DeviceSet.now() + 3_600_000
+            let (phone, laptop, desktop) = try await paired(desktopJoined: ahead)
+            #expect(await until(await knows(laptop, Self.desktop)))
+            await phone.forget()
+            #expect(await until(await laptop.devices?.gone == [.init(key: Self.desktop, when: ahead)]))
+            #expect(await !knows(laptop, Self.desktop))
+            await phone.pair(link: await desktop.pairing)
+            #expect(await until(await knows(laptop, Self.desktop)))
+            #expect(phone.computer?.joined == ahead + 1 && phone.keep.gone.isEmpty)
+            #expect(await laptop.devices?.gone == nil)
+            await laptop.close()
+            await desktop.close()
+        }
+
+        @Test func aComputerThatHasNotHeardThatThePhoneIsBackIsAskedAgain() async throws {
+            let (phone, laptop, desktop) = try await paired()
+            #expect(await until(await knows(laptop, Self.desktop)))
+            let own = try #require(Link.publicKey(of: phone.keep.secret()))
+            // The phone goes by the latest time that any of them says it was paired.
+            let back = phone.keep.joined + 5_000
+            await laptop.says(own, joined: back)
+            await phone.show(try #require(phone.others.first))
+            #expect(await until(phone.keep.joined == back))
+            await desktop.takeOutThePhone(at: back - 1)
+            await phone.telling?.value
+            phone.keep.setsTold = [:]
+            phone.tellOthers()
+            await phone.telling?.value
+            #expect(await desktop.asked.last == "hello" && phone.others.count == 1)
+            await phone.show(try #require(phone.others.first))
+            #expect(phone.computer?.device == Self.desktop && phone.state == .unreachable && phone.others.count == 1)
+            // Taken out as it was paired last, or since.
+            await desktop.takeOutThePhone(at: back)
+            await phone.wake()
+            #expect(await until(phone.computer?.device == Self.laptop && phone.state == .connected))
+            #expect(phone.others.isEmpty)
+            await laptop.close()
+            await desktop.close()
+        }
+
+        @Test func aComputerFromBeforeDevicesWereASetIsNotTakenToHaveBeenTold() async throws {
+            let phone = try phone()
+            let old = try await StandInComputer(files: [:])
+            let desktop = try await StandInComputer(files: [:], device: Self.desktop)
+            await phone.pair(link: await old.pairing)
+            await phone.pair(link: await desktop.pairing)
+            #expect(await until(phone.computer?.device == Self.desktop && phone.others.count == 1))
+            await phone.telling?.value
+            #expect(await old.asked.contains("hello") && phone.keep.setsTold.isEmpty)
+            await old.close()
+            await desktop.close()
+        }
+
+        /// It is another device, by another key, once it is paired again.
+        @Test func aPhoneThatForgetsItsLastComputerIsListedThereNoMore() async throws {
+            let phone = try phone()
+            let computer = try await StandInComputer(files: [:], device: Self.laptop)
+            await phone.pair(link: await computer.pairing)
+            let own = try #require(Link.publicKey(of: phone.keep.secret()))
+            #expect(await until(await knows(computer, own)))
+            await phone.forget()
+            #expect(phone.computer == nil)
+            #expect(await until(await !knows(computer, own)))
+            #expect(await computer.devices?.gone?.map(\.key) == [own])
+            await computer.close()
         }
 
         @Test func aComputerThatHasNotHeardOfThePhoneIsAskedAgainAndNoOtherIsBelieved() async throws {

@@ -292,6 +292,35 @@ fn a_computer_paired_before_devices_were_a_set_is_told_and_believed_nothing() {
     assert!(linked.may_say(&said));
 }
 
+/// It forgot its last computer: it is another device, by another key, once it is paired again.
+#[test]
+fn a_phone_that_leaves_is_listed_no_more() {
+    let laptop = Machine::called("Laptop");
+    let own = laptop.folder.path().join("own.json");
+    let mut devices = crate::remote::devices::Devices::open(&own, || [7; 32]);
+    devices.pair(&[9; 32], "Phone").unwrap();
+    let mut service = crate::remote::service::Service::new("Laptop".to_owned(), devices, false);
+    let phone = Member {
+        key: key_hex(&[9; 32]),
+        name: "Phone".to_owned(),
+        joined: now(),
+        at: None,
+    };
+    let left = Gone {
+        key: phone.key.clone(),
+        when: now(),
+    };
+    let said = Ask::Set(Set::of(phone, Vec::new(), vec![left.clone()]));
+    let said = serde_json::to_vec(&said).unwrap();
+    service.opened(1, [9; 32]);
+    let out = service.message(1, &said, &laptop.desk, Instant::now());
+    assert!(out
+        .iter()
+        .any(|out| matches!(out, crate::remote::service::Out::Close(1))));
+    assert!(service.devices().list().is_empty());
+    assert_eq!(service.devices().gone(), [left]);
+}
+
 #[test]
 fn a_program_here_and_a_device_that_was_taken_out_say_nothing_of_the_set() {
     let laptop = Machine::called("Laptop");

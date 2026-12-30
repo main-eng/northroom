@@ -1946,7 +1946,10 @@ impl Inner {
                     size,
                     data: &data,
                 };
-                linked.say_of_pages(|pages| ((), pages.came(&piece)));
+                // Let go before it is told, as below.
+                if linked.say_of_pages(|pages| pages.came(&piece)) {
+                    (self.events.changed)();
+                }
             }
             Told::LiveChanged { live } => {
                 // Let go before it is told: the window looks at the page then.

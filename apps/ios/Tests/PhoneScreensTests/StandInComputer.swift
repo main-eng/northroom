@@ -42,9 +42,12 @@ actor StandInComputer {
     private let device: String?
     private(set) var devices: DeviceSet?
     private var isTakenOut = false
+    /// When it says it took the phone out, where it says so.
+    private var tookOutAt: UInt64?
 
     init(
-        files: [String: File], isSpent: Bool = false, answersCall: [String: Any]? = nil, device: String? = nil
+        files: [String: File], isSpent: Bool = false, answersCall: [String: Any]? = nil, device: String? = nil,
+        joined: UInt64 = 1
     ) async throws {
         self.files = files
         self.device = device
@@ -62,24 +65,36 @@ actor StandInComputer {
         guard let device else { return }
         let key = endpoint.id().toBytes().map { String(format: "%02x", $0) }.joined()
         let at = DeviceSet.At(key: key, direct: endpoint.boundSockets().filter { $0.hasPrefix("127.") })
-        devices = DeviceSet(members: [.init(key: device, name: "Stand-in \(device.prefix(1))", joined: 1, at: at)])
+        devices = DeviceSet(members: [.init(key: device, name: "Stand-in \(device.prefix(1))", joined: joined, at: at)])
     }
 
     /// Takes over what a device `said`, as the app does.
     private func hear(_ said: DeviceSet) {
         guard var known = devices else { return }
-        let gone = said.gone ?? []
+        var gone = said.gone ?? []
+        if let left = gone.first(where: { $0.key == device }) {
+            // It hears that only from one it was just paired with: it was paired since.
+            known.members[0].joined = max(known.members[0].joined, left.when + 1)
+            gone.removeAll { $0 == left }
+        }
         known.members.removeAll { one in gone.contains { $0.key == one.key } }
         for one in said.members where !known.members.contains(where: { $0.key == one.key }) {
-            known.members.append(one)
+            if !gone.contains(where: { $0.key == one.key && $0.when >= one.joined }) { known.members.append(one) }
         }
-        if !gone.isEmpty { known.gone = gone }
+        known.gone = gone.isEmpty ? nil : gone
         devices = known
     }
 
-    func takeOutThePhone() {
+    func takeOutThePhone(at when: UInt64? = nil) {
         isTakenOut = true
+        tookOutAt = when
         cut()
+    }
+
+    /// It says that the device with `key` was paired at `joined`.
+    func says(_ key: String, joined: UInt64) {
+        guard let at = devices?.members.firstIndex(where: { $0.key == key }) else { return }
+        devices?.members[at].joined = joined
     }
 
     /// The link that pairs with it.
@@ -156,7 +171,9 @@ actor StandInComputer {
         let first = files.first { ($0.value.id ?? $0.key) == id }?.key ?? id
         let file = known.contains(id) ? files[first] : nil
         switch type {
-        case _ where isTakenOut: return [["type": "refused", "why": "taken-out"]]
+        case _ where isTakenOut:
+            let refused: [String: Any] = ["type": "refused", "why": "taken-out"]
+            return [tookOutAt.map { refused.merging(["when": $0]) { $1 } } ?? refused]
         case "set":
             guard let bytes = try? JSONSerialization.data(withJSONObject: ask),
                 let said = try? JSONDecoder().decode(DeviceSet.self, from: bytes)

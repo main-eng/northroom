@@ -4,7 +4,8 @@ import IrohLib
 /// Why a link could not be made or ended, or a message was not sent.
 public enum LinkError: Error, Equatable {
     case badAddress
-    case refused(why: String)
+    /// `when` the person took this device out, in milliseconds since 1970, where that is why.
+    case refused(why: String, when: UInt64? = nil)
     case closed
     /// The message is longer than the computer takes (`Link.mostMessageBytes`), which would end
     /// the link: it was not sent, and the link stays.
@@ -149,7 +150,7 @@ public actor Link {
         case .welcome(let host, let can):
             self.can = Set(can)
             return host
-        case .refused(let why): throw LinkError.refused(why: why)
+        case .refused(let why, let when): throw LinkError.refused(why: why, when: when)
         default: throw LinkError.closed
         }
     }

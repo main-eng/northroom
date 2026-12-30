@@ -11,7 +11,7 @@ use super::Linked;
 use crate::remote::live::GONE;
 use crate::remote::protocol::Ask;
 use crate::Relock;
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Weak;
 use std::time::{Duration, Instant};
 
@@ -64,13 +64,35 @@ enum Runs {
 struct Question {
     request: u64,
     url: String,
-    /// Dropped when it can't be answered.
-    answer: Sender<Vec<u8>>,
+    answer: Sender<Answer>,
     sent: bool,
     /// The page it was asked of ran there no more, and it was sent again.
     again: bool,
     /// What came of its answer.
     came: Vec<u8>,
+}
+
+type Answer = Result<Vec<u8>, NoAnswer>;
+
+/// Why a question has no answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoAnswer {
+    /// That computer was not asked.
+    NotAsked,
+    /// It was asked, and may have done what it was asked to.
+    NotHeard,
+}
+
+impl NoAnswer {
+    /// What the page is told of the computer called `name`.
+    fn says(self, name: &str) -> String {
+        match self {
+            NoAnswer::NotAsked => format!("{name} is out of reach"),
+            NoAnswer::NotHeard => {
+                format!("{name} did not answer. If this was a change, it may be saved there.")
+            }
+        }
+    }
 }
 
 /// A piece of the answer to a question.
@@ -115,9 +137,15 @@ impl Page {
 
     /// Lets go of the questions that `are` so: who asked hears that no answer comes.
     fn give_up(&mut self, are: impl Fn(&Question) -> bool) {
-        let before = self.questions.len();
-        self.questions.retain(|question| !are(question));
-        self.asked_before |= self.questions.len() != before;
+        for question in self.questions.extract_if(.., |question| are(question)) {
+            self.asked_before = true;
+            let why = match question.sent {
+                true => NoAnswer::NotHeard,
+                false => NoAnswer::NotAsked,
+            };
+            // Who asked may have stopped waiting.
+            let _ = question.answer.send(Err(why));
+        }
     }
 }
 
@@ -165,7 +193,7 @@ impl Pages {
     }
 
     /// Page `id` asks what `url` says. Returns the question's number, and what is to be said.
-    fn ask(&mut self, id: u64, url: &str, answer: Sender<Vec<u8>>) -> (u64, Vec<Ask>) {
+    fn ask(&mut self, id: u64, url: &str, answer: Sender<Answer>) -> (u64, Vec<Ask>) {
         let (request, linked) = (self.number(), self.is_linked());
         let Some(page) = self.page(id) else {
             return (request, Vec::new());
@@ -250,20 +278,22 @@ impl Pages {
         page.map(|page| page.changed = true).is_some()
     }
 
-    /// A piece of an answer came.
-    pub(super) fn came(&mut self, piece: &Piece) -> Vec<Ask> {
+    /// A piece of an answer came. Whether a page is to ask again for it, and what is to be said.
+    pub(super) fn came(&mut self, piece: &Piece) -> (bool, Vec<Ask>) {
         let linked = self.is_linked();
         let asked = |page: &&mut Page| {
             let mut questions = page.questions.iter();
             questions.any(|question| question.request == piece.request)
         };
         let Some(page) = self.pages.iter_mut().find(asked) else {
-            return Vec::new();
+            // Nobody waited for it so long. What it did there, the page has yet to see.
+            return (self.changed(piece.live), Vec::new());
         };
-        if piece.status == Some(GONE) {
-            return page.runs_no_more(piece, linked);
-        }
-        page.adds(piece).into_iter().collect()
+        let asks = match piece.status {
+            Some(GONE) => page.runs_no_more(piece, linked),
+            _ => page.adds(piece).into_iter().collect(),
+        };
+        (false, asks)
     }
 }
 
@@ -274,10 +304,12 @@ impl Page {
         if matches!(&self.runs, Runs::As(live) if live == piece.live) {
             self.runs = Runs::Not;
         }
-        self.give_up(|question| question.request == piece.request && question.again);
         let mut questions = self.questions.iter_mut();
         if let Some(question) = questions.find(|one| one.request == piece.request) {
-            (question.sent, question.again) = (false, true);
+            question.sent = false;
+            if std::mem::replace(&mut question.again, true) {
+                self.give_up(|question| question.request == piece.request);
+            }
         }
         self.asks(linked)
     }
@@ -305,8 +337,9 @@ impl Page {
             });
         }
         // Who asked may have stopped waiting.
-        let _ = question.answer.send(std::mem::take(&mut question.came));
-        self.give_up(|question| question.request == piece.request);
+        let _ = question.answer.send(Ok(std::mem::take(&mut question.came)));
+        self.questions.retain(|one| one.request != piece.request);
+        self.asked_before = true;
         None
     }
 }
@@ -335,14 +368,17 @@ impl FarPage {
         let (answer, answered) = channel();
         let patience = linked.pages.relock().patience(Instant::now());
         let request = linked.say_of_pages(|pages| pages.ask(self.id, url, answer));
-        let mut came = answered.recv_timeout(patience).ok();
-        if came.is_none() {
+        let mut came = answered.recv_timeout(patience);
+        if came == Err(RecvTimeoutError::Timeout) {
             let more = linked.pages.relock().waits_on(self.id, request, patience);
-            came = more.and_then(|more| answered.recv_timeout(more).ok());
+            came = more.map_or(came, |more| answered.recv_timeout(more));
             linked.pages.relock().give_up(self.id, request);
+            // What came as it was given up on, or why nothing did.
+            came = came.or_else(|_| answered.recv_timeout(Duration::ZERO));
         }
-        came.and_then(|bytes| String::from_utf8(bytes).ok())
-            .ok_or_else(|| format!("{} is out of reach", linked.computer.relock().name))
+        let answer = came.unwrap_or(Err(NoAnswer::NotAsked));
+        let text = answer.and_then(|it| String::from_utf8(it).map_err(|_| NoAnswer::NotHeard));
+        text.map_err(|why| why.says(&linked.computer.relock().name))
     }
 
     /// Whether the page is to ask again: something else changed a database it asked, or may have.
@@ -373,7 +409,7 @@ mod tests {
     const FILE: &str = "/Work/Tasks.html";
 
     /// One page, which asked one question, once the link came.
-    fn asked() -> (Pages, u64, Receiver<Vec<u8>>) {
+    fn asked() -> (Pages, u64, Receiver<Answer>) {
         let mut pages = Pages::default();
         let id = pages.open(FILE.to_owned());
         let (answer, answered) = channel();
@@ -417,11 +453,10 @@ mod tests {
             request: 2,
             from: 3,
         };
-        assert_eq!(more, [rest]);
-        assert!(pages
-            .came(&piece("l1", None, 3, &written(b"two")))
-            .is_empty());
-        assert_eq!(answered.try_recv().as_deref(), Ok(&b"onetwo"[..]));
+        assert_eq!(more, (false, vec![rest]));
+        let more = pages.came(&piece("l1", None, 3, &written(b"two")));
+        assert_eq!(more, (false, Vec::new()));
+        assert_eq!(answered.try_recv(), Ok(Ok(b"onetwo".to_vec())));
 
         assert!(!pages.page(id).unwrap().changed);
         assert!(pages.changed("l1") && !pages.changed("l2"));
@@ -438,9 +473,30 @@ mod tests {
         let (mut pages, id, answered) = asked();
         pages.runs_as(FILE, "l1".to_owned());
         pages.link_went();
-        assert_eq!(answered.try_recv(), Err(TryRecvError::Disconnected));
+        assert_eq!(answered.try_recv(), Ok(Err(NoAnswer::NotHeard)));
         assert!(pages.link_came().is_empty());
         assert!(pages.page(id).unwrap().changed);
+    }
+
+    /// The other computer was busy for longer than the page waited, and then wrote what it was
+    /// asked to.
+    #[test]
+    fn a_page_hears_that_a_late_answer_may_have_changed_something() {
+        let (mut pages, id, answered) = asked();
+        pages.runs_as(FILE, "l1".to_owned());
+        assert_eq!(pages.waits_on(id, 2, PATIENCE), None);
+        pages.give_up(id, 2);
+        assert_eq!(answered.try_recv(), Ok(Err(NoAnswer::NotHeard)));
+        let says = NoAnswer::NotHeard.says("Desktop");
+        assert!(says.starts_with("Desktop did not answer") && says.contains("may be saved"));
+
+        assert!(!pages.page(id).unwrap().changed);
+        let late = piece("l1", Some(200), 0, "");
+        assert_eq!(pages.came(&late), (true, Vec::new()));
+        assert!(std::mem::take(&mut pages.page(id).unwrap().changed));
+        // Not once the page is shown no more.
+        pages.close(id);
+        assert_eq!(pages.came(&late), (false, Vec::new()));
     }
 
     /// A page may ask again and again of a computer that is off all day.
@@ -460,7 +516,7 @@ mod tests {
         let (answer, answered) = channel();
         let (request, _) = pages.ask(id, "nr://files/__nr/sql?q=1", answer);
         assert_eq!(pages.waits_on(id, request, PATIENCE / 3), None);
-        assert_eq!(answered.try_recv(), Err(TryRecvError::Disconnected));
+        assert_eq!(answered.try_recv(), Ok(Err(NoAnswer::NotAsked)));
         pages.link_came();
         assert!(pages.page(id).unwrap().changed);
         let (answer, answered) = channel();
@@ -480,11 +536,11 @@ mod tests {
         let live = Ask::Live {
             file: FILE.to_owned(),
         };
-        assert_eq!(pages.came(&piece("l1", Some(GONE), 0, "")), [live]);
+        assert_eq!(pages.came(&piece("l1", Some(GONE), 0, "")).1, [live]);
         assert_eq!(pages.runs_as(FILE, "l2".to_owned()), [fetch("l2", 2)]);
         assert_eq!(answered.try_recv(), Err(TryRecvError::Empty));
-        assert!(pages.came(&piece("l2", Some(GONE), 0, "")).is_empty());
-        assert_eq!(answered.try_recv(), Err(TryRecvError::Disconnected));
+        assert!(pages.came(&piece("l2", Some(GONE), 0, "")).1.is_empty());
+        assert_eq!(answered.try_recv(), Ok(Err(NoAnswer::NotAsked)));
     }
 
     #[test]
@@ -501,6 +557,6 @@ mod tests {
     fn a_page_whose_file_is_not_there_hears_so_at_once() {
         let (mut pages, _, answered) = asked();
         pages.does_not_run(FILE);
-        assert_eq!(answered.try_recv(), Err(TryRecvError::Disconnected));
+        assert_eq!(answered.try_recv(), Ok(Err(NoAnswer::NotAsked)));
     }
 }
