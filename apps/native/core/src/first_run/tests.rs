@@ -382,21 +382,28 @@ fn where_the_app_runs_no_agents_itself_it_asks_for_none() {
 }
 
 #[test]
-fn the_themes_with_a_painting_come_first_and_the_plain_one_after_the_first() {
-    let order =
-        |worn: &str| -> Vec<String> { themes(worn).into_iter().map(|theme| theme.id).collect() };
-    let new = order(PLAIN_THEME);
-    assert_eq!(new[..2], [FIRST_THEME, PLAIN_THEME]);
-    assert_eq!(new.len(), 25);
-    assert_eq!(order("ronin")[..2], ["ronin", FIRST_THEME]);
-    // One that is not shipped, such as a picture of theirs, leaves the order as it is.
-    assert_eq!(order("mine.png"), new);
-    // Every theme with a painting says how its name stands in it.
-    let paintings = themes("")
-        .into_iter()
-        .filter(|theme| theme.id != PLAIN_THEME);
-    for theme in paintings {
-        assert!(!theme.title.is_default(), "{}", theme.id);
-        assert!(theme.title.from < theme.title.to, "{}", theme.id);
-    }
+fn a_mood_is_pressed_or_reached_by_the_keys_and_shows_its_themes() {
+    let computer = Computer::new();
+    let mut first = computer.first(READY, false);
+    first.themes = Themes::begin("");
+    first.press(Part::World);
+    assert_eq!(first.step(), Step::Theme);
+    let on = |first: &mut FirstRun| -> (String, String) {
+        let moods = first.shown().moods;
+        let mood = moods.into_iter().find(|(_, on)| *on).expect("a mood");
+        (mood.0, first.worn().0.to_owned())
+    };
+    let is = |mood: &str, theme: &str| (mood.to_owned(), theme.to_owned());
+    assert_eq!(on(&mut first), is("Cozy", "Glasshouse"));
+    assert_eq!(first.key(Key::Right), Does::Wears);
+    assert_eq!(on(&mut first), is("Cozy", "Lo-fi Study"));
+    assert_eq!(first.key(Key::Down), Does::Wears);
+    assert_eq!(on(&mut first), is("Nature", "Aurora Bay"));
+    assert_eq!(first.press(Part::Mood(1)), Does::Nothing, "it is on");
+    assert_eq!(first.press(Part::Mood(6)), Does::Wears);
+    assert_eq!(on(&mut first), is("Quiet", NAME));
+    assert_eq!(first.press(Part::Mood(7)), Does::Nothing, "there is none");
+    assert_eq!(first.key(Key::Down), Does::Wears);
+    assert_eq!(on(&mut first), is("Cozy", "Lo-fi Study"), "as it was left");
+    assert_eq!(first.shown().pictures, themes::EACH);
 }

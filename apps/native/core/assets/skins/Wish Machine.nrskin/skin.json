@@ -1,0 +1,61 @@
+{
+  "id": "wish-machine",
+  "version": 1,
+  "name": "Wish Machine",
+  "keywords": "tiny robot moss dandelion cute forest green",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Mali-SemiBold.ttf"
+  },
+  "title": {
+    "words": "Wish\nMachine",
+    "from": 0.05,
+    "to": 0.7,
+    "middle": 0.36,
+    "tall": 0.5,
+    "depth": 0.62,
+    "weight": 600,
+    "light": "#FFFBE6"
+  },
+  "light": {
+    "background": "#F3F3F1",
+    "foreground": "#1A1A1A",
+    "accent": "#346370",
+    "needsYou": "#A0453E",
+    "finished": "#257464",
+    "picture": "day.webp",
+    "cta": "#346370",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "size": 1.24,
+        "speed": 0.48,
+        "color": "#BFF1FF"
+      }
+    }
+  },
+  "dark": {
+    "background": "#141414",
+    "foreground": "#F4F3F1",
+    "accent": "#77E2FF",
+    "needsYou": "#EDA071",
+    "finished": "#79DBBE",
+    "picture": "night.webp",
+    "cta": "#77E2FF",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "size": 1.24,
+        "speed": 0.48,
+        "color": "#BFF1FF"
+      }
+    }
+  }
+}

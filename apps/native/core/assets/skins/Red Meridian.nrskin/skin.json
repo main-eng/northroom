@@ -1,0 +1,78 @@
+{
+  "id": "red-meridian",
+  "version": 1,
+  "name": "Red Meridian",
+  "keywords": "eclipse halo traveler sky sunset red cloak desert dream",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "title": {
+    "words": "RED\nMERIDIAN",
+    "from": 0.04,
+    "to": 0.56,
+    "middle": 0.36,
+    "tall": 0.46,
+    "depth": 1.1,
+    "weight": 600
+  },
+  "light": {
+    "background": "#F2F2F3",
+    "foreground": "#17181D",
+    "accent": "#8F4A31",
+    "needsYou": "#B23928",
+    "finished": "#3F6D4F",
+    "picture": "day.webp",
+    "cta": "#8F4A31",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "mist": {
+        "height": 0.32,
+        "amount": 0.21,
+        "color": "#FFBEA6",
+        "speed": 0.46
+      },
+      "lights": [
+        {
+          "x": 0.75,
+          "y": 0.42,
+          "radius": 0.41,
+          "strength": 0.077,
+          "color": "#FF8558",
+          "flicker": 0.25
+        }
+      ]
+    }
+  },
+  "dark": {
+    "background": "#101117",
+    "foreground": "#F1F1F3",
+    "accent": "#FF8558",
+    "needsYou": "#FF945B",
+    "finished": "#90CCA2",
+    "picture": "night.webp",
+    "cta": "#FF8558",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "mist": {
+        "height": 0.32,
+        "amount": 0.21,
+        "color": "#FFBEA6",
+        "speed": 0.46
+      },
+      "lights": [
+        {
+          "x": 0.75,
+          "y": 0.42,
+          "radius": 0.41,
+          "strength": 0.16,
+          "color": "#FF8558",
+          "flicker": 0.25
+        }
+      ]
+    }
+  }
+}

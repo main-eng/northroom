@@ -1,0 +1,60 @@
+{
+  "id": "mended-moon",
+  "version": 1,
+  "name": "Mended Moon",
+  "keywords": "black lunar gold kintsugi ceramic sphere japan minimal",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "title": {
+    "words": "MENDED\nMOON",
+    "from": 0.04,
+    "to": 0.62,
+    "middle": 0.36,
+    "tall": 0.48,
+    "depth": 0.55,
+    "weight": 800
+  },
+  "light": {
+    "background": "#F0F0F0",
+    "foreground": "#131417",
+    "accent": "#705729",
+    "needsYou": "#B14129",
+    "finished": "#3B714C",
+    "picture": "day.webp",
+    "cta": "#705729",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.32,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "size": 1.24,
+        "speed": 0.48,
+        "color": "#FCE2B2"
+      }
+    }
+  },
+  "dark": {
+    "background": "#0C0D10",
+    "foreground": "#EEEEEE",
+    "accent": "#F8C25C",
+    "needsYou": "#FE9C5C",
+    "finished": "#8FD6A3",
+    "picture": "night.webp",
+    "cta": "#F8C25C",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.32,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "size": 1.24,
+        "speed": 0.48,
+        "color": "#FCE2B2"
+      }
+    }
+  }
+}

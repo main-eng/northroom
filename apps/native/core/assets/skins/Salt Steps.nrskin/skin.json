@@ -1,0 +1,67 @@
+{
+  "id": "salt-steps",
+  "version": 1,
+  "name": "Salt Steps",
+  "keywords": "architecture stairs arch coastal sea terracotta minimal greece",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "title": {
+    "words": "Salt\nSteps",
+    "from": 0.05,
+    "to": 0.6,
+    "middle": 0.38,
+    "tall": 0.54,
+    "depth": 1.1,
+    "weight": 600,
+    "light": "#FFF1E2"
+  },
+  "light": {
+    "background": "#F5F3F2",
+    "foreground": "#1E1A1A",
+    "accent": "#904C26",
+    "needsYou": "#AD3724",
+    "finished": "#3A6A4A",
+    "picture": "day.webp",
+    "cta": "#904C26",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "lights": [
+        {
+          "x": 0.68,
+          "y": 0.44,
+          "radius": 0.65,
+          "strength": 0.034,
+          "color": "#DE753B",
+          "flicker": 0.26
+        }
+      ]
+    }
+  },
+  "dark": {
+    "background": "#181314",
+    "foreground": "#F7F3F1",
+    "accent": "#DE753B",
+    "needsYou": "#FB9258",
+    "finished": "#8AC99D",
+    "picture": "night.webp",
+    "cta": "#DE753B",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "lights": [
+        {
+          "x": 0.68,
+          "y": 0.44,
+          "radius": 0.65,
+          "strength": 0.07,
+          "color": "#DE753B",
+          "flicker": 0.26
+        }
+      ]
+    }
+  }
+}

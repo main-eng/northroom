@@ -376,7 +376,7 @@ mod tests {
             ["New theme daily", "appearance.rotate", "Share", "Customize"]
         );
         let shown = tiles_of(&page);
-        assert_eq!(shown.tiles.len(), 56);
+        assert_eq!(shown.tiles.len(), 87);
         assert_eq!(
             shown.selected.map(|index| shown.tiles[index].id.as_str()),
             Some("kingdom")
@@ -384,7 +384,7 @@ mod tests {
         assert_eq!(
             shown.words,
             SkinWords {
-                search: "Search 56 themes".to_owned(),
+                search: "Search 87 themes".to_owned(),
                 yours: "Yours".to_owned(),
                 all: "All".to_owned(),
                 add: "From a picture…".to_owned(),
@@ -429,7 +429,7 @@ mod tests {
             .iter()
             .filter(|tile| tile.collection == "Fantasy");
         assert!(
-            fantasy.clone().count() == 5
+            fantasy.clone().count() == 8
                 && fantasy
                     .clone()
                     .all(|tile| found("fantasy").contains(&tile.id.as_str())),

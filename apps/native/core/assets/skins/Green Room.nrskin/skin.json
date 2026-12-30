@@ -1,0 +1,59 @@
+{
+  "id": "green-room",
+  "version": 1,
+  "name": "Green Room",
+  "keywords": "surf surfer sea aerial wave ocean water sport",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Oswald.ttf"
+  },
+  "title": {
+    "words": "GREEN\nROOM",
+    "from": 0.04,
+    "to": 0.66,
+    "middle": 0.38,
+    "tall": 0.54,
+    "depth": 1.1,
+    "weight": 700,
+    "light": "#F2FFF8"
+  },
+  "light": {
+    "background": "#F1F3F3",
+    "foreground": "#151A1C",
+    "accent": "#176A55",
+    "needsYou": "#964332",
+    "finished": "#1B7559",
+    "picture": "day.webp",
+    "cta": "#176A55",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "mist": {
+        "height": 0.32,
+        "amount": 0.21,
+        "color": "#90E6D0",
+        "speed": 0.46
+      }
+    }
+  },
+  "dark": {
+    "background": "#0E1416",
+    "foreground": "#F0F3F2",
+    "accent": "#2ECFA7",
+    "needsYou": "#E49D66",
+    "finished": "#6CD8AF",
+    "picture": "night.webp",
+    "cta": "#2ECFA7",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "mist": {
+        "height": 0.32,
+        "amount": 0.21,
+        "color": "#90E6D0",
+        "speed": 0.46
+      }
+    }
+  }
+}

@@ -1,0 +1,80 @@
+{
+  "id": "sky-arcade",
+  "version": 1,
+  "name": "Sky Arcade",
+  "keywords": "pixel art retro game arcade rooftop city sunset",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Mali-SemiBold.ttf"
+  },
+  "title": {
+    "words": "Sky\nArcade",
+    "from": 0.05,
+    "to": 0.49,
+    "middle": 0.36,
+    "tall": 0.5,
+    "depth": 0.55,
+    "weight": 600
+  },
+  "light": {
+    "background": "#F4F1F3",
+    "foreground": "#1C161D",
+    "accent": "#8F436C",
+    "needsYou": "#B23736",
+    "finished": "#3F6B61",
+    "picture": "day.webp",
+    "cta": "#8F436C",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.55,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "size": 1.24,
+        "speed": 0.23,
+        "color": "#FFBFE1"
+      },
+      "lights": [
+        {
+          "x": 0.68,
+          "y": 0.44,
+          "radius": 0.37,
+          "strength": 0.058,
+          "color": "#FF77C0",
+          "flicker": 0.26
+        }
+      ]
+    }
+  },
+  "dark": {
+    "background": "#161018",
+    "foreground": "#F5F0F3",
+    "accent": "#FF77C0",
+    "needsYou": "#FF9269",
+    "finished": "#90C9B4",
+    "picture": "night.webp",
+    "cta": "#FF77C0",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.55,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "size": 1.24,
+        "speed": 0.23,
+        "color": "#FFBFE1"
+      },
+      "lights": [
+        {
+          "x": 0.68,
+          "y": 0.44,
+          "radius": 0.37,
+          "strength": 0.12,
+          "color": "#FF77C0",
+          "flicker": 0.26
+        }
+      ]
+    }
+  }
+}

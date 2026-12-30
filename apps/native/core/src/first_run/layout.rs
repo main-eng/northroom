@@ -3,6 +3,7 @@
 //! The answers are as large as a title and set in the theme's heading face, whose widths the shell
 //! measures; the rest is in the app's own.
 
+use super::themes::EACH;
 use super::{Part, Row, Shown};
 use crate::board::card::Font;
 use crate::dialog::layout::{Line, Measure};
@@ -36,10 +37,17 @@ const QUIET_PADDING: f64 = 14.0;
 /// The block never goes under the title bar's strip, and stays off the window's foot.
 const HIGHEST: f64 = 48.0;
 const LOWEST: f64 = 16.0;
-/// From the window's foot to the round pictures of the themes, how tall their strip is, and from
-/// it to the button over them.
-const PICTURES: (f64, f64, f64) = (26.0, 68.0, 22.0);
-const PICTURE_GAP: f64 = 8.0;
+/// From the window's foot to the pictures of the themes, and from them to the line over them.
+const PICTURES: (f64, f64) = (28.0, 14.0);
+const PICTURE_GAP: f64 = 10.0;
+/// How tall a picture is, of its width, and at most of the window's height.
+const PICTURE: (f64, f64) = (0.6, 0.18);
+/// The mood that is on is in bold, and no other moves for it.
+const MOOD_FONT: Font = Font::sans(17.0, Font::MEDIUM);
+const MOOD_ON_FONT: Font = Font::sans(17.0, Font::BOLD);
+const MOOD_PADDING: f64 = 14.0;
+/// How far over that line the ground behind it begins.
+const FOOT: f64 = 90.0;
 
 /// Words in the theme's heading face.
 #[derive(Clone, Debug, PartialEq)]
@@ -74,7 +82,7 @@ pub struct Control {
     /// Whether it is the filled button, not bare words.
     pub filled: bool,
     pub pressable: bool,
-    /// The keys are on it.
+    /// The keys are on it, or it is the mood that is on.
     pub on: bool,
 }
 
@@ -84,6 +92,8 @@ pub struct Layout {
     pub lines: Vec<Line>,
     pub answers: Vec<Answer>,
     pub controls: Vec<Control>,
+    /// The themes of the mood that is on, across the window.
+    pub pictures: Vec<Rect>,
 }
 
 /// How far in from the left everything stands, in a window this wide.
@@ -103,12 +113,7 @@ pub fn layout(
     let left = left(width);
     let room = width - 2.0 * left;
     if shown.rows.is_empty() {
-        let (foot, strip, gap) = PICTURES;
-        let top = height - foot - strip - gap - BUTTON.0;
-        return Layout {
-            controls: controls(shown, left, top, measure),
-            ..Layout::default()
-        };
+        return themes(width, height, shown, measure);
     }
     let mut lines = Vec::new();
     let mut y = 0.0;
@@ -155,7 +160,89 @@ pub fn layout(
         lines,
         answers: answers.collect(),
         controls: controls(shown, left, top + y, measure),
+        ..Layout::default()
     }
+}
+
+/// The step that asks for a theme: the moods with the button at their right, and the pictures of
+/// the mood that is on under them, at the window's foot.
+fn themes(width: f64, height: f64, shown: &Shown, measure: &mut Measure) -> Layout {
+    let (left, line) = (left(width), line_over(width, height));
+    let mut goes_on = controls(shown, 0.0, line, measure);
+    let mut right = width - left;
+    for control in goes_on.iter_mut().rev() {
+        let by = right - control.frame.x - control.frame.width;
+        control.frame.x += by;
+        control.words.frame.x += by;
+        right = control.frame.x - QUIET_PADDING;
+    }
+    let mut controls = moods(&shown.moods, left, line, right - left, measure);
+    controls.extend(goes_on);
+    let (wide, tall) = picture(width, height);
+    let top = line + BUTTON.0 + PICTURES.1;
+    let pictures = (0..shown.pictures).map(|at| {
+        let x = left + (wide + PICTURE_GAP) * at as f64;
+        Rect::new(x, top, wide, tall)
+    });
+    Layout {
+        controls,
+        pictures: pictures.collect(),
+        ..Layout::default()
+    }
+}
+
+/// How wide and how tall a theme's picture is: a mood of them goes from side to side.
+fn picture(width: f64, height: f64) -> (f64, f64) {
+    let gaps = PICTURE_GAP * (EACH - 1) as f64;
+    let wide = (width - 2.0 * left(width) - gaps) / EACH as f64;
+    (wide, (wide * PICTURE.0).min(height * PICTURE.1).round())
+}
+
+/// The top of the line over the pictures.
+fn line_over(width: f64, height: f64) -> f64 {
+    let (foot, gap) = PICTURES;
+    height - foot - picture(width, height).1 - gap - BUTTON.0
+}
+
+/// Where the theme's ground comes up behind the moods and the pictures.
+pub fn foot(width: f64, height: f64) -> Rect {
+    let top = (line_over(width, height) - FOOT).max(0.0);
+    Rect::new(0.0, top, width, height - top)
+}
+
+/// The moods by name, the first of them level with a theme's name, closer together where they
+/// have less than the `room`.
+fn moods(
+    named: &[(String, bool)],
+    left: f64,
+    top: f64,
+    room: f64,
+    measure: &mut Measure,
+) -> Vec<Control> {
+    let wide = |(words, _): &(String, bool)| measure(words, MOOD_ON_FONT).ceil() + 1.0;
+    let wide: Vec<f64> = named.iter().map(wide).collect();
+    let spare = room - wide.iter().sum::<f64>();
+    let padding = (spare / (2 * named.len()).max(1) as f64).clamp(0.0, MOOD_PADDING);
+    let mut x = left - padding;
+    let named = named.iter().zip(wide).enumerate();
+    named
+        .map(|(at, ((words, on), wide))| {
+            let font = if *on { MOOD_ON_FONT } else { MOOD_FONT };
+            let (tall, color) = (BUTTON.0, Token::Foreground);
+            let mut words = Line::new(words, x + padding, top, wide, tall, font, color);
+            words.opacity = if *on { 1.0 } else { 0.86 };
+            let frame = Rect::new(x, top, wide + 2.0 * padding, tall);
+            x += frame.width;
+            Control {
+                part: Part::Mood(at),
+                frame,
+                words,
+                filled: false,
+                pressable: true,
+                on: *on,
+            }
+        })
+        .collect()
 }
 
 /// How large the answers are set, and how tall a row of them is.
@@ -322,50 +409,6 @@ fn wrapped(words: &str, width: f64, font: Font, measure: &mut Measure) -> Vec<St
     lines
 }
 
-/// The pointer over the pictures: how far it is from the window's left, and how much they have
-/// grown for it, 0 to 1.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Over {
-    pub at: f64,
-    pub grown: f64,
-}
-
-/// The round pictures of the themes: a row at the window's foot, each as large as they all have
-/// room for. The one that is on is larger, `chosen` by how much of each (0 to 1), and so are
-/// those near the pointer.
-pub fn pictures(width: f64, height: f64, chosen: &[f64], over: Over) -> Vec<Rect> {
-    let all = chosen.len() as f64;
-    let base = ((width * 0.93 - all * PICTURE_GAP) / (all + 1.2)).clamp(16.0, 40.0);
-    let (foot, strip, _) = PICTURES;
-    let middle = height - foot - strip / 2.0;
-    let mut rest = left(width);
-    let mut x = rest;
-    // How far the row goes to the left, so that what is under the pointer stays there as those
-    // before it grow.
-    let mut back = 0.0;
-    let mut frames: Vec<Rect> = chosen
-        .iter()
-        .map(|chosen| {
-            let resting = base * (1.0 + 0.4 * chosen);
-            let away = (rest + resting / 2.0 - over.at) / 52.0;
-            let grown = base + base * 0.7 * (-away * away).exp();
-            let size = resting + (resting.max(grown) - resting) * over.grown;
-            let (step, stepped) = (resting + PICTURE_GAP, size + PICTURE_GAP);
-            if over.at >= rest {
-                back = x - rest + (stepped - step) * ((over.at - rest) / step).min(1.0);
-            }
-            let frame = Rect::new(x, middle - size / 2.0, size, size);
-            rest += step;
-            x += stepped;
-            frame
-        })
-        .collect();
-    for frame in &mut frames {
-        frame.x -= back;
-    }
-    frames
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,11 +418,6 @@ mod tests {
         let mut small = |words: &str, _: Font| words.chars().count() as f64 * 7.0;
         let mut big = |words: &str| words.chars().count() as f64 * 60.0;
         layout(width, height, shown, &mut small, &mut big)
-    }
-
-    /// The fourth of 25 is on.
-    fn the_fourth() -> [f64; 25] {
-        std::array::from_fn(|at| if at == 3 { 1.0 } else { 0.0 })
     }
 
     fn asking(rows: &[(&str, &str)]) -> Shown {
@@ -452,33 +490,64 @@ mod tests {
         assert_eq!(quiet.controls[0].words.frame.x, quiet.lines[0].frame.x);
     }
 
-    #[test]
-    fn a_step_with_no_question_has_its_button_over_the_pictures() {
-        let shown = Shown {
+    fn picking(on: usize) -> Shown {
+        let moods = [
+            "Cozy", "Nature", "Fantasy", "Heroes", "Games", "Future", "Quiet",
+        ];
+        let moods = moods.into_iter().enumerate();
+        Shown {
             goes_on: Some(("Use this theme".into(), true)),
+            moods: moods.map(|(at, mood)| (mood.into(), at == on)).collect(),
+            pictures: EACH,
             ..Shown::default()
-        };
-        let placed = placed(1280.0, 800.0, &shown);
-        assert!(placed.lines.is_empty() && placed.answers.is_empty());
-        let button = placed.controls[0].frame;
-        let pictures = pictures(1280.0, 800.0, &the_fourth(), Over::default());
-        let highest = pictures.iter().map(|one| one.y).fold(800.0, f64::min);
-        assert!(button.y + button.height < highest);
+        }
     }
 
     #[test]
-    fn the_pictures_fit_and_grow_under_the_pointer() {
-        for width in [760.0, 1280.0, 2560.0] {
-            let still = pictures(width, 800.0, &the_fourth(), Over::default());
-            let last = still[24];
-            assert!(last.x + last.width <= width, "{width}");
-            assert!(still[3].width > still[4].width);
-            let at = still[10].x + still[10].width / 2.0;
-            let grown = pictures(width, 800.0, &the_fourth(), Over { at, grown: 1.0 });
-            assert!(grown[10].width > still[10].width * 1.6);
-            assert!(grown[10].x <= at && at <= grown[10].x + grown[10].width);
-            assert!(grown[20].width < still[20].width * 1.05);
-            assert!(grown[0].x > 0.0 && grown[24].x + grown[24].width <= width);
+    fn a_mood_of_themes_goes_across_the_window_under_the_moods_and_the_button() {
+        let sizes = [
+            (760.0, 520.0),
+            (1024.0, 700.0),
+            (1280.0, 800.0),
+            (2560.0, 700.0),
+            (3840.0, 2160.0),
+        ];
+        for (width, height) in sizes {
+            let placed = placed(width, height, &picking(2));
+            assert!(placed.lines.is_empty() && placed.answers.is_empty());
+            let (side, end) = (left(width), width - left(width));
+            let mut last = f64::MIN;
+            for control in &placed.controls {
+                assert!(control.frame.x >= last, "{width}: {:?}", control.part);
+                last = control.frame.x + control.frame.width;
+            }
+            assert!((last - end).abs() < 0.01, "the button is at the right");
+            assert!((placed.controls[0].words.frame.x - side).abs() < 0.01);
+            let under = placed.controls[0].frame.y + placed.controls[0].frame.height;
+            assert_eq!(placed.pictures.len(), EACH);
+            let mut last = 0.0;
+            for picture in &placed.pictures {
+                assert!(picture.x > last && picture.y > under);
+                assert!(picture.y + picture.height < height);
+                last = picture.x + picture.width;
+            }
+            assert!((placed.pictures[0].x - side).abs() < 0.01);
+            assert!((last - end).abs() < 0.01, "they go from side to side");
+            // Most of the window is the painting's.
+            assert!(foot(width, height).y > height * 0.4, "{width} by {height}");
         }
+    }
+
+    #[test]
+    fn no_mood_moves_as_another_comes_on() {
+        let frames = |on| -> Vec<Rect> {
+            let placed = placed(1280.0, 800.0, &picking(on));
+            placed
+                .controls
+                .iter()
+                .map(|control| control.frame)
+                .collect()
+        };
+        assert_eq!(frames(0), frames(5));
     }
 }

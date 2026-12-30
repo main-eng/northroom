@@ -1,0 +1,81 @@
+{
+  "id": "venus-diner",
+  "version": 1,
+  "name": "Venus Diner",
+  "keywords": "retro neon planet rings american diner desert space fifties",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "title": {
+    "words": "VENUS\nDINER",
+    "from": 0.04,
+    "to": 0.7,
+    "middle": 0.36,
+    "tall": 0.52,
+    "depth": 0.5,
+    "weight": 800,
+    "light": "#FFF1E8"
+  },
+  "light": {
+    "background": "#F6F3F3",
+    "foreground": "#201B1E",
+    "accent": "#276767",
+    "needsYou": "#9C463A",
+    "finished": "#20745F",
+    "picture": "day.webp",
+    "cta": "#276767",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "size": 1.24,
+        "speed": 0.23,
+        "color": "#B0F3F2"
+      },
+      "lights": [
+        {
+          "x": 0.68,
+          "y": 0.44,
+          "radius": 0.37,
+          "strength": 0.058,
+          "color": "#57E5E4",
+          "flicker": 0.26
+        }
+      ]
+    }
+  },
+  "dark": {
+    "background": "#1A1518",
+    "foreground": "#F8F4F4",
+    "accent": "#57E5E4",
+    "needsYou": "#E9A06E",
+    "finished": "#73DCBA",
+    "picture": "night.webp",
+    "cta": "#57E5E4",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "size": 1.24,
+        "speed": 0.23,
+        "color": "#B0F3F2"
+      },
+      "lights": [
+        {
+          "x": 0.68,
+          "y": 0.44,
+          "radius": 0.37,
+          "strength": 0.12,
+          "color": "#57E5E4",
+          "flicker": 0.26
+        }
+      ]
+    }
+  }
+}

@@ -34,13 +34,14 @@ pub(super) enum Picked {
 
 /// The collections the library may put a theme in by the app's own names for them. One it has
 /// named since is shown as it names it.
-const KNOWN: [strings::Key; 6] = [
+const KNOWN: [strings::Key; 7] = [
     key::APPEARANCE_COLLECTION_HEROES,
     key::APPEARANCE_COLLECTION_NATURE,
     key::APPEARANCE_COLLECTION_FANTASY,
     key::APPEARANCE_COLLECTION_COZY,
     key::APPEARANCE_COLLECTION_GAMES,
     key::APPEARANCE_COLLECTION_FUTURE,
+    key::APPEARANCE_COLLECTION_QUIET,
 ];
 
 /// The library's `collection` as a person reading `language` sees it.

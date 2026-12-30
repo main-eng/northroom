@@ -1,0 +1,67 @@
+{
+  "id": "fox-signal",
+  "version": 1,
+  "name": "Fox Signal",
+  "keywords": "fox mask hero anime manga street warrior black yellow",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "title": {
+    "words": "FOX\nSIGNAL",
+    "from": 0.04,
+    "to": 0.4,
+    "middle": 0.38,
+    "tall": 0.52,
+    "depth": 1.1,
+    "weight": 800,
+    "light": "#C4161C"
+  },
+  "light": {
+    "background": "#F5F4F0",
+    "foreground": "#1D1D16",
+    "accent": "#5A6417",
+    "needsYou": "#AC4724",
+    "finished": "#347443",
+    "picture": "day.webp",
+    "cta": "#5A6417",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.32,
+      "lights": [
+        {
+          "x": 0.68,
+          "y": 0.44,
+          "radius": 0.65,
+          "strength": 0.034,
+          "color": "#D6ED37",
+          "flicker": 0.26
+        }
+      ]
+    }
+  },
+  "dark": {
+    "background": "#171710",
+    "foreground": "#F6F5EE",
+    "accent": "#D6ED37",
+    "needsYou": "#FAA157",
+    "finished": "#89DD9C",
+    "picture": "night.webp",
+    "cta": "#D6ED37",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.32,
+      "lights": [
+        {
+          "x": 0.68,
+          "y": 0.44,
+          "radius": 0.65,
+          "strength": 0.07,
+          "color": "#D6ED37",
+          "flicker": 0.26
+        }
+      ]
+    }
+  }
+}

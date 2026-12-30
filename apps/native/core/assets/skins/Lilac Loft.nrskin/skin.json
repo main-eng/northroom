@@ -1,0 +1,97 @@
+{
+  "id": "lilac-loft",
+  "version": 1,
+  "name": "Lilac Loft",
+  "keywords": "pixel art lavender purple wisteria kitten cat stars attic bedroom books fairy lights cozy",
+  "strength": 76,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Mali-SemiBold.ttf"
+  },
+  "title": {
+    "words": "Lilac\nLoft",
+    "from": 0.04,
+    "to": 0.5,
+    "middle": 0.36,
+    "tall": 0.5,
+    "depth": 0.62,
+    "weight": 600,
+    "light": "#FFF7FF"
+  },
+  "light": {
+    "background": "#FBF4FF",
+    "foreground": "#30213E",
+    "accent": "#754094",
+    "cta": "#754094",
+    "needsYou": "#9F3659",
+    "finished": "#376851",
+    "picture": "day.webp",
+    "scene": {
+      "drift": {
+        "kind": "dust",
+        "amount": 0.16,
+        "color": "#FFF3C7",
+        "size": 1.25,
+        "speed": 0.36
+      },
+      "atWork": 0.22,
+      "parallax": 0.55,
+      "lights": [
+        {
+          "x": 0.68,
+          "y": 0.31,
+          "radius": 0.33,
+          "strength": 0.085,
+          "color": "#FFF2C7",
+          "flicker": 0.14
+        }
+      ]
+    }
+  },
+  "dark": {
+    "background": "#20132F",
+    "foreground": "#FBEFFF",
+    "accent": "#E5B0FF",
+    "cta": "#E5B0FF",
+    "needsYou": "#FFBD83",
+    "finished": "#A9DECE",
+    "picture": "night.webp",
+    "scene": {
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "color": "#FFDBBD",
+        "size": 1.25,
+        "speed": 0.36
+      },
+      "atWork": 0.22,
+      "parallax": 0.55,
+      "lights": [
+        {
+          "x": 0.398,
+          "y": 0.608,
+          "radius": 0.193,
+          "strength": 0.29,
+          "color": "#FFBD75",
+          "flicker": 0.34
+        },
+        {
+          "x": 0.524,
+          "y": 0.535,
+          "radius": 0.097,
+          "strength": 0.27,
+          "color": "#FFE589",
+          "flicker": 0.69
+        },
+        {
+          "x": 0.712,
+          "y": 0.193,
+          "radius": 0.175,
+          "strength": 0.11,
+          "color": "#FFF1AD",
+          "flicker": 0.38
+        }
+      ]
+    }
+  }
+}

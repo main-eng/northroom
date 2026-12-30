@@ -1,0 +1,81 @@
+{
+  "id": "storm-nap",
+  "version": 1,
+  "name": "Storm Nap",
+  "keywords": "dog samoyed cabin lake storm rain bedroom lamp blanket anime cozy",
+  "strength": 79,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Mali-SemiBold.ttf"
+  },
+  "title": {
+    "words": "Storm\nNap",
+    "from": 0.05,
+    "to": 0.6,
+    "middle": 0.37,
+    "tall": 0.5,
+    "depth": 0.62,
+    "weight": 600,
+    "light": "#4A2C14"
+  },
+  "light": {
+    "background": "#F2F1F2",
+    "foreground": "#17161A",
+    "accent": "#785631",
+    "needsYou": "#B2402A",
+    "finished": "#3D724F",
+    "picture": "day.webp",
+    "cta": "#785631",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "size": 1.24,
+        "speed": 0.23,
+        "color": "#FFDDB8"
+      },
+      "lights": [
+        {
+          "x": 0.94,
+          "y": 0.39,
+          "radius": 0.27,
+          "strength": 0.106,
+          "color": "#FFB668",
+          "flicker": 0.43
+        }
+      ]
+    }
+  },
+  "dark": {
+    "background": "#100F14",
+    "foreground": "#F1F0F1",
+    "accent": "#FFB668",
+    "needsYou": "#FF9A5E",
+    "finished": "#90D4A5",
+    "picture": "night.webp",
+    "cta": "#FFB668",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "size": 1.24,
+        "speed": 0.23,
+        "color": "#FFDDB8"
+      },
+      "lights": [
+        {
+          "x": 0.94,
+          "y": 0.39,
+          "radius": 0.27,
+          "strength": 0.22,
+          "color": "#FFB668",
+          "flicker": 0.43
+        }
+      ]
+    }
+  }
+}

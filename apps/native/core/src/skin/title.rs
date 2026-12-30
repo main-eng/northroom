@@ -24,7 +24,8 @@ pub struct Title {
     /// The tallest they may be, of the window.
     pub tall: f64,
     /// How near they stand, as the picture's depth has it (0 the farthest, 1 the nearest): what is
-    /// nearer covers them. More than 1 is in front of everything.
+    /// nearer covers them. 1.1 is in front of everything; the more, the further they move with the
+    /// pointer.
     pub depth: f64,
     /// The weight of the theme's heading face they are set in.
     pub weight: f64,

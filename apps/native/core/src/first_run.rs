@@ -10,6 +10,7 @@
 pub mod layout;
 mod place;
 pub mod prepare;
+pub mod themes;
 
 use crate::drive::selection::{self, Selection};
 use crate::sessions::start::{self, Found, Listed};
@@ -21,10 +22,8 @@ use crate::Relock;
 use northroom_bridge::prepare::Stands;
 use prepare::{Place, Preparing};
 use std::path::{Path, PathBuf};
+use themes::Themes;
 
-/// The theme it opens in, and the one after it: the app's own plain colours.
-const FIRST_THEME: &str = "glasshouse";
-const PLAIN_THEME: &str = "northroom";
 /// What the app is called, in the painting it opens on.
 pub const NAME: &str = "Northroom";
 
@@ -38,21 +37,15 @@ pub enum Step {
     SignIn,
 }
 
-/// A theme to pick.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Theme {
-    pub id: String,
-    pub name: String,
-    pub title: Title,
-}
-
 /// Something that can be pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     /// Anywhere else.
     World,
-    /// A theme's round picture.
+    /// A theme's picture, by its place among them all.
     Theme(usize),
+    /// A mood the themes come in.
+    Mood(usize),
     /// An answer.
     Row(usize),
     /// The button: Use this theme, or Continue.
@@ -121,14 +114,16 @@ pub struct Shown {
     pub goes_on: Option<(String, bool)>,
     pub back: Option<String>,
     pub later: Option<String>,
+    /// The moods the themes come in, which of them is on, and how many themes show in it.
+    pub moods: Vec<(String, bool)>,
+    pub pictures: usize,
 }
 
 pub struct FirstRun {
     step: Step,
     /// The person has used the app: only their folder is missing.
     only_folder: bool,
-    themes: Vec<Theme>,
-    theme: usize,
+    themes: Themes,
     /// Those installed here, once they were looked for.
     installed: Option<Vec<Agent>>,
     /// In the order they were picked: the first is the default.
@@ -293,10 +288,10 @@ impl FirstRun {
         first.picked = !picks.is_empty();
         first.picks = picks;
         let worn = crate::ffi::with_appearance(|settings| settings.worn_tile().to_owned());
-        first.themes = themes(&worn);
+        first.themes = Themes::begin(&worn);
         match missing {
             Some(why) => first.refusal = why,
-            None => first.wear(0),
+            None => first.act(appearance::themes::TRY_ACTION),
         }
         first
     }
@@ -309,8 +304,7 @@ impl FirstRun {
                 Step::Open
             },
             only_folder,
-            themes: Vec::new(),
-            theme: 0,
+            themes: Themes::default(),
             installed: None,
             picks: Vec::new(),
             picked: false,
@@ -331,21 +325,17 @@ impl FirstRun {
         self.step
     }
 
-    pub fn themes(&self) -> &[Theme] {
+    pub fn themes(&self) -> &Themes {
         &self.themes
     }
 
-    /// The theme that is on, by its place in `themes`.
-    pub fn theme(&self) -> usize {
-        self.theme
-    }
-
-    /// Its name, and how that stands in its painting.
+    /// The name of the theme that is on, and how that stands in its painting.
     pub fn worn(&self) -> (&str, Title) {
-        let theme = self.themes.get(self.theme);
-        theme.map_or((NAME, Title::default()), |theme| {
-            (&theme.name, theme.title.clone())
-        })
+        self.themes
+            .worn()
+            .map_or((NAME, Title::default()), |theme| {
+                (&theme.name, theme.title.clone())
+            })
     }
 
     /// Takes in what came to be known since the last time: the agents installed here, and how
@@ -378,12 +368,12 @@ impl FirstRun {
     }
 
     fn wear(&mut self, theme: usize) {
-        self.theme = theme;
+        self.themes.wear(theme);
         self.act(appearance::themes::TRY_ACTION);
     }
 
     fn act(&self, action: &str) {
-        let Some(theme) = self.themes.get(self.theme) else {
+        let Some(theme) = self.themes.worn() else {
             return;
         };
         crate::ffi::first_appearance(|settings| settings.act(action, &theme.id));
@@ -397,6 +387,8 @@ impl FirstRun {
             Step::Open => Shown::default(),
             Step::Theme => Shown {
                 goes_on: Some((say(key::FIRST_RUN_USE_THEME).to_owned(), true)),
+                moods: self.themes.moods(),
+                pictures: self.themes.in_sight().len(),
                 ..Shown::default()
             },
             Step::Agents => self.agents_shown(),
@@ -527,9 +519,17 @@ impl FirstRun {
         }
         match (self.step, part) {
             (Step::Open, _) => self.goes(Step::Theme),
-            (Step::Theme, Part::Theme(at)) if at < self.themes.len() && at != self.theme => {
+            (Step::Theme, Part::Theme(at))
+                if at < self.themes.all().len() && at != self.themes.on() =>
+            {
                 self.wear(at);
                 Does::Wears
+            }
+            (Step::Theme, Part::Mood(at)) if at != self.themes.mood() => {
+                match self.themes.left_in(at) {
+                    Some(theme) => self.press(Part::Theme(theme)),
+                    None => Does::Nothing,
+                }
             }
             (Step::Theme, Part::On) => {
                 self.act(appearance::SKIN_ACTION);
@@ -558,9 +558,10 @@ impl FirstRun {
         match (self.step, pressed) {
             (Step::Open, _) => self.press(Part::World),
             (Step::Theme, Key::Left | Key::Right) => {
-                let count = self.themes.len().max(1);
-                let by = if pressed == Key::Right { 1 } else { count - 1 };
-                self.press(Part::Theme((self.theme + by) % count))
+                self.press(Part::Theme(self.themes.beside(pressed == Key::Right)))
+            }
+            (Step::Theme, Key::Up | Key::Down) => {
+                self.press(Part::Mood(self.themes.mood_beside(pressed == Key::Down)))
             }
             (Step::Theme, Key::Return | Key::Space) => self.press(Part::On),
             (Step::Theme, _) => Does::Nothing,
@@ -798,26 +799,6 @@ pub fn reads(folder: &Path) -> Result<(), String> {
 
 fn is_refusal(cause: &std::io::Error) -> bool {
     cause.kind() == std::io::ErrorKind::PermissionDenied
-}
-
-/// The themes to pick from: the ones with a painting, and after the first of them the app's own
-/// plain colours. A person who chose one before, `worn`, begins with it.
-fn themes(worn: &str) -> Vec<Theme> {
-    let theme = |id: &str, name: &str, title: Title| Theme {
-        id: id.to_owned(),
-        name: name.to_owned(),
-        title,
-    };
-    let mut themes: Vec<Theme> = crate::skin::shipped::titles()
-        .map(|(id, name, title)| theme(id, name, title.clone()))
-        .collect();
-    themes.sort_by_key(|theme| theme.id != FIRST_THEME);
-    let plain = theme(PLAIN_THEME, NAME, Title::default());
-    themes.insert(themes.len().min(1), plain);
-    if worn != PLAIN_THEME {
-        themes.sort_by_key(|theme| theme.id != worn);
-    }
-    themes
 }
 
 /// The agents picked before in the settings file `file` (`keep_picks`), by a person who quit before

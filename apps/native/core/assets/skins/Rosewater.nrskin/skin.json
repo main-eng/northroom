@@ -1,0 +1,89 @@
+{
+  "id": "rosewater",
+  "version": 1,
+  "name": "Rosewater",
+  "keywords": "rose pink blush bows peonies tea cat white window seat books cozy cottagecore",
+  "strength": 78,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "title": {
+    "from": 0.325,
+    "to": 0.93,
+    "middle": 0.3,
+    "tall": 0.3,
+    "depth": 1.1,
+    "weight": 600,
+    "light": "#FFF6EF",
+    "dark": "#FFEFE6"
+  },
+  "light": {
+    "background": "#FFF4F1",
+    "foreground": "#35202B",
+    "accent": "#933055",
+    "cta": "#933055",
+    "needsYou": "#9B4227",
+    "finished": "#3F6B54",
+    "picture": "day.webp",
+    "scene": {
+      "drift": {
+        "kind": "dust",
+        "amount": 0.18,
+        "color": "#FFF3C7",
+        "size": 1.25,
+        "speed": 0.36
+      },
+      "atWork": 0.22,
+      "parallax": 0.72,
+      "lights": [
+        {
+          "x": 0.69,
+          "y": 0.25,
+          "radius": 0.45,
+          "strength": 0.09,
+          "color": "#FFE5AD",
+          "flicker": 0.15
+        }
+      ]
+    }
+  },
+  "dark": {
+    "background": "#23161E",
+    "foreground": "#FBE9E7",
+    "accent": "#FBA9C1",
+    "cta": "#FBA9C1",
+    "needsYou": "#FFBB86",
+    "finished": "#B5DBB1",
+    "picture": "night.webp",
+    "scene": {
+      "drift": {
+        "kind": "dust",
+        "amount": 0.12,
+        "color": "#FFD58D",
+        "size": 1.25,
+        "speed": 0.36
+      },
+      "atWork": 0.22,
+      "parallax": 0.72,
+      "lights": [
+        {
+          "x": 0.279,
+          "y": 0.356,
+          "radius": 0.217,
+          "strength": 0.32,
+          "color": "#FFBD75",
+          "flicker": 0.34
+        },
+        {
+          "x": 0.33,
+          "y": 0.558,
+          "radius": 0.33,
+          "strength": 0.115,
+          "color": "#FF9A77",
+          "flicker": 0.34
+        }
+      ]
+    }
+  }
+}

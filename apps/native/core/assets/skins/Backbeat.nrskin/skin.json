@@ -1,0 +1,48 @@
+{
+  "id": "backbeat",
+  "version": 1,
+  "name": "Backbeat",
+  "keywords": "anime manga drum drummer music band yellow ink hero",
+  "strength": 67,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "title": {
+    "words": "BACK\nBEAT",
+    "from": 0.04,
+    "to": 0.46,
+    "middle": 0.4,
+    "tall": 0.5,
+    "depth": 1.1,
+    "weight": 800,
+    "light": "#CF2E1C",
+    "dark": "#CF2E1C"
+  },
+  "light": {
+    "background": "#F6F5F4",
+    "foreground": "#201F1F",
+    "accent": "#6E5E18",
+    "needsYou": "#B24424",
+    "finished": "#3C7546",
+    "picture": "day.webp",
+    "cta": "#6E5E18",
+    "scene": {
+      "atWork": 0,
+      "parallax": 0.32
+    }
+  },
+  "dark": {
+    "background": "#1A1919",
+    "foreground": "#F8F7F4",
+    "accent": "#FFDB37",
+    "needsYou": "#FF9F57",
+    "finished": "#90DA9C",
+    "picture": "night.webp",
+    "cta": "#FFDB37",
+    "scene": {
+      "atWork": 0,
+      "parallax": 0.32
+    }
+  }
+}

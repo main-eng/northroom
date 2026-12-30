@@ -1,0 +1,78 @@
+{
+  "id": "pit-stop",
+  "version": 1,
+  "name": "Pit Stop",
+  "keywords": "car coupe jdm japan anime wet night neon store street racing",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "title": {
+    "words": "PIT\nSTOP",
+    "from": 0.04,
+    "to": 0.56,
+    "middle": 0.36,
+    "tall": 0.54,
+    "depth": 1.1,
+    "weight": 800
+  },
+  "light": {
+    "background": "#F1F1F2",
+    "foreground": "#15171B",
+    "accent": "#336456",
+    "needsYou": "#9F4536",
+    "finished": "#247259",
+    "picture": "day.webp",
+    "cta": "#336456",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "rain": {
+        "amount": 0.57,
+        "slant": 0.082,
+        "speed": 0.8,
+        "before": 0.85
+      },
+      "lights": [
+        {
+          "x": 0.69,
+          "y": 0.63,
+          "radius": 0.28,
+          "strength": 0.086,
+          "color": "#72DFBF",
+          "flicker": 0.31
+        }
+      ]
+    }
+  },
+  "dark": {
+    "background": "#0E1015",
+    "foreground": "#EFF0F1",
+    "accent": "#72DFBF",
+    "needsYou": "#ED9F69",
+    "finished": "#78DBB3",
+    "picture": "night.webp",
+    "cta": "#72DFBF",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "rain": {
+        "amount": 0.57,
+        "slant": 0.082,
+        "speed": 0.8,
+        "before": 0.85
+      },
+      "lights": [
+        {
+          "x": 0.69,
+          "y": 0.63,
+          "radius": 0.28,
+          "strength": 0.18,
+          "color": "#72DFBF",
+          "flicker": 0.31
+        }
+      ]
+    }
+  }
+}

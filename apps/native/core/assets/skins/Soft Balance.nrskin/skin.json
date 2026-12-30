@@ -1,0 +1,46 @@
+{
+  "id": "soft-balance",
+  "version": 1,
+  "name": "Soft Balance",
+  "keywords": "pastel pebbles rocks stones calm lavender minimal soft purple",
+  "strength": 76,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "title": {
+    "words": "Soft\nBalance",
+    "from": 0.05,
+    "to": 0.57,
+    "middle": 0.36,
+    "tall": 0.5,
+    "depth": 0.55,
+    "weight": 800
+  },
+  "light": {
+    "background": "#F8F7F8",
+    "foreground": "#242428",
+    "accent": "#675B78",
+    "needsYou": "#AB3F3B",
+    "finished": "#367568",
+    "picture": "day.webp",
+    "cta": "#675B78",
+    "scene": {
+      "atWork": 0,
+      "parallax": 0.32
+    }
+  },
+  "dark": {
+    "background": "#1F1E23",
+    "foreground": "#FCFAFC",
+    "accent": "#CAB3EB",
+    "needsYou": "#F89A6F",
+    "finished": "#87D3BB",
+    "picture": "night.webp",
+    "cta": "#CAB3EB",
+    "scene": {
+      "atWork": 0,
+      "parallax": 0.32
+    }
+  }
+}

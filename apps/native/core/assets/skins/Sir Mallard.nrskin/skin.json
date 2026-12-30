@@ -1,0 +1,61 @@
+{
+  "id": "sir-mallard",
+  "version": 1,
+  "name": "Sir Mallard",
+  "keywords": "duck knight crown oil painting portrait medieval funny armor",
+  "strength": 78,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Cinzel.ttf"
+  },
+  "title": {
+    "words": "Sir\nMallard",
+    "from": 0.04,
+    "to": 0.7,
+    "middle": 0.38,
+    "tall": 0.54,
+    "depth": 0.55,
+    "weight": 700,
+    "light": "#F3E3BC"
+  },
+  "light": {
+    "background": "#F2F1F0",
+    "foreground": "#161617",
+    "accent": "#6A5B32",
+    "needsYou": "#AB3F29",
+    "finished": "#36724F",
+    "picture": "day.webp",
+    "cta": "#6A5B32",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "size": 1.24,
+        "speed": 0.48,
+        "color": "#E9DBB5"
+      }
+    }
+  },
+  "dark": {
+    "background": "#0F1011",
+    "foreground": "#F1F0EE",
+    "accent": "#D0B262",
+    "needsYou": "#F99A5D",
+    "finished": "#88D3A4",
+    "picture": "night.webp",
+    "cta": "#D0B262",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "size": 1.24,
+        "speed": 0.48,
+        "color": "#E9DBB5"
+      }
+    }
+  }
+}

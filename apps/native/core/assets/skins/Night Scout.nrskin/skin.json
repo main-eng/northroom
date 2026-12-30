@@ -1,0 +1,60 @@
+{
+  "id": "night-scout",
+  "version": 1,
+  "name": "Night Scout",
+  "keywords": "pixel art black cat moon kitten star town night game",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Mali-SemiBold.ttf"
+  },
+  "title": {
+    "words": "Night\nScout",
+    "from": 0.05,
+    "to": 0.7,
+    "middle": 0.36,
+    "tall": 0.54,
+    "depth": 0.6,
+    "weight": 600
+  },
+  "light": {
+    "background": "#F1F1F4",
+    "foreground": "#14171E",
+    "accent": "#6E5931",
+    "needsYou": "#B0422B",
+    "finished": "#3B724E",
+    "picture": "day.webp",
+    "cta": "#6E5931",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.55,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.39,
+        "size": 1,
+        "speed": 0.23,
+        "color": "#FFE8BD"
+      }
+    }
+  },
+  "dark": {
+    "background": "#0D1019",
+    "foreground": "#EFF0F4",
+    "accent": "#FFCE73",
+    "needsYou": "#FF9D5F",
+    "finished": "#90D8A6",
+    "picture": "night.webp",
+    "cta": "#FFCE73",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.55,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.39,
+        "size": 1,
+        "speed": 0.23,
+        "color": "#FFE8BD"
+      }
+    }
+  }
+}

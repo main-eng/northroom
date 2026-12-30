@@ -1,0 +1,59 @@
+{
+  "id": "wayfarer",
+  "version": 1,
+  "name": "Wayfarer",
+  "keywords": "wizard purple stars retro psychedelic seventies sky magic journey",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Cinzel.ttf"
+  },
+  "title": {
+    "from": 0.04,
+    "to": 0.7,
+    "middle": 0.34,
+    "tall": 0.36,
+    "depth": 1.1,
+    "weight": 700
+  },
+  "light": {
+    "background": "#F4F2F3",
+    "foreground": "#1C191D",
+    "accent": "#714E96",
+    "needsYou": "#A9393D",
+    "finished": "#346C6A",
+    "picture": "day.webp",
+    "cta": "#714E96",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.32,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.39,
+        "size": 1,
+        "speed": 0.23,
+        "color": "#E0C4FD"
+      }
+    }
+  },
+  "dark": {
+    "background": "#161217",
+    "foreground": "#F5F2F3",
+    "accent": "#BD82FA",
+    "needsYou": "#F69371",
+    "finished": "#85CBBD",
+    "picture": "night.webp",
+    "cta": "#BD82FA",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.32,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.39,
+        "size": 1,
+        "speed": 0.23,
+        "color": "#E0C4FD"
+      }
+    }
+  }
+}

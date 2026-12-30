@@ -1,0 +1,106 @@
+{
+  "id": "the-rose-tower",
+  "version": 1,
+  "name": "The Rose Tower",
+  "keywords": "library castle red roses velvet chair candles books gothic dark academia moon cozy",
+  "strength": 81,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Cinzel.ttf"
+  },
+  "title": {
+    "words": "The Rose\nTower",
+    "from": 0.05,
+    "to": 0.6,
+    "middle": 0.34,
+    "tall": 0.46,
+    "depth": 1.1,
+    "weight": 700,
+    "light": "#FFF3E2",
+    "dark": "#FFE9D2"
+  },
+  "light": {
+    "background": "#FCF3E6",
+    "foreground": "#301C1D",
+    "accent": "#7A2336",
+    "cta": "#7A2336",
+    "needsYou": "#954115",
+    "finished": "#456239",
+    "picture": "day.webp",
+    "scene": {
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "color": "#FFF3C7",
+        "size": 1.25,
+        "speed": 0.36
+      },
+      "atWork": 0.22,
+      "parallax": 0.72,
+      "lights": [
+        {
+          "x": 0.84,
+          "y": 0.276,
+          "radius": 0.32,
+          "strength": 0.115,
+          "color": "#FFD487",
+          "flicker": 0.14
+        }
+      ]
+    }
+  },
+  "dark": {
+    "background": "#1D1014",
+    "foreground": "#F6E9D5",
+    "accent": "#F1BF7B",
+    "cta": "#F1BF7B",
+    "needsYou": "#F68F8F",
+    "finished": "#AECA9A",
+    "picture": "night.webp",
+    "scene": {
+      "drift": {
+        "kind": "dust",
+        "amount": 0.115,
+        "color": "#FFD28A",
+        "size": 1.25,
+        "speed": 0.36
+      },
+      "atWork": 0.22,
+      "parallax": 0.72,
+      "lights": [
+        {
+          "x": 0.695,
+          "y": 0.397,
+          "radius": 0.085,
+          "strength": 0.4,
+          "color": "#FFAF52",
+          "flicker": 0.93
+        },
+        {
+          "x": 0.726,
+          "y": 0.335,
+          "radius": 0.093,
+          "strength": 0.45,
+          "color": "#FFBE65",
+          "flicker": 0.95
+        },
+        {
+          "x": 0.757,
+          "y": 0.39,
+          "radius": 0.085,
+          "strength": 0.4,
+          "color": "#FFB864",
+          "flicker": 0.83
+        },
+        {
+          "x": 0.715,
+          "y": 0.53,
+          "radius": 0.33,
+          "strength": 0.22,
+          "color": "#FF9246",
+          "flicker": 0.73
+        }
+      ]
+    }
+  }
+}

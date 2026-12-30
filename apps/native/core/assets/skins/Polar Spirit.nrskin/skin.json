@@ -1,0 +1,60 @@
+{
+  "id": "polar-spirit",
+  "version": 1,
+  "name": "Polar Spirit",
+  "keywords": "wolf forest aurora northern lights blue stars winter snow legend",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Cinzel.ttf"
+  },
+  "title": {
+    "words": "POLAR\nSPIRIT",
+    "from": 0.04,
+    "to": 0.64,
+    "middle": 0.38,
+    "tall": 0.5,
+    "depth": 0.55,
+    "weight": 700
+  },
+  "light": {
+    "background": "#F2F2F4",
+    "foreground": "#161920",
+    "accent": "#545B7B",
+    "needsYou": "#A7403D",
+    "finished": "#307267",
+    "picture": "day.webp",
+    "cta": "#545B7B",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.39,
+        "size": 1,
+        "speed": 0.23,
+        "color": "#D8DFFD"
+      }
+    }
+  },
+  "dark": {
+    "background": "#10121A",
+    "foreground": "#F1F2F5",
+    "accent": "#ACBAFA",
+    "needsYou": "#F49B71",
+    "finished": "#82D5BD",
+    "picture": "night.webp",
+    "cta": "#ACBAFA",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.39,
+        "size": 1,
+        "speed": 0.23,
+        "color": "#D8DFFD"
+      }
+    }
+  }
+}

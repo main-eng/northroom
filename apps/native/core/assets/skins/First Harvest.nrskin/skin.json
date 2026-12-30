@@ -1,0 +1,61 @@
+{
+  "id": "first-harvest",
+  "version": 1,
+  "name": "First Harvest",
+  "keywords": "ufo wheat field windmill spaceship alien farm night",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "title": {
+    "words": "FIRST\nHARVEST",
+    "from": 0.04,
+    "to": 0.72,
+    "middle": 0.38,
+    "tall": 0.5,
+    "depth": 0.6,
+    "weight": 800,
+    "light": "#FFE6BF"
+  },
+  "light": {
+    "background": "#F5F3F1",
+    "foreground": "#1D1A19",
+    "accent": "#7D551F",
+    "needsYou": "#B23F25",
+    "finished": "#3F734A",
+    "picture": "day.webp",
+    "cta": "#7D551F",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "size": 1.24,
+        "speed": 0.48,
+        "color": "#FFD9A5"
+      }
+    }
+  },
+  "dark": {
+    "background": "#171313",
+    "foreground": "#F6F3F0",
+    "accent": "#FFAE40",
+    "needsYou": "#FF9958",
+    "finished": "#90D39E",
+    "picture": "night.webp",
+    "cta": "#FFAE40",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "size": 1.24,
+        "speed": 0.48,
+        "color": "#FFD9A5"
+      }
+    }
+  }
+}

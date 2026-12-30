@@ -1,0 +1,61 @@
+{
+  "id": "ringside",
+  "version": 1,
+  "name": "Ringside",
+  "keywords": "planet rings space ship orbit saturn science fiction",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "title": {
+    "words": "RINGSIDE",
+    "from": 0.03,
+    "to": 0.45,
+    "middle": 0.34,
+    "tall": 0.34,
+    "depth": 1.1,
+    "weight": 800,
+    "light": "#4A2412"
+  },
+  "light": {
+    "background": "#F1F0F0",
+    "foreground": "#151517",
+    "accent": "#77553A",
+    "needsYou": "#AE3D2B",
+    "finished": "#3A7152",
+    "picture": "day.webp",
+    "cta": "#77553A",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.39,
+        "size": 1,
+        "speed": 0.23,
+        "color": "#F2D4BC"
+      }
+    }
+  },
+  "dark": {
+    "background": "#0E0E11",
+    "foreground": "#F0EFEE",
+    "accent": "#E4A370",
+    "needsYou": "#FB985F",
+    "finished": "#8BD1A6",
+    "picture": "night.webp",
+    "cta": "#E4A370",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.39,
+        "size": 1,
+        "speed": 0.23,
+        "color": "#F2D4BC"
+      }
+    }
+  }
+}

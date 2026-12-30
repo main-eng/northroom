@@ -139,7 +139,8 @@ def somebody_new(folder, app):
     """Theme, two agents and OpenCode, Documents, both sign-ins, and the first message."""
     person(folder, "dark")
     steps = [WAIT, "ev:shot:opening", "ev:key:return", WAIT, WAIT, "ev:observe"]
-    steps += ["ev:key:right", WAIT, "ev:key:right", WAIT, WAIT, WAIT]
+    # Down to the heroes, a mood at a time, and one on.
+    steps += [*["ev:key:down", WAIT] * 3, "ev:key:right", WAIT, WAIT, WAIT]
     steps += ["ev:observe", "ev:shot:theme", "ev:key:return", WAIT, WAIT]
     steps += [f"at:click:{name}" for name in ["Claude", "ChatGPT", "OpenCode"]]
     steps += [WAIT, "ev:observe"]
@@ -153,7 +154,9 @@ def somebody_new(folder, app):
         folder, app, steps
     )
     same("the first step", first["first_run"][:2], ["Theme", "Glasshouse"])
-    same("the third theme", theme["first_run"][:2], ["Theme", "Sentinel"])
+    says(first, "[Cozy (on)]")
+    same("the second hero", theme["first_run"][:2], ["Theme", "Rooftop Watch"])
+    says(theme, "[Heroes (on)]")
     for picked in ["● Claude paid plan default", "● ChatGPT", "● OpenCode", "○ Gemini"]:
         says(agents, picked)
     same("the third step", where["first_run"][0], "Folder")
@@ -167,7 +170,7 @@ def somebody_new(folder, app):
     same("the first run after it", window.get("first_run"), None)
     same("the folder's files", window["rows"], ["Notes"])
     kept = settings(folder)
-    same("the theme kept", kept["appearance"]["skin"], "sentinel")
+    same("the theme kept", kept["appearance"]["skin"], "rooftop-watch")
     same("the agents kept", kept["agents"][:3], ["claude", "codex", "opencode"])
     same("the folder kept", Path(kept["drive"]).name, "Documents")
     if "You said: Make me a to-do list I can keep here" not in answered(folder):
@@ -180,7 +183,7 @@ def with_no_settings(folder, app):
     person(folder, "dark")
     (folder / "support/settings.json").unlink()
     # Fast through the themes: each is kept while the news of the one before is still coming.
-    steps = [WAIT, "ev:key:return", WAIT, WAIT, *["ev:key:right"] * 30, WAIT, WAIT]
+    steps = [WAIT, "ev:key:return", WAIT, WAIT, *["ev:key:right"] * 60, WAIT, WAIT]
     steps += ["ev:observe", "ev:key:return", WAIT, WAIT, "ev:observe"]
     theme, agents = seen(folder, app, steps)
     same("the first step", theme["first_run"][0], "Theme")
@@ -192,9 +195,10 @@ def with_no_settings(folder, app):
 
 
 def in_the_light(folder, app):
-    """A light theme pressed in the row, and the way back from the folder to it."""
+    """A mood and a light theme in it pressed, and the way back from the folder to it."""
     person(folder, "light")
-    steps = [WAIT, "ev:key:return", WAIT, WAIT, "at:click:theme/9", *[WAIT] * 4]
+    steps = [WAIT, "ev:key:return", WAIT, WAIT, "at:click:Nature", WAIT]
+    steps += ["at:click:theme/3", *[WAIT] * 4]
     steps += ["ev:observe", "ev:shot:theme", "at:click:Use this theme", WAIT, WAIT]
     steps += ["ev:shot:agents", "ev:key:down", "ev:key:down", "ev:key:space"]
     steps += ["ev:key:return", WAIT, WAIT, "ev:observe", "ev:shot:folder"]

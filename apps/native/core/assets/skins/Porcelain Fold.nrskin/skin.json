@@ -1,0 +1,66 @@
+{
+  "id": "porcelain-fold",
+  "version": 1,
+  "name": "Porcelain Fold",
+  "keywords": "abstract paper white minimal spiral sculpture folds",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "title": {
+    "words": "Porcelain\nFold",
+    "from": 0.05,
+    "to": 0.5,
+    "middle": 0.38,
+    "tall": 0.5,
+    "depth": 0.6,
+    "weight": 800
+  },
+  "light": {
+    "background": "#F7F7F6",
+    "foreground": "#222223",
+    "accent": "#6C5D4B",
+    "needsYou": "#AB3F30",
+    "finished": "#377559",
+    "picture": "day.webp",
+    "cta": "#6C5D4B",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.32,
+      "lights": [
+        {
+          "x": 0.68,
+          "y": 0.44,
+          "radius": 0.65,
+          "strength": 0.034,
+          "color": "#CFB391",
+          "flicker": 0.26
+        }
+      ]
+    }
+  },
+  "dark": {
+    "background": "#1D1C1F",
+    "foreground": "#FAF9F8",
+    "accent": "#CFB391",
+    "needsYou": "#F99A63",
+    "finished": "#88D3AC",
+    "picture": "night.webp",
+    "cta": "#CFB391",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.32,
+      "lights": [
+        {
+          "x": 0.68,
+          "y": 0.44,
+          "radius": 0.65,
+          "strength": 0.07,
+          "color": "#CFB391",
+          "flicker": 0.26
+        }
+      ]
+    }
+  }
+}

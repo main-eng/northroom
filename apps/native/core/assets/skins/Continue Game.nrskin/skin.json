@@ -1,0 +1,81 @@
+{
+  "id": "continue-game",
+  "version": 1,
+  "name": "Continue Game",
+  "keywords": "pixel art room game console retro cat dog aquarium cozy",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Mali-SemiBold.ttf"
+  },
+  "title": {
+    "words": "Continue\nGame",
+    "from": 0.05,
+    "to": 0.62,
+    "middle": 0.36,
+    "tall": 0.46,
+    "depth": 1.1,
+    "weight": 600,
+    "light": "#FFF3E0"
+  },
+  "light": {
+    "background": "#F3F2F4",
+    "foreground": "#19171F",
+    "accent": "#7B4D85",
+    "needsYou": "#AF3B3E",
+    "finished": "#3C6F6B",
+    "picture": "day.webp",
+    "cta": "#7B4D85",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.55,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "size": 1.24,
+        "speed": 0.23,
+        "color": "#F7CDFF"
+      },
+      "lights": [
+        {
+          "x": 0.68,
+          "y": 0.58,
+          "radius": 0.29,
+          "strength": 0.067,
+          "color": "#ED94FF",
+          "flicker": 0.25
+        }
+      ]
+    }
+  },
+  "dark": {
+    "background": "#12111A",
+    "foreground": "#F3F1F5",
+    "accent": "#ED94FF",
+    "needsYou": "#FD9671",
+    "finished": "#8DCEBE",
+    "picture": "night.webp",
+    "cta": "#ED94FF",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.55,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "size": 1.24,
+        "speed": 0.23,
+        "color": "#F7CDFF"
+      },
+      "lights": [
+        {
+          "x": 0.68,
+          "y": 0.58,
+          "radius": 0.29,
+          "strength": 0.14,
+          "color": "#ED94FF",
+          "flicker": 0.25
+        }
+      ]
+    }
+  }
+}

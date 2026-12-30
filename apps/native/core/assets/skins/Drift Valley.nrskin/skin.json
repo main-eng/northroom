@@ -1,0 +1,59 @@
+{
+  "id": "drift-valley",
+  "version": 1,
+  "name": "Drift Valley",
+  "keywords": "hot air balloons sunrise turkey valley travel golden orange earth",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "title": {
+    "words": "DRIFT\nVALLEY",
+    "from": 0.04,
+    "to": 0.74,
+    "middle": 0.36,
+    "tall": 0.5,
+    "depth": 0.75,
+    "weight": 600,
+    "light": "#5A2412"
+  },
+  "light": {
+    "background": "#F7F5F3",
+    "foreground": "#221E1D",
+    "accent": "#875136",
+    "needsYou": "#B23C2A",
+    "finished": "#3F7051",
+    "picture": "day.webp",
+    "cta": "#875136",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "mist": {
+        "height": 0.32,
+        "amount": 0.21,
+        "color": "#FFC9AD",
+        "speed": 0.46
+      }
+    }
+  },
+  "dark": {
+    "background": "#1D1817",
+    "foreground": "#FAF6F3",
+    "accent": "#FF9965",
+    "needsYou": "#FF965D",
+    "finished": "#90CFA4",
+    "picture": "night.webp",
+    "cta": "#FF9965",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "mist": {
+        "height": 0.32,
+        "amount": 0.21,
+        "color": "#FFC9AD",
+        "speed": 0.46
+      }
+    }
+  }
+}

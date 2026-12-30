@@ -1,26 +1,30 @@
 //! How a step of the first run is drawn: a calm wash behind the words of a question, the answers
-//! as large as titles in the theme's own face, the button, and a round picture for each theme.
+//! as large as titles in the theme's own face, the button, and the moods with their pictures.
 //! Each step's words come up one after another.
 
 use gpui::{
-    App, Bounds, BoxShadow, Corners, Hsla, PathBuilder, Pixels, Point, Role, Window, black, point,
-    px, size, white,
+    App, Background, Bounds, BoxShadow, Corners, Hsla, PathBuilder, Pixels, Point, Role, Window,
+    black, point, px, size, white,
 };
 use kit::controls::{Drawn, Frame};
 use kit::core::{c, contains, inset};
-use kit::draw::{covering, oval, rounded, stroke};
+use kit::draw::{cover, oval, rounded, stroke};
 use kit::lists::thumbs::skin_scene;
 use kit::nr::{nr_hover_level, nr_motion_held};
 use kit::text::PlatformFace;
 use kit::theme::{Token, color, faded};
-use northroom_core::first_run::layout::{Answer, Big, Control, Layout, Over, layout, pictures};
+use northroom_core::first_run::layout::{Answer, Big, Control, Layout, foot, layout};
 use northroom_core::first_run::{FirstRun as Steps, Part, Step};
+use northroom_core::geometry::Rect;
 use northroom_core::theme::Mode;
 
 /// The wash is whole up to here across the window, and gone from there on.
 const WASH: (f32, f32) = (0.44, 0.88);
 /// How opaque it is over a light theme and over a dark one.
 const WASHED: (f32, f32) = (0.80, 0.45);
+/// How opaque the ground behind the moods and the pictures is part of the way down, and at the
+/// window's foot, and how far down the first of them is.
+const FOOT: (f32, f32, f32) = (0.78, 0.88, 0.34);
 /// How far words come up from, how long each takes, when the first starts and how long after it
 /// the next.
 const RISES: f32 = 34.0;
@@ -29,11 +33,11 @@ const STARTS: f64 = 0.18;
 const NEXT: f64 = 0.07;
 /// How far an answer with no ring moves in as the pointer or the keys reach it.
 const REACHED: f32 = 14.0;
-/// A painting in its round picture: this much taller than the circle, and which part of what is
-/// cut off is to the left and over it, so what the painting is of is in the circle.
-const SEEN: (f32, f32, f32) = (1.28, 0.74, 0.55);
-/// The pictures are read this many pixels on their long side.
-const READ: u32 = 320;
+/// How round a picture's corners are, and how far it rises under the pointer.
+const PICTURE: (f32, f32) = (10.0, 4.0);
+/// How far the pictures of a mood come up from, how long each takes, and how long after it the
+/// next.
+const DEALT: (f32, f64, f64) = (12.0, 0.42, 0.022);
 
 /// A step laid out in the window.
 #[derive(Default)]
@@ -43,9 +47,8 @@ pub(super) struct Placed {
     layout: Layout,
     /// The face the answers are in.
     family: &'static str,
-    pictures: Vec<Bounds<Pixels>>,
-    /// Where the pictures grow under the pointer.
-    pub strip: Bounds<Pixels>,
+    /// The place of the first picture in sight among all the themes.
+    first: usize,
 }
 
 /// One thing a screen reader reads, and what pressing it there presses here.
@@ -81,13 +84,8 @@ fn level(window: &Window, key: &str, on: bool) -> f32 {
 }
 
 impl Placed {
-    /// `steps` as it stands, in `frame`, with the pointer `over` the pictures.
-    pub(super) fn of(
-        steps: &mut Steps,
-        frame: Bounds<Pixels>,
-        over: Option<f32>,
-        window: &Window,
-    ) -> Self {
+    /// `steps` as it stands, in `frame`.
+    pub(super) fn of(steps: &mut Steps, frame: Bounds<Pixels>, window: &Window) -> Self {
         let (width, height) = (f64::from(frame.size.width), f64::from(frame.size.height));
         let weight = steps.worn().1.weight;
         let family = kit::title::face(window, weight).map_or("Inter", |face| face.family);
@@ -95,10 +93,10 @@ impl Placed {
             family,
             size: 100.0,
         };
-        let step = steps.step();
-        let mut placed = Self {
+        Self {
             origin: frame.origin,
-            step: Some(step),
+            step: Some(steps.step()),
+            first: steps.themes().in_sight().start,
             layout: layout(
                 width,
                 height,
@@ -107,27 +105,10 @@ impl Placed {
                 &mut |words| f64::from(hundred.width(words)),
             ),
             family,
-            ..Self::default()
-        };
-        if step == Step::Theme {
-            let on = steps.theme();
-            let chosen: Vec<f64> = (0..steps.themes().len())
-                .map(|at| f64::from(level(window, &format!("picture/{at}"), at == on)))
-                .collect();
-            let over = Over {
-                at: f64::from(over.unwrap_or_default()),
-                grown: f64::from(level(window, "over", over.is_some())),
-            };
-            placed.pictures = pictures(width, height, &chosen, over)
-                .iter()
-                .map(|picture| picture.at(frame.origin))
-                .collect();
-            placed.strip = strip(&placed.pictures);
         }
-        placed
     }
 
-    fn at(&self, frame: &northroom_core::geometry::Rect) -> Bounds<Pixels> {
+    fn at(&self, frame: &Rect) -> Bounds<Pixels> {
         frame.at(self.origin)
     }
 
@@ -145,13 +126,10 @@ impl Placed {
         if let Some(row) = answers.position(|answer| contains(&self.at(&answer.frame), at)) {
             return Part::Row(row);
         }
-        if contains(&self.strip, at) {
-            let near = self.pictures.iter().position(|picture| {
-                (picture.left() - px(4.0)..picture.right() + px(4.0)).contains(&at.x)
-            });
-            return near.map_or(Part::World, Part::Theme);
-        }
-        Part::World
+        // The room between two pictures is theirs, half each.
+        let near = |picture: &Rect| contains(&inset(self.at(picture), -5.0, -5.0), at);
+        let picture = self.layout.pictures.iter().position(near);
+        picture.map_or(Part::World, |at| Part::Theme(self.first + at))
     }
 
     /// Where the pointing hand shows.
@@ -161,12 +139,12 @@ impl Placed {
         controls
             .map(|control| &control.frame)
             .chain(answers.map(|answer| &answer.frame))
+            .chain(&self.layout.pictures)
             .map(|frame| self.at(frame))
-            .chain(self.pictures.iter().copied())
     }
 
     /// What a screen reader is told of the step, in the order it is read: the question, the
-    /// answers, what can be pressed under them, and the themes by name.
+    /// answers, what can be pressed under them, the moods first, and the themes in sight by name.
     pub(super) fn heard(&self, steps: &Steps) -> Vec<Heard> {
         let lines = self.layout.lines.iter().map(|line| Heard {
             part: Part::World,
@@ -195,17 +173,21 @@ impl Placed {
         let controls = controls.map(|control| Heard {
             part: control.part,
             frame: self.at(&control.frame),
-            role: Role::Button,
+            role: match control.part {
+                Part::Mood(_) => Role::Tab,
+                _ => Role::Button,
+            },
             says: control.words.text.clone(),
-            picked: None,
+            picked: matches!(control.part, Part::Mood(_)).then_some(control.on),
         });
-        let themes = steps.themes().iter().zip(&self.pictures);
-        let themes = themes.enumerate().map(|(at, (theme, picture))| Heard {
+        let themes = steps.themes();
+        let pictures = themes.in_sight().zip(&self.layout.pictures);
+        let themes = pictures.map(|(at, picture)| Heard {
             part: Part::Theme(at),
-            frame: *picture,
+            frame: self.at(picture),
             role: Role::RadioButton,
-            says: theme.name.clone(),
-            picked: Some(at == steps.theme()),
+            says: themes.all()[at].name.clone(),
+            picked: Some(at == themes.on()),
         });
         lines.chain(answers).chain(controls).chain(themes).collect()
     }
@@ -221,16 +203,21 @@ impl Placed {
             ring.into_iter().chain(words).collect::<Vec<_>>().join(" ")
         });
         let controls = self.layout.controls.iter().map(|control| {
-            let on = if control.pressable { "" } else { " (off)" };
+            let on = match control.part {
+                Part::Mood(_) if control.on => " (on)",
+                _ if control.pressable => "",
+                _ => " (off)",
+            };
             format!("[{}{on}]", control.words.text)
         });
         lines.chain(answers).chain(controls).collect()
     }
 
-    /// The middle of what is called `title`, or of the round picture numbered `theme/…`.
+    /// The middle of what is called `title`, or of the picture in sight numbered `theme/…`.
     pub(super) fn point_of(&self, title: &str) -> Option<Point<Pixels>> {
         if let Some(at) = title.strip_prefix("theme/") {
-            return Some(self.pictures.get(at.parse::<usize>().ok()?)?.center());
+            let picture = self.layout.pictures.get(at.parse::<usize>().ok()?)?;
+            return Some(self.at(picture).center());
         }
         let answers = self.layout.answers.iter();
         let mut named = answers
@@ -243,27 +230,24 @@ impl Placed {
     }
 }
 
-/// The strip the `pictures` stand in, as tall as the largest of them may be.
-fn strip(pictures: &[Bounds<Pixels>]) -> Bounds<Pixels> {
-    let (Some(first), Some(last)) = (pictures.first(), pictures.last()) else {
-        return Bounds::default();
-    };
-    let half = px(34.0);
-    let middle = first.center().y;
-    Bounds::from_corners(
-        point(first.left() - px(4.0), middle - half),
-        point(last.right() + px(4.0), middle + half),
-    )
-}
-
 /// What draws it this frame.
 pub(super) struct Paint<'a> {
     pub placed: &'a Placed,
     pub pointed: Part,
-    /// When the step came.
+    /// When the step came, and when the pictures in sight did.
     pub came: f64,
+    pub dealt: f64,
     pub window: &'a mut Window,
     pub cx: &'a mut App,
+}
+
+/// From one colour to the other, at `degrees` as a page's gradient has them.
+fn thinning(degrees: f32, from: Hsla, to: Hsla) -> Background {
+    gpui::linear_gradient(
+        degrees,
+        gpui::linear_color_stop(from, 0.0),
+        gpui::linear_color_stop(to, 1.0),
+    )
 }
 
 /// Words on their way up: how much of them shows, and how far they still have to go.
@@ -283,6 +267,9 @@ impl Paint<'_> {
     pub(super) fn all(&mut self, steps: &Steps, frame: Bounds<Pixels>, asks: bool) {
         let washed = level(self.window, "wash", asks);
         self.wash(frame, washed);
+        let picks = self.placed.step == Some(Step::Theme);
+        let washed = level(self.window, "foot", picks);
+        self.foot(frame, washed);
         if self.placed.step == Some(Step::Open) {
             return self.dark_until_the_painting(frame);
         }
@@ -302,15 +289,19 @@ impl Paint<'_> {
         for control in &placed.layout.controls {
             self.control(control, last);
         }
-        for at in 0..placed.pictures.len() {
-            self.picture(steps, at);
+        for (at, picture) in placed.layout.pictures.iter().enumerate() {
+            self.picture(steps, at, placed.at(picture));
         }
     }
 
     /// The `nth` thing of the step.
     fn coming(&self, nth: usize) -> Coming {
-        let since = kit::motion::now() - self.came - STARTS - NEXT * nth as f64;
-        let part = (since / LASTS).clamp(0.0, 1.0) as f32;
+        self.rising(self.came + STARTS + NEXT * nth as f64, LASTS, RISES)
+    }
+
+    /// What began to come up `from` below at `began`, and takes this long.
+    fn rising(&self, began: f64, lasts: f64, from: f32) -> Coming {
+        let part = ((kit::motion::now() - began) / lasts).clamp(0.0, 1.0) as f32;
         if still() || part >= 1.0 {
             return Coming {
                 shows: 1.0,
@@ -322,7 +313,7 @@ impl Paint<'_> {
         let left = (1.0 - part).powi(4);
         Coming {
             shows: 1.0 - left,
-            down: px(RISES * left),
+            down: px(from * left),
         }
     }
 
@@ -342,12 +333,26 @@ impl Paint<'_> {
             point(solid.right(), frame.top()),
             size(width * (gone - whole), height),
         );
-        let gradient = gpui::linear_gradient(
-            90.0,
-            gpui::linear_color_stop(ground, 0.0),
-            gpui::linear_color_stop(ground.alpha(0.0), 1.0),
-        );
+        let gradient = thinning(90.0, ground, ground.alpha(0.0));
         self.window.paint_quad(gpui::fill(thins, gradient));
+    }
+
+    /// The theme's ground coming up behind the moods and the pictures, so they read on any painting.
+    fn foot(&mut self, frame: Bounds<Pixels>, washed: f32) {
+        if washed <= 0.0 {
+            return;
+        }
+        let (width, height) = (f64::from(frame.size.width), f64::from(frame.size.height));
+        let whole = foot(width, height).at(frame.origin);
+        let (part, most, down) = FOOT;
+        let ground = |shows: f32| color(Token::Background).alpha(shows * washed);
+        let middle = whole.top() + whole.size.height * down;
+        let upper = Bounds::from_corners(whole.origin, point(whole.right(), middle));
+        let lower = Bounds::from_corners(point(whole.left(), middle), whole.bottom_right());
+        for (bounds, from, to) in [(upper, 0.0, part), (lower, part, most)] {
+            let gradient = thinning(180.0, ground(from), ground(to));
+            self.window.paint_quad(gpui::fill(bounds, gradient));
+        }
     }
 
     /// The opening begins in the dark, so the window is until its painting is up.
@@ -377,12 +382,7 @@ impl Paint<'_> {
             let top = height * 0.2 + size * 1.1 * at as f32;
             let words = Big {
                 text: (*line).to_owned(),
-                frame: northroom_core::geometry::Rect::new(
-                    f64::from(left),
-                    f64::from(top),
-                    0.0,
-                    f64::from(size * 1.1),
-                ),
+                frame: Rect::new(f64::from(left), f64::from(top), 0.0, f64::from(size * 1.1)),
                 size: f64::from(size),
             };
             self.big(
@@ -524,15 +524,21 @@ impl Paint<'_> {
         control.words.draw(self.window, self.cx, origin, Some(ink));
     }
 
-    /// The `at`th theme's round picture.
-    fn picture(&mut self, steps: &Steps, at: usize) {
+    /// The `at`th of the pictures in sight, in `frame`.
+    fn picture(&mut self, steps: &Steps, at: usize, mut frame: Bounds<Pixels>) {
+        let (from, lasts, next) = DEALT;
         let coming = self.coming(1);
-        let mut frame = self.placed.pictures[at];
-        frame.origin.y += coming.down;
-        let radius = f32::from(frame.size.width) / 2.0;
-        let on = level(self.window, &format!("picture/{at}"), at == steps.theme());
+        let dealt = self.rising(self.dealt + next * at as f64, lasts, from);
+        let theme = self.placed.first + at;
+        let over = self.pointed == Part::Theme(theme);
+        let over = level(self.window, &format!("over/{theme}"), over);
+        let on = theme == steps.themes().on();
+        let on = level(self.window, &format!("picture/{theme}"), on);
+        let (radius, rises) = PICTURE;
+        frame.origin.y += coming.down + dealt.down - px(rises * over);
+        let shows = coming.shows * dealt.shows;
         let shadow = BoxShadow {
-            color: black().alpha(0.4 * coming.shows),
+            color: black().alpha(0.34 * shows),
             offset: point(px(0.0), px(4.0)),
             blur_radius: px(14.0),
             spread_radius: px(0.0),
@@ -540,39 +546,31 @@ impl Paint<'_> {
         };
         let corners = Corners::all(px(radius));
         self.window.paint_drop_shadows(frame, corners, &[shadow]);
+        if on > 0.0 {
+            // A ring round it, and the theme's ground between them.
+            let ink = |token| color(token).alpha(on * shows);
+            let ring = inset(frame, -4.25, -4.25);
+            rounded(self.window, ring, ink(Token::Background), radius + 4.25);
+            stroke(
+                self.window,
+                ring,
+                ink(Token::Foreground),
+                radius + 4.25,
+                2.5,
+            );
+        }
         let (mode, ground) = if kit::title::is_dark() {
             (Mode::Dark, gpui::rgb(0x0011_1111).into())
         } else {
             (Mode::Light, white())
         };
-        oval(self.window, frame, coming.ink(ground));
-        if let Some(image) = skin_scene(&steps.themes()[at].id, mode, READ) {
-            let (tall, left, over) = SEEN;
-            let whole = px(f32::from(frame.size.height) * tall);
-            // As wide as it comes at that height, cut where the painting's subject is.
-            let shape = covering(&image, Bounds::new(frame.origin, size(px(0.01), whole)));
-            let wide = shape.map_or(whole, |shape| shape.size.width);
-            let across = size(wide, whole);
-            let corner = point(
-                frame.left() + (frame.size.width - across.width) * left,
-                frame.top() + (frame.size.height - across.height) * over,
-            );
-            let painted = Bounds::new(corner, across);
-            let _ = self
-                .window
-                .paint_image(frame, painted, corners, image, 0, false);
+        rounded(self.window, frame, ground.alpha(shows), radius);
+        // Twice as many pixels as points, as a tile of the gallery is read.
+        let pixels = (f32::from(frame.size.width) * 2.0) as u32;
+        if let Some(image) = skin_scene(&steps.themes().all()[theme].id, mode, pixels) {
+            cover(self.window, &image, frame, corners);
         }
-        let line = coming.ink(white().alpha(0.28 * (1.0 - on)));
+        let line = white().alpha(0.22 * shows * (1.0 - on));
         stroke(self.window, frame, line, radius, 1.0);
-        if on > 0.0 {
-            let ink = coming.ink(faded(color(Token::Foreground), f64::from(on)));
-            stroke(
-                self.window,
-                inset(frame, -1.25, -1.25),
-                ink,
-                radius + 1.25,
-                2.5,
-            );
-        }
     }
 }

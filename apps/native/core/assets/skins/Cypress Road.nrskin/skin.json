@@ -1,0 +1,61 @@
+{
+  "id": "cypress-road",
+  "version": 1,
+  "name": "Cypress Road",
+  "keywords": "tuscany italy landscape hills cypress sunset painting gold road",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "title": {
+    "words": "Cypress\nRoad",
+    "from": 0.04,
+    "to": 0.66,
+    "middle": 0.34,
+    "tall": 0.5,
+    "depth": 0.6,
+    "weight": 600,
+    "light": "#FFF2D2"
+  },
+  "light": {
+    "background": "#F6F4F2",
+    "foreground": "#201C1B",
+    "accent": "#785A21",
+    "needsYou": "#AF3F25",
+    "finished": "#3C744B",
+    "picture": "day.webp",
+    "cta": "#785A21",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "size": 1.24,
+        "speed": 0.48,
+        "color": "#F6DAA5"
+      }
+    }
+  },
+  "dark": {
+    "background": "#1A1615",
+    "foreground": "#F8F5F1",
+    "accent": "#EBB040",
+    "needsYou": "#FC9958",
+    "finished": "#8CD39E",
+    "picture": "night.webp",
+    "cta": "#EBB040",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "size": 1.24,
+        "speed": 0.48,
+        "color": "#F6DAA5"
+      }
+    }
+  }
+}

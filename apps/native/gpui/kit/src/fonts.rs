@@ -1197,11 +1197,20 @@ fn write_component(bytes: &mut Vec<u8>, component: &Component, moved: (f32, f32)
     bytes.extend(&component.scale);
 }
 
-/// A `name` table for `family` and `style`.
+/// A `name` table for `family` and `style`. The last two say outright which family it is of:
+/// DirectWrite takes a style it does not know, as `W600` is, for a part of the family's name, and
+/// then finds nothing in `family`.
 fn names(family: &str, style: &str) -> Vec<u8> {
     let full = format!("{family} {style}");
     let postscript = format!("{family}-{style}").replace(' ', "");
-    let records: [(u16, &str); 4] = [(1, family), (2, style), (4, &full), (6, &postscript)];
+    let records: [(u16, &str); 6] = [
+        (1, family),
+        (2, style),
+        (4, &full),
+        (6, &postscript),
+        (21, family),
+        (22, style),
+    ];
     let mut strings = Vec::new();
     let mut table = Vec::new();
     table.extend(0u16.to_be_bytes());
@@ -1728,6 +1737,42 @@ mod tests {
             faces(INTER, GEIST_MONO).len(),
             2 + WEIGHTS.len() + 1 + WEIGHTS.len() + 1
         );
+    }
+
+    /// GPUI asks Windows for a face by its family. While Windows took the style for a part of that
+    /// name it found none, and the system's own face stood in its place.
+    #[cfg(windows)]
+    #[test]
+    fn windows_finds_a_face_in_its_family_whatever_its_style() {
+        use windows::Win32::Graphics::DirectWrite::{
+            DWRITE_FACTORY_TYPE_ISOLATED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_WEIGHT_NORMAL, DWriteCreateFactory, IDWriteFactory5,
+        };
+        let family = "Northroom Title 0";
+        let face = instance(&font_tables(INTER), 600.0, family, "W600", 0.0);
+        let found = || -> windows::core::Result<u32> {
+            // SAFETY: `face` outlives every object here that reads it.
+            unsafe {
+                let factory: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED)?;
+                let loader = factory.CreateInMemoryFontFileLoader()?;
+                factory.RegisterFontFileLoader(&loader)?;
+                let bytes = (face.as_ptr().cast(), face.len() as u32);
+                let file =
+                    loader.CreateInMemoryFontFileReference(&factory, bytes.0, bytes.1, None)?;
+                let builder = factory.CreateFontSetBuilder()?;
+                builder.AddFontFile(&file)?;
+                let found = builder.CreateFontSet()?.GetMatchingFonts(
+                    &windows::core::HSTRING::from(family),
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    DWRITE_FONT_STYLE_NORMAL,
+                )?;
+                let count = found.GetFontCount();
+                factory.UnregisterFontFileLoader(&loader)?;
+                Ok(count)
+            }
+        };
+        assert_eq!(found().expect("DirectWrite"), 1);
     }
 
     /// An italic face shears like Core Text's matrix: each point's x moves `SLANT` of its height,

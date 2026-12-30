@@ -1,0 +1,60 @@
+{
+  "id": "moon-jelly",
+  "version": 1,
+  "name": "Moon Jelly",
+  "keywords": "jellyfish glowing turquoise ocean underwater deep black sea animal",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "title": {
+    "words": "MOON\nJELLY",
+    "from": 0.04,
+    "to": 0.68,
+    "middle": 0.38,
+    "tall": 0.56,
+    "depth": 0.45,
+    "weight": 800
+  },
+  "light": {
+    "background": "#F0F1F1",
+    "foreground": "#121518",
+    "accent": "#1B6570",
+    "needsYou": "#98453D",
+    "finished": "#1C7362",
+    "picture": "day.webp",
+    "cta": "#1B6570",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.32,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.39,
+        "size": 1,
+        "speed": 0.23,
+        "color": "#A4F1FC"
+      }
+    }
+  },
+  "dark": {
+    "background": "#0B0E12",
+    "foreground": "#EEEFF0",
+    "accent": "#3DE1F9",
+    "needsYou": "#E6A070",
+    "finished": "#6FDBBD",
+    "picture": "night.webp",
+    "cta": "#3DE1F9",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.32,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.39,
+        "size": 1,
+        "speed": 0.23,
+        "color": "#A4F1FC"
+      }
+    }
+  }
+}

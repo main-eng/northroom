@@ -1,0 +1,66 @@
+{
+  "id": "prism-loop",
+  "version": 1,
+  "name": "Prism Loop",
+  "keywords": "glass chrome iridescent knot abstract crystal rainbow",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "title": {
+    "words": "PRISM\nLOOP",
+    "from": 0.04,
+    "to": 0.66,
+    "middle": 0.36,
+    "tall": 0.5,
+    "depth": 1.1,
+    "weight": 800
+  },
+  "light": {
+    "background": "#F2F2F3",
+    "foreground": "#16181C",
+    "accent": "#3E6082",
+    "needsYou": "#A0403E",
+    "finished": "#277368",
+    "picture": "day.webp",
+    "cta": "#3E6082",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.32,
+      "lights": [
+        {
+          "x": 0.68,
+          "y": 0.44,
+          "radius": 0.65,
+          "strength": 0.034,
+          "color": "#79BCFF",
+          "flicker": 0.26
+        }
+      ]
+    }
+  },
+  "dark": {
+    "background": "#101117",
+    "foreground": "#F1F1F3",
+    "accent": "#79BCFF",
+    "needsYou": "#EE9B71",
+    "finished": "#79D5BE",
+    "picture": "night.webp",
+    "cta": "#79BCFF",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.32,
+      "lights": [
+        {
+          "x": 0.68,
+          "y": 0.44,
+          "radius": 0.65,
+          "strength": 0.07,
+          "color": "#79BCFF",
+          "flicker": 0.26
+        }
+      ]
+    }
+  }
+}

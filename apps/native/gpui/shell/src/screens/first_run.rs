@@ -13,11 +13,11 @@ use drawn::Placed;
 use gpui::{
     AccessibleAction, App, Bounds, Context, CursorStyle, DispatchPhase, EventEmitter, FocusHandle,
     Hitbox, HitboxBehavior, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions, Pixels, Point, Render,
+    MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions, Pixels, Point, Render, Role,
     ScrollEvent, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder,
     px,
 };
-use kit::core::{c, contains, text};
+use kit::core::{c, text};
 use kit::nr::*;
 use kit::title::{Act, Showing};
 use northroom_core::first_run::{Does, FirstRun as Steps, Key, Part, Step, reads};
@@ -44,9 +44,10 @@ pub struct FirstRun {
     placed: Rc<Placed>,
     /// When the step came, in the kit's clock: its words come up after it.
     came: f64,
-    /// What the pointer is on, and where it is from the window's left over the round pictures.
+    /// When the pictures in sight came: with the step, or with their mood.
+    dealt: f64,
+    /// What the pointer is on.
     pointed: Part,
-    over: Option<f32>,
     pulled: f32,
     turned: f64,
     /// The opening plays, or everything is signed in, and a timer goes on from it.
@@ -67,8 +68,8 @@ impl FirstRun {
             strip: Pixels::ZERO,
             placed: Rc::default(),
             came: kit::motion::now(),
+            dealt: 0.0,
             pointed: Part::World,
-            over: None,
             pulled: 0.0,
             turned: 0.0,
             waits: false,
@@ -101,6 +102,19 @@ impl FirstRun {
         }));
     }
 
+    /// Presses a part or a key, and does what the core says back.
+    fn tell(&mut self, told: impl FnOnce(&mut Steps) -> Does, cx: &mut Context<Self>) {
+        let Some(steps) = &mut self.steps else {
+            return;
+        };
+        let mood = steps.themes().mood();
+        let does = told(steps);
+        if steps.themes().mood() != mood {
+            self.dealt = kit::motion::now();
+        }
+        self.does(does, cx);
+    }
+
     fn does(&mut self, does: Does, cx: &mut Context<Self>) {
         match does {
             Does::Nothing => return,
@@ -119,10 +133,7 @@ impl FirstRun {
     }
 
     fn press(&mut self, part: Part, cx: &mut Context<Self>) {
-        if let Some(steps) = &mut self.steps {
-            let does = steps.press(part);
-            self.does(does, cx);
-        }
+        self.tell(|steps| steps.press(part), cx);
     }
 
     /// Opens the platform's folder picker, one at a time. Cancelled, the question stays.
@@ -235,15 +246,11 @@ impl FirstRun {
 
     fn mouse_move(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let part = self.placed.part_at(at);
-        let strip = &self.placed.strip;
-        let over = contains(strip, at).then(|| f32::from(at.x - self.frame.origin.x));
-        let moved = self.over != over;
-        self.over = over;
         let mut changed = std::mem::replace(&mut self.pointed, part) != part;
         if let Some(steps) = self.steps.as_mut().filter(|_| changed) {
             changed |= steps.point(part);
         }
-        if changed || moved {
+        if changed {
             cx.notify();
         }
     }
@@ -270,10 +277,7 @@ impl FirstRun {
     }
 
     fn key(&mut self, key: Key, cx: &mut Context<Self>) {
-        if let Some(steps) = &mut self.steps {
-            let does = steps.key(key);
-            self.does(does, cx);
-        }
+        self.tell(|steps| steps.key(key), cx);
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -334,7 +338,7 @@ impl FirstRun {
             return Vec::new();
         };
         steps.look();
-        self.placed = Rc::new(Placed::of(steps, self.frame, self.over, window));
+        self.placed = Rc::new(Placed::of(steps, self.frame, window));
         let heard = self.placed.heard(steps).into_iter().enumerate();
         heard
             .map(|(at, one)| {
@@ -351,7 +355,10 @@ impl FirstRun {
                     .h(one.frame.size.height)
                     .role(one.role)
                     .aria_label(one.says)
-                    .when_some(one.picked, |node, picked| node.aria_toggled(picked.into()))
+                    .when_some(one.picked, |node, picked| match one.role {
+                        Role::Tab => node.aria_selected(picked),
+                        _ => node.aria_toggled(picked.into()),
+                    })
                     .when(one.part != Part::World, |node| {
                         node.on_a11y_action(AccessibleAction::Click, press)
                     })
@@ -368,6 +375,7 @@ impl FirstRun {
             placed: &self.placed,
             pointed: self.pointed,
             came: self.came,
+            dealt: self.dealt,
             window,
             cx,
         }

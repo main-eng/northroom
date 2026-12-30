@@ -1,0 +1,60 @@
+{
+  "id": "lunar-scramble",
+  "version": 1,
+  "name": "Lunar Scramble",
+  "keywords": "motorcycle moon earth space bike astronaut race hero",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "title": {
+    "words": "LUNAR\nSCRAMBLE",
+    "from": 0.04,
+    "to": 0.66,
+    "middle": 0.36,
+    "tall": 0.46,
+    "depth": 1.1,
+    "weight": 800
+  },
+  "light": {
+    "background": "#F1F1F1",
+    "foreground": "#16171A",
+    "accent": "#4D5E74",
+    "needsYou": "#A4403B",
+    "finished": "#2C7263",
+    "picture": "day.webp",
+    "cta": "#4D5E74",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "size": 1.24,
+        "speed": 0.48,
+        "color": "#CFE0F4"
+      }
+    }
+  },
+  "dark": {
+    "background": "#0F1014",
+    "foreground": "#F0F0F1",
+    "accent": "#99BCE8",
+    "needsYou": "#F29B6E",
+    "finished": "#7ED5BA",
+    "picture": "night.webp",
+    "cta": "#99BCE8",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.85,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.23,
+        "size": 1.24,
+        "speed": 0.48,
+        "color": "#CFE0F4"
+      }
+    }
+  }
+}

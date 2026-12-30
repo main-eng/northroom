@@ -1,0 +1,67 @@
+{
+  "id": "fluted-sun",
+  "version": 1,
+  "name": "Fluted Sun",
+  "keywords": "glass ripple orange gradient pastel abstract minimal",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "title": {
+    "words": "FLUTED\nSUN",
+    "from": 0.04,
+    "to": 0.53,
+    "middle": 0.38,
+    "tall": 0.5,
+    "depth": 1.1,
+    "weight": 800,
+    "light": "#FFE9C9"
+  },
+  "light": {
+    "background": "#F6F4F5",
+    "foreground": "#201D21",
+    "accent": "#82533D",
+    "needsYou": "#B23D2C",
+    "finished": "#3F7254",
+    "picture": "day.webp",
+    "cta": "#82533D",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.32,
+      "lights": [
+        {
+          "x": 0.68,
+          "y": 0.44,
+          "radius": 0.65,
+          "strength": 0.034,
+          "color": "#FFA278",
+          "flicker": 0.26
+        }
+      ]
+    }
+  },
+  "dark": {
+    "background": "#1B171C",
+    "foreground": "#F9F5F6",
+    "accent": "#FFA278",
+    "needsYou": "#FF9860",
+    "finished": "#90D0A7",
+    "picture": "night.webp",
+    "cta": "#FFA278",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.32,
+      "lights": [
+        {
+          "x": 0.68,
+          "y": 0.44,
+          "radius": 0.65,
+          "strength": 0.07,
+          "color": "#FFA278",
+          "flicker": 0.26
+        }
+      ]
+    }
+  }
+}

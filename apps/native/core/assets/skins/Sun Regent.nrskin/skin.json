@@ -1,0 +1,81 @@
+{
+  "id": "sun-regent",
+  "version": 1,
+  "name": "Sun Regent",
+  "keywords": "afrofuturism astronaut portrait gold green art deco space city hero",
+  "strength": 80,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "title": {
+    "words": "SUN\nREGENT",
+    "from": 0.04,
+    "to": 0.42,
+    "middle": 0.38,
+    "tall": 0.5,
+    "depth": 1.1,
+    "weight": 800,
+    "light": "#F2D48A"
+  },
+  "light": {
+    "background": "#F2F2F0",
+    "foreground": "#181917",
+    "accent": "#6E5B35",
+    "needsYou": "#AF412B",
+    "finished": "#397350",
+    "picture": "day.webp",
+    "cta": "#6E5B35",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.32,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.39,
+        "size": 1,
+        "speed": 0.23,
+        "color": "#F5E2BC"
+      },
+      "lights": [
+        {
+          "x": 0.73,
+          "y": 0.26,
+          "radius": 0.29,
+          "strength": 0.055,
+          "color": "#EAC271",
+          "flicker": 0.18
+        }
+      ]
+    }
+  },
+  "dark": {
+    "background": "#111211",
+    "foreground": "#F2F2EF",
+    "accent": "#EAC271",
+    "needsYou": "#FC9C5F",
+    "finished": "#8CD6A6",
+    "picture": "night.webp",
+    "cta": "#EAC271",
+    "scene": {
+      "atWork": 0.35,
+      "parallax": 0.32,
+      "drift": {
+        "kind": "dust",
+        "amount": 0.39,
+        "size": 1,
+        "speed": 0.23,
+        "color": "#F5E2BC"
+      },
+      "lights": [
+        {
+          "x": 0.73,
+          "y": 0.26,
+          "radius": 0.29,
+          "strength": 0.115,
+          "color": "#EAC271",
+          "flicker": 0.18
+        }
+      ]
+    }
+  }
+}

@@ -32,17 +32,18 @@ and sends nothing. At the edge of a wide time zone, sunset can come about an hou
 Where the sun stays up or down for days, the day is that of a place at 59.5 degrees. In the
 settings file it is `"theme": "system"` with `"followDay": true` under `appearance`.
 
-The 24 illustrated themes come in six collections. Each is one place painted twice, by day and
+The 55 illustrated themes come in seven collections. Each is one place painted twice, by day and
 by night, and each one moves.
 
-| Collection | Themes                                                       |
-| ---------- | ------------------------------------------------------------ |
-| Heroes     | Sentinel, Rooftop Watch, Ronin, Noir                         |
-| Nature     | Aurora Bay, Whale Song, Koi Pond, Riviera, Sakura Station    |
-| Fantasy    | Kingdom, Dragon Roost, Spirit Forest, Sky Islands, Two Moons |
-| Cozy       | Glasshouse, Lo-fi Study, Fox Den, Snow Cabin                 |
-| Games      | Midnight Drive, Kaiju, Matchday                              |
-| Future     | Neon District, Deep Space, Event Horizon                     |
+| Collection | Themes                                                                                                     |
+| ---------- | ---------------------------------------------------------------------------------------------------------- |
+| Heroes     | Sentinel, Rooftop Watch, Ronin, Noir, Fox Signal, Sun Regent, Backbeat, Lunar Scramble                     |
+| Nature     | Aurora Bay, Whale Song, Koi Pond, Riviera, Sakura Station, Drift Valley, Moon Jelly, Cypress Road          |
+| Fantasy    | Kingdom, Dragon Roost, Spirit Forest, Sky Islands, Two Moons, Polar Spirit, Wayfarer, Sir Mallard          |
+| Cozy       | Glasshouse, Lo-fi Study, Fox Den, Snow Cabin, Rosewater, Lilac Loft, Storm Nap, The Rose Tower             |
+| Games      | Midnight Drive, Kaiju, Matchday, Continue Game, Night Scout, Sky Arcade, Pit Stop, Green Room              |
+| Future     | Neon District, Deep Space, Event Horizon, Red Meridian, Ringside, Venus Diner, Wish Machine, First Harvest |
+| Quiet      | Fluted Sun, Porcelain Fold, Soft Balance, Contour Lines, Prism Loop, Mended Moon, Salt Steps               |
 
 A theme from an earlier version that is no longer here keeps its colours and shows no picture.
 
@@ -256,8 +257,8 @@ are offered there, so one of your own needs none.
 - **`words`** is what it says, a line each, when that is not the theme's `name` as written.
 - **`from`** and **`to`** are where it begins and ends across the picture, and **`middle`** how far
   down it is, all from 0 to 1. It is as large as fits, up to **`tall`** of the window's height.
-- **`depth`** is how near it stands: what the picture's `depth` shows as nearer covers it. More
-  than 1 is in front of everything.
+- **`depth`** is how near it stands: what the picture's `depth` shows as nearer covers it. 1.1 is
+  in front of everything; the more, the further it moves with the pointer.
 - **`weight`** is the weight of the heading face. **`light`** and **`dark`** are its colours, where
   the theme's own do not read well there.
 

@@ -1,0 +1,46 @@
+{
+  "id": "contour-lines",
+  "version": 1,
+  "name": "Contour Lines",
+  "keywords": "gold black wireframe mountain topography minimal terrain map graphic",
+  "strength": 75,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "title": {
+    "words": "CONTOUR\nLINES",
+    "from": 0.04,
+    "to": 0.74,
+    "middle": 0.3,
+    "tall": 0.44,
+    "depth": 0.42,
+    "weight": 800
+  },
+  "light": {
+    "background": "#F0EFEF",
+    "foreground": "#121315",
+    "accent": "#6A5934",
+    "needsYou": "#AD402B",
+    "finished": "#37714F",
+    "picture": "day.webp",
+    "cta": "#6A5934",
+    "scene": {
+      "atWork": 0,
+      "parallax": 0.32
+    }
+  },
+  "dark": {
+    "background": "#0B0C0F",
+    "foreground": "#EEEDED",
+    "accent": "#DCB96D",
+    "needsYou": "#FA9B5E",
+    "finished": "#8AD4A5",
+    "picture": "night.webp",
+    "cta": "#DCB96D",
+    "scene": {
+      "atWork": 0,
+      "parallax": 0.32
+    }
+  }
+}
