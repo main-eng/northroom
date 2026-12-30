@@ -675,6 +675,16 @@ impl Desk for AppDesk {
         })
     }
 
+    fn is_full_screen(&self, session: &str) -> bool {
+        // Taken out of the list first, as to follow it.
+        let terminal = crate::app()
+            .sessions
+            .relock()
+            .get(session)
+            .map(crate::terminal::Terminal::same);
+        terminal.is_some_and(|terminal| terminal.is_full_screen())
+    }
+
     fn unfollow(&self, session: &str, follower: u64) {
         if let Some(terminal) = crate::app().sessions.relock().get(session) {
             terminal.unfollow(follower);

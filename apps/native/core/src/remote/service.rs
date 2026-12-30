@@ -205,6 +205,8 @@ pub trait Desk {
     /// each piece of its output as it is written, until `follower` unfollows. False when it is
     /// not running.
     fn follow(&self, session: &str, follower: u64, extent: Extent, sink: Sink) -> bool;
+    /// Whether a full-screen program is on `session`'s screen: its state is that screen alone.
+    fn is_full_screen(&self, session: &str) -> bool;
     fn unfollow(&self, session: &str, follower: u64);
     /// Sends `session` bytes as if typed at its terminal.
     fn input(&self, session: &str, bytes: &[u8]);
@@ -2210,6 +2212,11 @@ impl Service {
         linked.screens.retain(|one| following.contains(one));
         linked.skip_late(|| (self.waits)(link), || (self.skip)(link), now);
         for (session, extent) in linked.to_be_given(now) {
+            // The shell's scrollback is not in the state of a program that covers it, such as
+            // vim: it comes once that has ended.
+            if extent == Extent::Whole && desk.is_full_screen(&session) {
+                continue;
+            }
             if (self.waits)(link).output <= BACKLOG_LEFT_BYTES {
                 self.hand_output(link, &session, extent, desk);
             }

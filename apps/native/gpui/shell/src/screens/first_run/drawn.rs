@@ -565,8 +565,13 @@ impl Paint<'_> {
             (Mode::Light, white())
         };
         rounded(self.window, frame, ground.alpha(shows), radius);
-        // Twice as many pixels as points, as a tile of the gallery is read.
-        let pixels = (f32::from(frame.size.width) * 2.0) as u32;
+        // About twice as many pixels as points, in one of two sizes: read at just the tile's,
+        // every picture went blank at each step of a window being resized.
+        let pixels = if frame.size.width > px(160.0) {
+            640
+        } else {
+            320
+        };
         if let Some(image) = skin_scene(&steps.themes().all()[theme].id, mode, pixels) {
             cover(self.window, &image, frame, corners);
         }

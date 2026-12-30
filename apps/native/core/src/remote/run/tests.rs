@@ -284,6 +284,10 @@ impl Desk for OneTerminal {
         true
     }
 
+    fn is_full_screen(&self, _session: &str) -> bool {
+        false
+    }
+
     fn unfollow(&self, _session: &str, _follower: u64) {
         self.following.relock().clear();
     }

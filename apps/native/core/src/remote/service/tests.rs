@@ -36,6 +36,8 @@ struct FakeDesk {
     voice: RefCell<Voice>,
     /// The first part that may have more words yet, where that is not the last.
     grows_from: Cell<Option<usize>>,
+    /// Every session has a full-screen program on its screen.
+    full_screen: Cell<bool>,
 }
 
 impl FakeDesk {
@@ -337,6 +339,10 @@ impl Desk for FakeDesk {
         followed.retain(|(followed, by, _)| !(followed == session && *by == follower));
         followed.push((session.to_owned(), follower, sink));
         true
+    }
+
+    fn is_full_screen(&self, _: &str) -> bool {
+        self.full_screen.get()
     }
 
     fn unfollow(&self, session: &str, follower: u64) {
@@ -650,6 +656,29 @@ fn a_scrollback_comes_once_the_link_keeps_up_and_nothing_is_typed_and_makes_way_
     look(&mut fixture, 20.0);
     assert_eq!(taken(&carried), Vec::<String>::new());
     assert_eq!(fixture.service.links[&1].taken_back, 0);
+}
+
+/// The scrollback was asked for while vim was on the screen, whose state has none, and never
+/// again: with vim gone, another computer showed nothing above the prompt.
+#[test]
+fn a_scrollback_waits_for_a_full_screen_program_to_end() {
+    let mut fixture = fixture(&[("s1", Activity::Working)]);
+    let carried = fixture.carried_late(&Arc::default());
+    fixture.paired(1);
+    fixture.ask(1, FOLLOW_S1);
+    assert_eq!(taken(&carried), ["s1 screen"]);
+    let start = Instant::now();
+    let look = |fixture: &mut Fixture, seconds: f64| {
+        let now = start + KEPT_UP_FOR.mul_f64(seconds);
+        fixture.service.catch_up(1, &fixture.desk, now);
+    };
+    fixture.desk.full_screen.set(true);
+    look(&mut fixture, 0.0);
+    look(&mut fixture, 9.0);
+    assert_eq!(taken(&carried), Vec::<String>::new());
+    fixture.desk.full_screen.set(false);
+    look(&mut fixture, 9.1);
+    assert_eq!(taken(&carried), ["s1 screen and before"]);
 }
 
 #[test]

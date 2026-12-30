@@ -649,6 +649,11 @@ impl Terminal {
         }
     }
 
+    /// Whether a full-screen program is on its screen, whose state is that screen alone (`follow`).
+    pub fn is_full_screen(&self) -> bool {
+        self.modes().alt_screen
+    }
+
     /// This same session, to use without holding the list it is kept in.
     pub(crate) fn same(&self) -> Self {
         Self {
