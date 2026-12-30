@@ -5,10 +5,10 @@
 //! A check with a local feed (`NR_UPDATE_FEED`, loopback only) may start the first check sooner
 //! (`NR_UPDATE_FIRST_CHECK`, seconds) and set the required signature (`NR_UPDATE_REQUIREMENT`),
 //! because an ad-hoc signed build's own requirement is its exact hash, which no other build
-//! meets. It is a code requirement on a Mac, the base64 SHA-512 of the signer's public key on
-//! Windows, and the minisign public key on Linux. In an unattended run, dialogs are answered
-//! from `NR_UPDATE_ANSWERS` (comma-separated button indices), every effect is printed to stderr,
-//! and a relaunch with `NR_DO=update:launched` prints its version and location.
+//! meets. It is a code requirement on a Mac, and the minisign public key on Windows and Linux. In
+//! an unattended run, dialogs are answered from `NR_UPDATE_ANSWERS` (comma-separated button
+//! indices), every effect is printed to stderr, and a relaunch with `NR_DO=update:launched` prints
+//! its version and location.
 
 use super::controller::{Effect, Origin, Status, Words};
 use super::feed::Platform;
@@ -468,9 +468,9 @@ pub unsafe extern "C" fn nr_update_verified(
     });
 }
 
-/// Checks the Linux AppImage's minisign signature from the channel file (`signature`) against
-/// a local check's key or the built-in key, and for the offered version. Returns the result in
-/// the same shape as a platform check.
+/// Checks the minisign signature the channel file gives for the Windows setup or the Linux
+/// AppImage (`signature`) against a local check's key or the built-in key, and for the offered
+/// version. Returns the result in the same shape as a platform check.
 pub fn checked_signature(file: &Path) -> (NrSignature, i32, String) {
     use super::signature::{check_file, Refusal, BUILT_IN_KEY};
     let local = with_updates(false, |updates| updates.feed_is_local());
@@ -492,8 +492,8 @@ pub fn checked_signature(file: &Path) -> (NrSignature, i32, String) {
     }
 }
 
-/// The chosen update's version, which its signed file must match (the shell checks a Mac app's
-/// and the Windows setup's); empty before one is chosen.
+/// The chosen update's version, which the one signed into a Mac app must match (the shell checks
+/// it); empty before one is chosen.
 pub fn chosen_version() -> String {
     with_updates(String::new(), |updates| {
         updates

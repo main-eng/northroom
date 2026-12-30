@@ -16,14 +16,14 @@ Download the installer for your computer from the
 
 - **Mac (Apple chip):** `Northroom-<version>-arm64.zip`. Unzip it and move `Northroom.app` to
   Applications.
-- **Windows (x64):** `Northroom-<version>-x64.exe`. It installs for your user only. It is
-  unsigned, so Windows may warn first, and you update it by installing the new version.
+- **Windows (x64):** `Northroom-<version>-x64.exe`. It installs for your user only. It has no
+  Windows certificate, so Windows may warn first. Versions up to 1.27.0 don't update themselves:
+  install the new one over them once.
 - **Linux (x86_64):** `Northroom-<version>-x86_64.AppImage`. Make it executable and run it.
   It needs `curl` to get your AIs, which a new Ubuntu leaves out: `sudo apt install curl`.
 
-Each release's `native-mac.yml` and `native-linux.yml` list every file's SHA-512 (base64) to
-check a download against; GitHub shows the Windows installer's SHA-256 beside it. Intel Macs
-aren't supported; build from source.
+Each release's `native-mac.yml`, `native-windows-signed.yml` and `native-linux.yml` list the SHA-512
+(base64) to check a download against. Intel Macs aren't supported; build from source.
 
 Open it and pick a theme, the AIs you use and the folder your work is in. Northroom gets each
 AI ready and opens your browser to sign in to it, so there is nothing else to install. Later, if

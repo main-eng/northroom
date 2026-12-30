@@ -3,13 +3,13 @@ name: "📦 Native packages"
 # Builds what a release is made of, on each push to master: the Mac's programs, the Windows
 # per-user setup (scripts/release-windows.sh --unsigned) and the Linux AppImage
 # (scripts/release-linux.sh --unsigned), all unsigned. So when a release's tag is made its files
-# are already built and checked, and Native Mac release and Native Linux release only sign them
-# (DECISIONS.md, ADR-0010). The setup is released as it is. The setup and the AppImage are
-# installed and must start and draw their window (scripts/starts-check.sh); the Mac's programs
-# must bundle and pass the checks on a signature.
+# are already built and checked, and Native Mac release and Native Windows and Linux release only
+# sign them (DECISIONS.md, ADR-0010). The setup and the AppImage are installed and must start and
+# draw their window (scripts/starts-check.sh); the Mac's programs must bundle and pass the checks
+# on a signature.
 #
 # Then the updater's end-to-end check (scripts/update-check.sh) runs on all three systems with its
-# own ad hoc signature, throwaway signing certificate or minisign key and a feed on 127.0.0.1.
+# own ad hoc signature or throwaway minisign key and a feed on 127.0.0.1.
 #
 # Nothing here uses the release certificate or key, and output goes only to this run's
 # artifacts. It can also be started by hand: `gh workflow run native-packages.yml`.
@@ -173,7 +173,6 @@ jobs:
       - name: Package (unsigned)
         run: |
           sh scripts/release-windows.sh --unsigned "$RUNNER_TEMP/windows-release" || { cat "$RUNNER_TEMP/windows-release/release.log"; exit 1; }
-          cat "$RUNNER_TEMP/windows-release/native-windows.yml.NOT-FOR-RELEASE"
 
       - name: Upload the setup
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -181,7 +180,6 @@ jobs:
           name: northroom-windows-setup
           path: |
             ${{ runner.temp }}/windows-release/Northroom-*-x64.exe
-            ${{ runner.temp }}/windows-release/*.NOT-FOR-RELEASE
             ${{ runner.temp }}/windows-release/release.log
           retention-days: 14
           if-no-files-found: error
@@ -300,6 +298,16 @@ jobs:
           printf '#!/bin/sh\nexec python "$@"\n' > "$HOME/bin/python3"
           chmod +x "$HOME/bin/python3"
           echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Install what signs the check's setups
+        run: |
+          mkdir -p "$RUNNER_TEMP/minisign"
+          cd "$RUNNER_TEMP/minisign"
+          curl -fsSL --retry 3 -o minisign.zip \
+            https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-win64.zip
+          echo "37b600344e20c19314b2e82813db2bfdcc408b77b876f7727889dbd46d539479 *minisign.zip" | sha256sum -c -
+          "$SYSTEMROOT/System32/tar.exe" -xf minisign.zip
+          cygpath -w "$PWD/minisign-win64/x86_64" >> "$GITHUB_PATH"
 
       - name: Download the build
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0

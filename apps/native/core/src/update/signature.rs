@@ -1,12 +1,15 @@
-//! Linux update signatures. The AppImage is signed with minisign (Ed25519 over the file's
-//! BLAKE2b-512 and over a trusted comment), as Tauri's updater signs files, and the channel file
-//! carries the base64 `.minisig` beside the digest. The public key is built into the app
-//! (`update-key.pub`; DECISIONS.md, ADR-0010), so a feed or server cannot substitute another.
-//! Verification uses minisign-verify (MIT, no dependencies); Ed25519 is not implemented here.
+//! Windows and Linux update signatures. The setup and the AppImage are signed with minisign
+//! (Ed25519 over the file's BLAKE2b-512 and over a trusted comment), as Tauri's updater signs
+//! files, and the channel file carries the base64 `.minisig` beside the digest. The public key is
+//! built into the app (`update-key.pub`; DECISIONS.md, ADR-0010), so a feed or server cannot
+//! substitute another. Verification uses minisign-verify (MIT, no dependencies); Ed25519 is not
+//! implemented here.
 //!
 //! The signed trusted comment carries `version:<version>`, which must equal the version the
-//! channel file offers, itself newer than the running app. A feed serving an older signed
-//! AppImage under a newer version is refused, so control of the feed cannot downgrade the app.
+//! channel file offers, itself newer than the running app. A feed serving an older signed file
+//! under a newer version is refused, so control of the feed cannot downgrade the app. It also
+//! carries `file:<name>`, which must be the file's own: one key signs for both systems, and a
+//! feed could otherwise put the signed Windows setup in an AppImage's place.
 //!
 //! The theme library's list is signed the same way, with a key of its own (`check_text`).
 
@@ -14,8 +17,8 @@ use minisign_verify::{Error, PublicKey, Signature};
 use std::io::Read;
 use std::path::Path;
 
-/// The Linux update public key as a minisign `.pub` file. Empty in a build without one, which
-/// refuses every update.
+/// The update public key as a minisign `.pub` file. Empty in a build without one, which refuses
+/// every update.
 pub const BUILT_IN_KEY: &str = include_str!("update-key.pub");
 
 /// Why a file's signature was refused.
@@ -42,15 +45,17 @@ fn key_of(text: &str) -> Option<PublicKey> {
     }
 }
 
-/// Whether a trusted comment names `version` (`version:<version>` among its fields).
-fn names_version(trusted_comment: &str, version: &str) -> bool {
+/// Whether a trusted comment has `<field>:<value>` among its fields.
+fn names(trusted_comment: &str, field: &str, value: &str) -> bool {
     trusted_comment
         .split(['\t', ' '])
-        .any(|field| field.strip_prefix("version:") == Some(version))
+        .filter_map(|said| said.split_once(':'))
+        .any(|said| said == (field, value))
 }
 
 /// Checks `file` against `signature` (base64 `.minisig`) and `key`, and that the signature names
-/// `version`. Only prehashed signatures, minisign's default since 0.8, are accepted.
+/// `version` and the file's name. Only prehashed signatures, minisign's default since 0.8, are
+/// accepted.
 pub fn check_file(
     file: &Path,
     signature: Option<&str>,
@@ -76,11 +81,14 @@ pub fn check_file(
     }
     verifier.finalize().map_err(failed)?;
     // The trusted comment is authentic: its global signature was verified above.
-    if !names_version(signature.trusted_comment(), version) {
-        return Err(Refusal::Failed(format!(
-            "the signature is not of version {version} (it says \"{}\")",
-            signature.trusted_comment()
-        )));
+    let said = signature.trusted_comment();
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    for (field, value) in [("version", version), ("file", &name)] {
+        if !names(said, field, value) {
+            return Err(Refusal::Failed(format!(
+                "the signature is not of {field} {value} (it says \"{said}\")"
+            )));
+        }
     }
     Ok(())
 }
@@ -244,9 +252,26 @@ mod tests {
             reason.starts_with("the signature is not of version 0.0.3"),
             "{reason}"
         );
-        assert!(names_version("file:x\tversion:0.0.2", "0.0.2"));
-        assert!(!names_version("file:x version:0.0.20", "0.0.2"));
-        assert!(!names_version("file:version:0.0.2", "0.0.2"));
+        assert!(names("file:x\tversion:0.0.2", "version", "0.0.2"));
+        assert!(!names("file:x version:0.0.20", "version", "0.0.2"));
+        assert!(!names("file:version:0.0.2", "version", "0.0.2"));
+    }
+
+    #[test]
+    fn a_signature_of_another_systems_file_is_refused() {
+        // A feed that serves the signed AppImage as the Windows setup.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Northroom-0.0.2-x64.exe");
+        std::fs::write(&path, SIGNED).unwrap();
+        let Err(Refusal::Failed(reason)) =
+            check_file(&path, Some(&base64(SIGNATURE)), KEY, "0.0.2")
+        else {
+            panic!("refused")
+        };
+        assert!(
+            reason.starts_with("the signature is not of file Northroom-0.0.2-x64.exe"),
+            "{reason}"
+        );
     }
 
     #[test]

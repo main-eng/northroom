@@ -1,6 +1,5 @@
 ; Northroom's Windows setup (Inno Setup 6). scripts/package-windows.sh compiles it and defines
-; AppVersion, AppIdentifier, Source (the app folder), Icon, OutputDir and OutputName, plus Sign
-; when the setup and uninstaller are signed (`/Snr=<signtool command>`).
+; AppVersion, AppIdentifier, Source (the app folder), Icon, OutputDir and OutputName.
 ;
 ; Installs per user into %LOCALAPPDATA%\Programs\Northroom with no administrator rights. Each
 ; identifier has one AppId, so the same setup updates in place. The updater runs it silently
@@ -49,10 +48,6 @@ SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
-#ifdef Sign
-SignTool=nr
-SignedUninstaller=yes
-#endif
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked

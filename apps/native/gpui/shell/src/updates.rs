@@ -1,16 +1,15 @@
 //! App updates (`core/src/update`). The core decides the feed, whether an update exists, what to
 //! download, and what to tell the user when. This module does the platform work: unpacking the
-//! zip with `ditto`, reading a bundle identifier, checking the code signature and signed version
-//! (`kit::platform::signature`), showing alerts, and swapping in and launching the new app. The
-//! title bar button and menu item follow the updater's status. In a check, alerts are printed to
-//! stderr and answered as the core scripts.
+//! zip with `ditto`, reading a bundle identifier, checking a Mac app's code signature and signed
+//! version (`kit::platform::signature`), showing alerts, and swapping in and launching the new app.
+//! The title bar button and menu item follow the updater's status. In a check, alerts are printed
+//! to stderr and answered as the core scripts.
 //!
-//! On Windows the update is the per-user setup. Its Authenticode signer key must match the running
-//! app's and its version the offered one (`kit::platform::signature`); installing runs it silently
-//! over the install folder after this app quits, relaunching if asked. On Linux it is the
-//! AppImage: the core checks its minisign signature and replaces the running one (`$APPIMAGE`),
-//! which relaunches as on a Mac. A build run from its folder (no `Resources/release.json`) never
-//! updates itself.
+//! On Windows the update is the per-user setup and on Linux the AppImage; the core checks the
+//! minisign signature of either. Installing the setup runs it silently over the install folder
+//! after this app quits, relaunching if asked. The AppImage replaces the running one
+//! (`$APPIMAGE`), which relaunches as on a Mac. A build run from its folder (no
+//! `Resources/release.json`) never updates itself.
 
 use crate::workspace::Workspace;
 use gpui::{App, AsyncApp, WindowHandle};
@@ -164,21 +163,10 @@ fn signature(app: &str) -> (NrSignature, i32, String) {
     )
 }
 
-/// Checks the setup's Authenticode signer key against the one a check sets (or else the running
-/// app's) and its version against the offered one.
-#[cfg(target_os = "windows")]
-fn signature(setup: &str) -> (NrSignature, i32, String) {
-    kit::platform::signature(
-        setup,
-        &text(&nr_update_requirement()),
-        &northroom_core::update::ffi::chosen_version(),
-    )
-}
-
-/// Checks the AppImage's minisign signature in the core.
-#[cfg(target_os = "linux")]
-fn signature(appimage: &str) -> (NrSignature, i32, String) {
-    northroom_core::update::ffi::checked_signature(std::path::Path::new(appimage))
+/// Checks the minisign signature of the Windows setup or the Linux AppImage in the core.
+#[cfg(not(target_os = "macos"))]
+fn signature(update: &str) -> (NrSignature, i32, String) {
+    northroom_core::update::ffi::checked_signature(std::path::Path::new(update))
 }
 
 // MARK: Installing

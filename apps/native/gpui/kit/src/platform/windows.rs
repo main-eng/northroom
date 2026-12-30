@@ -10,7 +10,6 @@ mod drag;
 mod explorer;
 mod frame;
 mod share;
-mod signature;
 mod thumbnail;
 mod tray;
 
@@ -18,7 +17,6 @@ pub use drag::drag_files_out;
 pub use explorer::{reveal, write_files};
 pub use frame::{give_back_size, move_with_pointer};
 pub use share::{share, share_words};
-pub use signature::signature;
 pub use thumbnail::system_thumbnail;
 pub use tray::{Tray, show_tray};
 

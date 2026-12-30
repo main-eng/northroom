@@ -4,7 +4,7 @@
 //! `MacUpdater.filterFilesForArch`, `AppUpdater.isUpdateAvailable`; each rule below names its
 //! source). Windows and Linux read the same shape from their own channel files
 //! (`channel_file`) and take the one file named for their architecture (`choose_package`). A
-//! file may carry a minisign `signature`, as the Linux AppImage does.
+//! file may carry a minisign `signature`, as the Windows setup and the Linux AppImage do.
 //!
 //! The channel file is YAML as js-yaml's `dump` writes it: block mappings and sequences, plain,
 //! quoted and block scalars. This parser reads that subset only.
@@ -582,11 +582,16 @@ impl Platform {
     pub const RUNNING: Platform = Platform::Linux;
 }
 
-/// The channel file name: `<channel>-mac.yml`, `<channel>-windows.yml` or `<channel>-linux.yml`.
+/// The channel file name: `<channel>-mac.yml`, `<channel>-windows-signed.yml` or
+/// `<channel>-linux.yml`.
+///
+/// Never publish a `<channel>-windows.yml`. The Windows apps up to 1.27.0 read that name and take
+/// only a setup signed with a Windows certificate, which no release has: they would download every
+/// update and refuse it. Without it they say to update by hand, which is right for them.
 pub fn channel_file(channel: &str, platform: Platform) -> String {
     let suffix = match platform {
         Platform::Mac => "mac",
-        Platform::Windows => "windows",
+        Platform::Windows => "windows-signed",
         Platform::Linux => "linux",
     };
     format!("{channel}-{suffix}.yml")
@@ -773,11 +778,11 @@ mod tests {
         assert_eq!(channel_file("native", Platform::Mac), "native-mac.yml");
         assert_eq!(
             channel_file("native", Platform::Windows),
-            "native-windows.yml"
+            "native-windows-signed.yml"
         );
         assert_eq!(channel_file("native", Platform::Linux), "native-linux.yml");
         let text = "version: 0.3.1\nfiles:\n  - url: Northroom-0.3.1-arm64.zip\n    sha512: a\n  - url: Northroom-0.3.1-x64.exe\n    sha512: b\n    size: 9\n  - url: Northroom-0.3.1-arm64.exe\n    sha512: c\n  - url: Northroom-0.3.1-x86_64.AppImage\n    sha512: d\n    signature: c2ln\npath: Northroom-0.3.1-x64.exe\nsha512: b\n";
-        let info = parse_update_info(text, "native-windows.yml", "http://x.test/").unwrap();
+        let info = parse_update_info(text, "native-windows-signed.yml", "http://x.test/").unwrap();
         let base = base_url("https://api.northroom.com/api/download/update");
         let chosen = |platform, arm64| {
             choose_package(&info, &base, platform, arm64)

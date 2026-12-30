@@ -20,6 +20,8 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 refuse() { echo "release-linux.sh: $1; nothing was made" >&2; exit 2; }
 usage="usage: release-linux.sh [--unsigned | --from <AppImage>] <output folder>"
+# shellcheck source=update-files.sh
+. "$here/scripts/update-files.sh"
 
 mode=release
 from=
@@ -29,11 +31,9 @@ case "${1:-}" in
 esac
 out=${1:-}
 [ -n "$out" ] && [ $# -eq 1 ] || refuse "$usage"
-key="$here/core/src/update/update-key.pub"
 if [ "$mode" = release ]; then
-  command -v minisign >/dev/null || refuse "minisign is not installed (brew install minisign, apt install minisign)"
-  [ -n "${NR_MINISIGN_KEY:-}" ] && [ -f "$NR_MINISIGN_KEY" ] || refuse "NR_MINISIGN_KEY does not name the minisign secret key file"
-  [ -n "$(tr -d '[:space:]' < "$key")" ] || refuse "the app has no update key yet ($key): the app would refuse every update"
+  why=$(why_unsigned)
+  [ -z "$why" ] || refuse "$why"
 fi
 if [ -n "$from" ]; then
   [ -f "$from" ] || refuse "no AppImage at $from"
@@ -78,34 +78,14 @@ if command -v unsquashfs >/dev/null 2>&1; then
   fi
 fi
 
-# --- Sign and check ---------------------------------------------------------------------------
+# --- Sign, check and write the feed's files ---------------------------------------------------
 if [ "$mode" = release ]; then
-  minisign -S -s "$NR_MINISIGN_KEY" -m "$out/$name" -x "$out/$name.minisig" -t "file:$name version:$version" || fail "minisign could not sign"
-  # The app accepts only prehashed (BLAKE2b) signatures. minisign before 0.10 needs -H for that.
-  if [ "$(sed -n 2p "$out/$name.minisig" | cut -c1-2)" != RU ]; then
-    minisign -S -H -s "$NR_MINISIGN_KEY" -m "$out/$name" -x "$out/$name.minisig" -t "file:$name version:$version" || fail "minisign could not sign"
-  fi
-  [ "$(sed -n 2p "$out/$name.minisig" | cut -c1-2)" = RU ] || fail "the signature is minisign's legacy kind; use minisign 0.10 or later"
-  minisign -V -q -p "$key" -m "$out/$name" -x "$out/$name.minisig" || fail "the signature does not check against the app's key ($key)"
+  release_update "$out/$name" "$version" native-linux.yml || fail "the AppImage was not signed"
   say "ok    signed, and checked with the key built into the app"
-  signature=$(base64 < "$out/$name.minisig" | tr -d '\n')
+else
+  write_channel "$out/native-linux.yml" "$out/$name" "$version"
 fi
-
-# --- The feed's files -------------------------------------------------------------------------
-sum=$(python3 -I -c 'import base64,hashlib,sys; print(base64.b64encode(hashlib.sha512(open(sys.argv[1],"rb").read()).digest()).decode())' "$out/$name")
-size=$(wc -c < "$out/$name" | tr -d ' ')
-{
-  echo "version: $version"
-  echo "files:"
-  echo "  - url: $name"
-  echo "    sha512: $sum"
-  echo "    size: $size"
-  [ "$mode" = release ] && echo "    signature: $signature"
-  echo "path: $name"
-  echo "sha512: $sum"
-  echo "releaseDate: '$(date -u +%Y-%m-%dT%H:%M:%S.000Z)'"
-} > "$out/native-linux.yml"
-say "ok    $name ($size bytes) and native-linux.yml"
+say "ok    $name ($(wc -c < "$out/$name" | tr -d ' ') bytes) and native-linux.yml"
 
 if [ "$mode" = unsigned ]; then
   for file in "$out/$name" "$out/native-linux.yml"; do mv "$file" "$file.NOT-FOR-RELEASE"; done

@@ -8,10 +8,8 @@
 #
 # Packaging and signing by platform:
 #   Mac      ad-hoc signed bundles (scripts/bundle.sh), zipped. The requirement is the identifier.
-#   Windows  per-user setups (scripts/package-windows.sh) signed with a throwaway certificate
-#            trusted only on the runner. A second certificate with the same name and a different
-#            key is the other signer. The requirement is the first key's digest.
-#   Linux    AppImages (scripts/package-linux.sh) signed with a throwaway minisign key
+#   Windows  per-user setups (scripts/package-windows.sh), and
+#   Linux    AppImages (scripts/package-linux.sh), signed with a throwaway minisign key
 #            (`minisign` must be installed). The requirement is that key.
 #
 # Cases:
@@ -27,12 +25,12 @@
 #   tampered-zip    the file doesn't match its digest: refused, nothing installed
 #   tampered-app    the file matches its digest but its signed bytes changed: refused
 #   other-signer    the file is intact but signed with another key: refused
-#   own-signature   no requirement given, so the running app's own signature decides (an ad-hoc
-#                   build's exact hash; on Windows its signer's key, offered the other signer's
-#                   update; on Linux the built-in key) and refuses the update
+#   own-signature   no requirement given, so the running app's own decides (an ad-hoc build's
+#                   exact hash on a Mac, else the built-in key) and refuses the update
 #   downgrade       the feed offers 0.0.2 but serves a signed 0.0.0, refused because the
 #                   signature carries the version
-#   unsigned-app    Windows: an unsigned build with no requirement given accepts no update
+#   other-file      Windows and Linux: the feed serves a file signed under another name, as the
+#                   other system's is: refused
 #
 # Usage: scripts/update-check.sh <scratch folder under the system temp folder> [case ...]
 # Builds nothing: run scripts/build.sh first. Exits 1 if a case fails. On Linux run it under a
@@ -49,24 +47,27 @@ case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) platform=windows ;;
   *) echo "update-check.sh: no packages for $(uname -s)" >&2; exit 2 ;;
 esac
-everywhere="update later background current menu tampered-zip tampered-app other-signer own-signature downgrade"
-case "$platform" in
-  mac) all="$everywhere" ;;
-  linux) all="$everywhere" ;;
-  windows) all="$everywhere unsigned-app" ;;
-esac
+all="update later background current menu tampered-zip tampered-app other-signer own-signature downgrade"
+[ "$platform" = mac ] || all="$all other-file"
 cases=${*:-$all}
+# shellcheck source=update-files.sh
+. "$here/scripts/update-files.sh"
 port=${NR_UPDATE_CHECK_PORT:-18765}
 
-digest() { python3 -I -c 'import base64,hashlib,sys; print(base64.b64encode(hashlib.sha512(open(sys.argv[1],"rb").read()).digest()).decode())' "$1"; }
-size_of() { wc -c < "$1" | tr -d ' '; }
 # Flips one byte a third of the way in, inside the signed region.
 flip_byte() { python3 -I -c 'import sys
 p = sys.argv[1]; b = bytearray(open(p, "rb").read()); i = len(b) // 3; b[i] ^= 0xFF; open(p, "wb").write(b)' "$1"; }
 
 # --- Packages: 0.0.1 to install, 0.0.2 to offer, 0.0.0 for the downgrade --------------------
-rm -rf "$scratch/v0" "$scratch/v1" "$scratch/v1-unsigned" "$scratch/v2" "$scratch/feed" "$scratch/keys"
+rm -rf "$scratch/v0" "$scratch/v1" "$scratch/v2" "$scratch/feed" "$scratch/keys"
 mkdir -p "$scratch/v0" "$scratch/v1" "$scratch/v2" "$scratch/feed" "$scratch/keys"
+if [ "$platform" != mac ]; then
+  command -v minisign >/dev/null || { echo "update-check.sh: minisign is not installed" >&2; exit 2; }
+  for key in signer other; do
+    minisign -G -W -f -p "$scratch/keys/$key.pub" -s "$scratch/keys/$key.key" >/dev/null
+  done
+  requirement=$(sed -n 2p "$scratch/keys/signer.pub" | tr -d '\r')
+fi
 case "$platform" in
   mac)
     requirement='identifier "com.northroom.app.dev"'
@@ -80,46 +81,20 @@ case "$platform" in
     done
     ;;
   windows)
-    # Trusts its own certificates machine-wide, so CI only.
-    [ "${GITHUB_ACTIONS:-}" = true ] || { echo "update-check.sh: on Windows it trusts certificates it makes, so it runs on a CI runner only" >&2; exit 2; }
+    # Its setups leave "Northroom Dev" in the Start menu and the list of installed apps, and start a
+    # host of their own where the person's Northroom stays reachable (windows/northroom.iss).
+    [ "${GITHUB_ACTIONS:-}" = true ] || { echo "update-check.sh: on Windows it installs Northroom Dev, so it runs on a CI runner only" >&2; exit 2; }
     # shellcheck source=windows/tools.sh
     . "$here/scripts/windows/tools.sh"
-    channel_file=native-windows.yml
+    channel_file=native-windows-signed.yml
     package() { echo "Northroom-$1-x64.exe"; }
-    # Two code-signing certificates with the same name and different keys, trusted as roots and
-    # publishers. Each output line is the thumbprint, then the base64 SHA-512 of the public key.
-    # shellcheck disable=SC2016 # PowerShell variables
-    powershell.exe -NoProfile -Command '
-      $made = foreach ($n in 1, 2) {
-        $c = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Northroom Update Check" -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(2)
-        $file = Join-Path $env:TEMP ("nr-check-" + $c.Thumbprint + ".cer")
-        Export-Certificate -Cert $c -FilePath $file | Out-Null
-        Import-Certificate -FilePath $file -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
-        Import-Certificate -FilePath $file -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
-        Remove-Item $file
-        $key = [Convert]::ToBase64String([Security.Cryptography.SHA512]::Create().ComputeHash($c.PublicKey.EncodedKeyValue.RawData))
-        "$($c.Thumbprint) $key"
-      }
-      $made' | tr -d '\r' > "$scratch/keys/certificates.txt"
-    signer=$(sed -n 1p "$scratch/keys/certificates.txt" | cut -d' ' -f1)
-    other=$(sed -n 2p "$scratch/keys/certificates.txt" | cut -d' ' -f1)
-    requirement=$(sed -n 1p "$scratch/keys/certificates.txt" | cut -d' ' -f2)
-    [ -n "$signer" ] && [ -n "$other" ] && [ -n "$requirement" ] || { echo "update-check.sh: the check's certificates were not made" >&2; exit 2; }
     for version in 0.0.0 0.0.1 0.0.2; do
-      folder="$scratch/v${version##*.}"
-      NR_VERSION=$version NR_SIGN_IDENTITY=$signer NR_SIGN_TIMESTAMP='' sh "$here/scripts/package-windows.sh" "$folder" >/dev/null
+      NR_VERSION=$version sh "$here/scripts/package-windows.sh" "$scratch/v${version##*.}" >/dev/null
     done
-    mkdir -p "$scratch/v1-unsigned"
-    NR_VERSION=0.0.1 sh "$here/scripts/package-windows.sh" "$scratch/v1-unsigned" >/dev/null
     ;;
   linux)
-    command -v minisign >/dev/null || { echo "update-check.sh: minisign is not installed" >&2; exit 2; }
     channel_file=native-linux.yml
     package() { echo "Northroom-$1-x86_64.AppImage"; }
-    for key in signer other; do
-      minisign -G -W -f -p "$scratch/keys/$key.pub" -s "$scratch/keys/$key.key" >/dev/null
-    done
-    requirement=$(sed -n 2p "$scratch/keys/signer.pub")
     for version in 0.0.0 0.0.1 0.0.2; do
       folder="$scratch/v${version##*.}"
       NR_VERSION=$version NR_APPIMAGE_RUNTIME="$scratch/runtime-x86_64" sh "$here/scripts/package-linux.sh" "$folder" >/dev/null
@@ -127,35 +102,13 @@ case "$platform" in
     ;;
 esac
 
-# sign_linux <AppImage> <key> <version> <minisig>: signs prehashed, as release-linux.sh does.
-# minisign before 0.10 needs `-H` for that.
-sign_linux() {
-  minisign -S -s "$scratch/keys/$2.key" -m "$1" -x "$4" -t "file:$(basename "$1") version:$3" >/dev/null
-  if [ "$(sed -n 2p "$4" | cut -c1-2)" != RU ]; then
-    minisign -S -H -s "$scratch/keys/$2.key" -m "$1" -x "$4" -t "file:$(basename "$1") version:$3" >/dev/null
-  fi
-}
-# channel <folder> <version> <file> [<minisig>]: writes a channel file in electron-builder's
-# js-yaml format, with the minisign signature on Linux.
-channel() {
-  sum=$(digest "$1/$3")
-  {
-    echo "version: $2"
-    echo "files:"
-    echo "  - url: $3"
-    echo "    sha512: $sum"
-    echo "    size: $(size_of "$1/$3")"
-    [ -n "${4:-}" ] && echo "    signature: $(python3 -I -c 'import base64,sys; print(base64.b64encode(open(sys.argv[1],"rb").read()).decode())' "$4")"
-    echo "path: $3"
-    echo "sha512: $sum"
-    echo "releaseDate: '2026-11-13T12:00:00.000Z'"
-  } > "$1/$channel_file"
-}
+# sign <file> <key> <version> <minisig>
+sign() { sign_update "$1" "$scratch/keys/$2.key" "$3" "$4" >/dev/null; }
 # feed <name> <version offered> <file to serve as the offered version's> [<minisig>]
 feed() {
   mkdir -p "$scratch/feed/$1"
   cp "$3" "$scratch/feed/$1/$(package "$2")"
-  channel "$scratch/feed/$1" "$2" "$(package "$2")" "${4:-}"
+  write_channel "$scratch/feed/$1/$channel_file" "$scratch/feed/$1/$(package "$2")" "$2" "${4:-}"
 }
 
 work="$scratch/work"
@@ -178,26 +131,19 @@ case "$platform" in
     feed other-signer 0.0.2 "$work/other.zip"
     feed downgrade 0.0.2 "$scratch/v0/$(package 0.0.0)"
     ;;
-  windows)
-    feed current 0.0.2 "$v2"
-    cp "$v2" "$work/tampered.exe"
-    flip_byte "$work/tampered.exe"
-    feed tampered-app 0.0.2 "$work/tampered.exe"
-    cp "$v2" "$work/other.exe"
-    (NR_SIGN_IDENTITY=$other NR_SIGN_TIMESTAMP='' && sign_files "$work/other.exe")
-    feed other-signer 0.0.2 "$work/other.exe"
-    feed downgrade 0.0.2 "$scratch/v0/$(package 0.0.0)"
-    ;;
-  linux)
-    sign_linux "$v2" signer 0.0.2 "$work/v2.minisig"
+  windows|linux)
+    sign "$v2" signer 0.0.2 "$work/v2.minisig"
     feed current 0.0.2 "$v2" "$work/v2.minisig"
-    cp "$v2" "$work/tampered.AppImage"
-    flip_byte "$work/tampered.AppImage"
-    feed tampered-app 0.0.2 "$work/tampered.AppImage" "$work/v2.minisig"
-    sign_linux "$v2" other 0.0.2 "$work/other.minisig"
+    cp "$v2" "$work/tampered"
+    flip_byte "$work/tampered"
+    feed tampered-app 0.0.2 "$work/tampered" "$work/v2.minisig"
+    sign "$v2" other 0.0.2 "$work/other.minisig"
     feed other-signer 0.0.2 "$v2" "$work/other.minisig"
-    sign_linux "$scratch/v0/$(package 0.0.0)" signer 0.0.0 "$work/v0.minisig"
+    sign "$scratch/v0/$(package 0.0.0)" signer 0.0.0 "$work/v0.minisig"
     feed downgrade 0.0.2 "$scratch/v0/$(package 0.0.0)" "$work/v0.minisig"
+    cp "$v2" "$work/another-file"
+    sign "$work/another-file" signer 0.0.2 "$work/another-file.minisig"
+    feed other-file 0.0.2 "$work/another-file" "$work/another-file.minisig"
     ;;
 esac
 # The feed offers the running version.
@@ -230,14 +176,12 @@ server=$!
 relaunched=""
 
 # --- What each platform installs and runs ---------------------------------------------------
-# install_first <case folder> [unsigned]: installs 0.0.1 in the case folder.
+# install_first <case folder>: installs 0.0.1 in the case folder.
 install_first() {
   case "$platform" in
     mac) mkdir -p "$1/Applications" && ditto "$scratch/v1/Northroom.app" "$1/Applications/Northroom.app" ;;
     windows)
-      setup="$scratch/v1/$(package 0.0.1)"
-      [ "${2:-}" = unsigned ] && setup="$scratch/v1-unsigned/$(package 0.0.1)"
-      windows_run "$setup" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/DIR=$(cygpath -w "$1/Northroom")" ;;
+      windows_run "$scratch/v1/$(package 0.0.1)" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/DIR=$(cygpath -w "$1/Northroom")" ;;
     linux)
       mkdir -p "$1/Applications"
       install -m 755 "$scratch/v1/$(package 0.0.1)" "$1/Applications/Northroom.AppImage" ;;
@@ -273,11 +217,7 @@ installed_version() {
 whole() {
   case "$platform" in
     mac) codesign --deep --strict --verify "$(installed "$1")" 2>/dev/null ;;
-    # Compare with the matching signed or unsigned reference install.
-    windows)
-      reference=update-reference
-      [ "$(basename "$1")" = unsigned-app ] && reference=unsigned-reference
-      cmp -s "$(program "$1")" "$(program "$scratch/cases/$reference")" ;;
+    windows) cmp -s "$(program "$1")" "$(program "$scratch/cases/update-reference")" ;;
     linux) cmp -s "$(installed "$1")" "$scratch/v1/$(package 0.0.1)" ;;
   esac
 }
@@ -312,12 +252,8 @@ cleanup() {
   if [ "$platform" = windows ]; then windows_end "$server"; else kill "$server" 2>/dev/null || true; fi
   [ -n "$relaunched" ] && kill "$relaunched" 2>/dev/null || true
   if [ "$platform" = windows ]; then
-    # Stop what the setups started and remove the check's certificates.
-    powershell.exe -NoProfile -Command "
-      Get-Process | Where-Object { \$_.Path -like '$(cygpath -w "$scratch")*' } | Stop-Process -Force -ErrorAction SilentlyContinue
-      foreach (\$store in 'Cert:\\LocalMachine\\Root', 'Cert:\\LocalMachine\\TrustedPublisher', 'Cert:\\CurrentUser\\My') {
-        Get-ChildItem \$store | Where-Object { \$_.Subject -eq 'CN=Northroom Update Check' } | Remove-Item -ErrorAction SilentlyContinue
-      }" >/dev/null 2>&1 || true
+    # Stop what the setups started.
+    powershell.exe -NoProfile -Command "Get-Process | Where-Object { \$_.Path -like '$(cygpath -w "$scratch")*' } | Stop-Process -Force -ErrorAction SilentlyContinue" >/dev/null 2>&1 || true
   fi
 }
 trap cleanup EXIT INT TERM
@@ -335,7 +271,7 @@ run() {
   folder="$scratch/cases/$name"
   rm -rf "$folder"
   mkdir -p "$folder/workspace" "$folder/shots"
-  if [ "$name" = unsigned-app ]; then install_first "$folder" unsigned; else install_first "$folder"; fi
+  install_first "$folder"
   env NR_SCRATCH="$scratch" NR_SUPPORT="$folder/support" NR_METADATA="$folder/metadata" NR_TRASH="$folder/trash" \
     NR_WORKSPACE="$folder/workspace" NR_NO_TERMINAL=1 NR_SNAPSHOT_DIR="$folder/shots" \
     NR_APP="$(program "$folder")" NR_UPDATE_FEED="http://127.0.0.1:$port/$feed/" \
@@ -350,9 +286,8 @@ run() {
 said() { grep -c "$2" "$scratch/cases/$1/stderr.txt" || true; }
 
 if [ "$platform" = windows ]; then
-  # Signed and unsigned 0.0.1 installs that a refused update must leave unchanged.
+  # A 0.0.1 install that a refused update must leave unchanged.
   install_first "$scratch/cases/update-reference"
-  install_first "$scratch/cases/unsigned-reference" unsigned
 fi
 
 for name in $cases; do
@@ -424,16 +359,11 @@ for name in $cases; do
       ok=0
       [ "$found" = "Download Update…" ] && [ "$ready" = "Install Downloaded Update…" ] || ok=1
       verdict menu $ok "found and put off: $found; downloaded and put off: $ready" ;;
-    tampered-zip|tampered-app|other-signer|own-signature|downgrade|unsigned-app)
+    tampered-zip|tampered-app|other-signer|own-signature|downgrade|other-file)
       feed=$name
       extra="NR_UPDATE_REQUIREMENT=$requirement"
       case "$name" in
-        own-signature)
-          extra="NR_UPDATE_REQUIREMENT_UNSET=1"
-          # On Windows the app's own key is the check's signer, so it must refuse the other
-          # signer's update.
-          if [ "$platform" = windows ]; then feed="other-signer"; else feed="current"; fi ;;
-        unsigned-app) extra="NR_UPDATE_REQUIREMENT_UNSET=1" feed=current ;;
+        own-signature) extra="NR_UPDATE_REQUIREMENT_UNSET=1" feed=current ;;
       esac
       run "$name" "$feed" 15 NR_DO=update:check NR_UPDATE_ANSWERS=0,0 "$extra"
       log="$scratch/cases/$name/stderr.txt"
@@ -445,10 +375,8 @@ for name in $cases; do
       whole "$scratch/cases/$name" || ok=1
       case "$name" in
         tampered-zip) expected='^sha512 checksum mismatch, expected ' ;;
-        unsigned-app) expected="^This app's own code signature could not be read\\.$" ;;
-        downgrade) expected='did not pass validation: .*\(version 0\.0\.0\.0, not 0\.0\.2\.0\|version 0\.0\.0, not 0\.0\.2\|not of version 0\.0\.2\)' ;;
-        # On Linux without a built-in key, the app refuses because it has no key of its own.
-        own-signature) expected="did not pass validation\\|^This app's own code signature could not be read\\.$" ;;
+        downgrade) expected='did not pass validation: .*\(version 0\.0\.0, not 0\.0\.2\|not of version 0\.0\.2\)' ;;
+        other-file) expected='did not pass validation: the signature is not of file ' ;;
         *) expected='did not pass validation' ;;
       esac
       echo "$reason" | grep -q "$expected" || ok=1

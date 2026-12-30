@@ -26,11 +26,6 @@
 #   NR_RELEASE=1        use the release identifier com.northroom.app. Otherwise
 #                       com.northroom.app.dev, installed separately as "Northroom Dev" so it
 #                       never updates a release install.
-#   NR_SIGN_IDENTITY    SHA-1 thumbprint of a code-signing certificate in the user's store. Signs
-#                       the programs, the setup and its uninstaller. Unset: nothing is signed.
-#   NR_SIGN_ALSO        a second thumbprint whose signature is appended, for a certificate
-#                       renewal (DECISIONS.md, ADR-0010).
-#   NR_SIGN_TIMESTAMP   RFC 3161 timestamp server, default DigiCert's; empty for none.
 #   NR_VERSION          version, default the one in core/Cargo.toml.
 # Usage: scripts/package-windows.sh <output folder>   (writes <output folder>/Northroom-<version>-x64.exe)
 set -eu
@@ -89,36 +84,12 @@ for program in Northroom northroom-host; do
     { echo "$program.exe would open a console window" >&2; exit 1; }
 done
 
-signing=
-if [ -n "${NR_SIGN_IDENTITY:-}" ]; then
-  sign_files "$app"/*.exe
-  for program in "$app"/*.exe; do
-    windows_run "$(signtool_path)" verify /pa /q "$(cygpath -w "$program")" >/dev/null ||
-      { echo "$program's signature does not verify" >&2; exit 1; }
-  done
-  signing=1
-fi
-
 name="Northroom-$version-x64"
 rm -f "$out/$name.exe"
 iscc=$(iscc_path)
 set -- /Q "/DAppVersion=$version" "/DAppIdentifier=$identifier" "/DSource=$(cygpath -w "$app")" \
   "/DIcon=$(cygpath -w "$here/gpui/shell/Northroom.ico")" "/DOutputDir=$(cygpath -w "$out")" "/DOutputName=$name"
-if [ -n "$signing" ]; then set -- "$@" /DSign "/Snr=$(sign_command)"; fi
 windows_run "$iscc" "$@" "$(cygpath -w "$here/scripts/windows/northroom.iss")"
 [ -f "$out/$name.exe" ] || { echo "Inno Setup wrote no $name.exe" >&2; exit 1; }
-if [ -n "$signing" ] && [ -n "${NR_SIGN_ALSO:-}" ]; then
-  # Inno Setup signed with the first certificate; append the second.
-  signtool=$(signtool_path)
-  timestamp=${NR_SIGN_TIMESTAMP-http://timestamp.digicert.com}
-  stamp=
-  [ -n "$timestamp" ] && stamp="/tr $timestamp /td sha256"
-  # shellcheck disable=SC2086 # split the timestamp options on purpose
-  windows_run "$signtool" sign /as /sha1 "$NR_SIGN_ALSO" /fd sha256 $stamp /q "$(cygpath -w "$out/$name.exe")"
-fi
-if [ -n "$signing" ]; then
-  windows_run "$(signtool_path)" verify /pa /q "$(cygpath -w "$out/$name.exe")" >/dev/null ||
-    { echo "the setup's signature does not verify" >&2; exit 1; }
-fi
 rm -rf "$app"
 echo "$out/$name.exe ($(du -h "$out/$name.exe" | cut -f1))"

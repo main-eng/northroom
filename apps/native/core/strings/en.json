@@ -538,7 +538,6 @@
   "title_bar_reopen_closed_tab": "Reopen closed tab",
   "update_available": "Northroom {version} is available",
   "update_available_detail": "Download the update now? You can keep working and restart when you're ready.",
-  "update_by_hand": "Northroom on Windows is updated by hand. Download the newest installer from github.com/main-eng/northroom/releases and run it.",
   "update_button_available": "Update available",
   "update_button_downloading": "Downloading update…",
   "update_button_ready": "Restart to update",

@@ -13,13 +13,12 @@
 //! A Mac reads `native-mac.yml`. The feed's `latest-mac.yml` is for a different build and is
 //! never read.
 //!
-//! Windows and Linux follow the same steps with their own file and signature.
-//! `native-windows.yml` lists the per-user setup (`Northroom-<version>-x64.exe`); the shell
-//! checks its Authenticode signer against the running app's and its version against the offer,
-//! then runs it silently. `native-linux.yml` lists the AppImage with a minisign signature, which
-//! the core checks against the built-in key and the offered version (`signature`) before
-//! replacing the running AppImage. Binding the version to the signature stops a tampered feed
-//! from installing an older signed build. Off a Mac, the app's version and identity come from
+//! Windows and Linux follow the same steps with their own file. `native-windows-signed.yml` lists
+//! the per-user setup (`Northroom-<version>-x64.exe`), which the shell runs silently, and
+//! `native-linux.yml` the AppImage, which replaces the running one. Each comes with a minisign
+//! signature, which the core checks against the built-in key, the offered version and the file's
+//! name (`signature`). Binding the version to the signature stops a tampered feed from installing
+//! an older signed build. Off a Mac, the app's version and identity come from
 //! `Resources/release.json` (`package`).
 
 pub mod controller;
@@ -53,7 +52,7 @@ pub struct Chosen {
     pub sha512: String,
     pub size: Option<u64>,
     pub version: String,
-    /// The file's base64 minisign signature, when the channel file has one (Linux).
+    /// The file's base64 minisign signature, when the channel file has one (Windows and Linux).
     pub signature: Option<String>,
 }
 
@@ -203,9 +202,6 @@ impl Updates {
             } else {
                 failure.into()
             })
-        } else if status == 404 && self.platform == feed::Platform::Windows {
-            // Nothing is listed for Windows while its installer is unsigned (ADR-0010).
-            Err(key::UPDATE_BY_HAND.into())
         } else if status == 404 {
             Err(format!("Cannot find channel \"{file}\" update info: HttpError: 404").into())
         } else if !(200..300).contains(&status) {
@@ -598,21 +594,6 @@ mod tests {
         assert!(zip.is_file() && !partial.exists());
         // Already complete, so not downloaded again.
         assert_eq!(updates.start_download(), Next::Downloaded(zip));
-    }
-
-    #[test]
-    fn windows_is_told_to_update_by_hand_while_nothing_is_listed_for_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let said = |platform: feed::Platform| -> String {
-            let mut updates = found(dir.path(), b"zip bytes");
-            updates.platform = platform;
-            updates.request(Origin::Manual);
-            updates.fetched(404, "", "");
-            let effects = std::iter::from_fn(|| updates.controller.next_effect());
-            effects.map(|effect| format!("{effect:?}")).collect()
-        };
-        assert!(said(feed::Platform::Windows).contains("updated by hand"));
-        assert!(said(feed::Platform::Mac).contains("404"));
     }
 
     #[test]
