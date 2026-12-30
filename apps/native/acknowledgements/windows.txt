@@ -33,9 +33,10 @@ Apache License 2.0
   accesskit_consumer 0.38.0                    https://github.com/AccessKit/accesskit (ships no license file; copyright The AccessKit contributors)
   accesskit_windows 0.34.0                     https://github.com/AccessKit/accesskit (ships no license file; copyright The AccessKit contributors)
   adler2 2.0.1                                 https://github.com/oyvindln/adler2
-  aead 0.5.2                                   https://github.com/RustCrypto/traits
+  aead 0.6.1                                   https://github.com/RustCrypto/traits
   aes 0.8.4                                    https://github.com/RustCrypto/block-ciphers
-  aes-gcm 0.10.3                               https://github.com/RustCrypto/AEADs
+  aes 0.9.4                                    https://github.com/RustCrypto/block-ciphers
+  aes-gcm 0.11.1                               https://github.com/RustCrypto/AEADs
   alacritty_terminal 0.26.0                    https://github.com/alacritty/alacritty
   aligned 0.4.3                                https://github.com/rust-embedded-community/aligned
   allocator-api2 0.2.21                        https://github.com/zakarumych/allocator-api2
@@ -89,6 +90,7 @@ Apache License 2.0
   ciborium-io 0.2.2                            https://github.com/enarx/ciborium
   ciborium-ll 0.2.2                            https://github.com/enarx/ciborium
   cipher 0.4.4                                 https://github.com/RustCrypto/traits
+  cipher 0.5.3                                 https://github.com/RustCrypto/traits
   clap 4.6.7                                   https://github.com/clap-rs/clap
   clap_builder 4.6.7                           https://github.com/clap-rs/clap
   clap_derive 4.6.7                            https://github.com/clap-rs/clap
@@ -102,6 +104,7 @@ Apache License 2.0
   const-oid 0.10.3                             https://github.com/RustCrypto/formats
   constant_time_eq 0.4.2                       https://github.com/cesarb/constant_time_eq
   core_detect 1.0.0                            https://github.com/thomcc/core_detect
+  cpubits 0.1.1                                https://github.com/RustCrypto/utils
   cpufeatures 0.2.17                           https://github.com/RustCrypto/utils
   cpufeatures 0.3.1                            https://github.com/RustCrypto/utils
   crc32fast 1.5.5                              https://github.com/srijs/rust-crc32fast
@@ -113,7 +116,7 @@ Apache License 2.0
   crossbeam-utils 0.8.23                       https://github.com/crossbeam-rs/crossbeam
   crypto-common 0.1.7                          https://github.com/RustCrypto/traits
   crypto-common 0.2.2                          https://github.com/RustCrypto/traits
-  ctr 0.9.2                                    https://github.com/RustCrypto/block-modes
+  ctr 0.10.1                                   https://github.com/RustCrypto/block-modes
   ctrlc 3.5.2                                  https://github.com/Detegr/rust-ctrlc.git
   ctutils 0.4.8                                https://github.com/RustCrypto/utils
   cursor-icon 1.2.0                            https://github.com/rust-windowing/cursor-icon
@@ -163,7 +166,7 @@ Apache License 2.0
   getrandom 0.2.17                             https://github.com/rust-random/getrandom
   getrandom 0.3.4                              https://github.com/rust-random/getrandom
   getrandom 0.4.3                              https://github.com/rust-random/getrandom
-  ghash 0.5.1                                  https://github.com/RustCrypto/universal-hashes
+  ghash 0.6.0                                  https://github.com/RustCrypto/universal-hashes
   gif 0.14.2                                   https://github.com/image-rs/image-gif
   gpu-allocator 0.28.0                         https://github.com/Traverse-Research/gpu-allocator
   gpui 0.2.2                                   https://github.com/zed-industries/zed
@@ -200,15 +203,16 @@ Apache License 2.0
   imgref 1.12.3                                https://github.com/kornelski/imgref
   indexmap 2.14.2                              https://github.com/indexmap-rs/indexmap
   inout 0.1.4                                  https://github.com/RustCrypto/utils
+  inout 0.2.6                                  https://github.com/RustCrypto/utils
   inventory 0.3.25                             https://github.com/dtolnay/inventory
   ipconfig 0.3.4                               https://github.com/liranringel/ipconfig
   ipnet 2.12.2                                 https://github.com/krisprice/ipnet
-  iroh 1.5.0                                   https://github.com/n0-computer/iroh (ships no license file; copyright dignifiedquire <me@dignifiedquire.com>, n0 team)
-  iroh-base 1.5.0                              https://github.com/n0-computer/iroh (ships no license file; copyright n0 team)
-  iroh-dns 1.5.0                               https://github.com/n0-computer/iroh (ships no license file; copyright n0 team)
+  iroh 1.7.0                                   https://github.com/n0-computer/iroh (ships no license file; copyright dignifiedquire <me@dignifiedquire.com>, n0 team)
+  iroh-base 1.7.0                              https://github.com/n0-computer/iroh (ships no license file; copyright n0 team)
+  iroh-dns 1.7.0                               https://github.com/n0-computer/iroh (ships no license file; copyright n0 team)
   iroh-metrics 1.0.3                           https://github.com/n0-computer/iroh-metrics
   iroh-metrics-derive 1.0.1                    https://github.com/n0-computer/iroh-metrics (ships no license file; copyright Frando <franz@n0.computer>, n0 team)
-  iroh-relay 1.5.0                             https://github.com/n0-computer/iroh (ships no license file; copyright n0 team)
+  iroh-relay 1.7.0                             https://github.com/n0-computer/iroh (ships no license file; copyright n0 team)
   is_terminal_polyfill 1.70.2                  https://github.com/polyfill-rs/is_terminal_polyfill
   itertools 0.13.0                             https://github.com/rust-itertools/itertools
   itertools 0.14.0                             https://github.com/rust-itertools/itertools
@@ -264,11 +268,11 @@ Apache License 2.0
   naga 30.0.2                                  https://github.com/gfx-rs/wgpu
   naga-types 30.0.2                            https://github.com/gfx-rs/wgpu
   native-tls 0.2.18                            https://github.com/rust-native-tls/rust-native-tls
-  netwatch 0.20.2                              https://github.com/n0-computer/net-tools (ships no license file; copyright n0 team)
+  netwatch 0.20.3                              https://github.com/n0-computer/net-tools (ships no license file; copyright n0 team)
   no_std_io2 0.9.4                             https://github.com/wcampbell0x2a/no-std-io2
-  noq 1.5.0                                    https://github.com/n0-computer/noq
-  noq-proto 1.5.0                              https://github.com/n0-computer/noq
-  noq-udp 1.5.0                                https://github.com/n0-computer/noq
+  noq 1.7.0                                    https://github.com/n0-computer/noq
+  noq-proto 1.7.0                              https://github.com/n0-computer/noq
+  noq-udp 1.7.0                                https://github.com/n0-computer/noq
   notify-types 2.3.1                           https://github.com/notify-rs/notify.git
   ntapi 0.4.3                                  https://github.com/MSxDOS/ntapi
   num-bigint 0.4.8                             https://github.com/rust-num/num-bigint
@@ -281,7 +285,6 @@ Apache License 2.0
   num_enum_derive 0.7.6                        https://github.com/illicitonion/num_enum
   once_cell 1.21.4                             https://github.com/matklad/once_cell
   once_cell_polyfill 1.70.2                    https://github.com/polyfill-rs/once_cell_polyfill
-  opaque-debug 0.3.1                           https://github.com/RustCrypto/utils
   page_size 0.6.0                              https://github.com/Elzair/page_size_rs
   parking 2.2.1                                https://github.com/smol-rs/parking
   parking_lot 0.12.5                           https://github.com/Amanieu/parking_lot
@@ -301,7 +304,7 @@ Apache License 2.0
   pollster 0.2.5                               https://github.com/zesterer/pollster
   pollster 0.4.0                               https://github.com/zesterer/pollster
   polycool 0.4.0                               https://github.com/linebender/kurbo
-  polyval 0.6.2                                https://github.com/RustCrypto/universal-hashes
+  polyval 0.7.3                                https://github.com/RustCrypto/universal-hashes
   portable-atomic 1.15.0                       https://github.com/taiki-e/portable-atomic
   postcard 1.2.0                               https://github.com/jamesmunns/postcard
   postcard-derive 0.2.3                        https://github.com/jamesmunns/postcard
@@ -372,7 +375,6 @@ Apache License 2.0
   smallvec 1.16.5                              https://github.com/servo/rust-smallvec
   smol_str 0.3.7                               https://github.com/rust-lang/rust-analyzer/tree/master/lib/smol_str
   socket2 0.6.5                                https://github.com/rust-lang/socket2
-  sorted-index-buffer 0.2.1                    https://github.com/n0-computer/iroh
   spirv 0.4.0+sdk-1.4.341.0                    https://github.com/gfx-rs/rspirv (ships no license file; copyright Lei Zhang <antiagainst@gmail.com>)
   spki 0.8.1                                   https://github.com/RustCrypto/formats
   stable_deref_trait 1.2.1                     https://github.com/storyyeller/stable_deref_trait
@@ -381,7 +383,6 @@ Apache License 2.0
   sum_tree 0.1.0                               https://github.com/zed-industries/zed
   svg_fmt 0.4.5                                https://github.com/nical/rust_debug (ships no license file; copyright Nicolas Silva <nical@fastmail.com>)
   svgtypes 0.16.2                              https://github.com/linebender/svgtypes
-  syn 1.0.109                                  https://github.com/dtolnay/syn
   syn 2.0.119                                  https://github.com/dtolnay/syn
   syn 3.0.10                                   https://github.com/dtolnay/syn
   sync_wrapper 1.0.2                           https://github.com/Actyx/sync_wrapper
@@ -414,7 +415,7 @@ Apache License 2.0
   unicode-vo 0.1.0                             https://github.com/RazrFalcon/unicode-vo
   unicode-width 0.2.3                          https://github.com/unicode-rs/unicode-width
   unicode-xid 0.2.6                            https://github.com/unicode-rs/unicode-xid
-  universal-hash 0.5.1                         https://github.com/RustCrypto/traits
+  universal-hash 0.6.1                         https://github.com/RustCrypto/traits
   ureq 3.5.2                                   https://github.com/algesten/ureq
   ureq-proto 0.7.1                             https://github.com/algesten/ureq-proto
   url 2.5.9                                    https://github.com/servo/rust-url
@@ -467,7 +468,6 @@ Apache License 2.0
   windows-result 0.4.1                         https://github.com/microsoft/windows-rs
   windows-strings 0.4.2                        https://github.com/microsoft/windows-rs
   windows-strings 0.5.1                        https://github.com/microsoft/windows-rs
-  windows-sys 0.52.0                           https://github.com/microsoft/windows-rs
   windows-sys 0.59.0                           https://github.com/microsoft/windows-rs
   windows-sys 0.61.2                           https://github.com/microsoft/windows-rs
   windows-targets 0.52.6                       https://github.com/microsoft/windows-rs
@@ -716,7 +716,6 @@ Apache License 2.0: what the package adds to it
   windows-result 0.4.1        https://github.com/microsoft/windows-rs (with its license-apache-2.0)
   windows-strings 0.4.2       https://github.com/microsoft/windows-rs (with its license-apache-2.0)
   windows-strings 0.5.1       https://github.com/microsoft/windows-rs (with its license-apache-2.0)
-  windows-sys 0.52.0          https://github.com/microsoft/windows-rs (with its license-apache-2.0)
   windows-sys 0.59.0          https://github.com/microsoft/windows-rs (with its license-apache-2.0)
   windows-sys 0.61.2          https://github.com/microsoft/windows-rs (with its license-apache-2.0)
   windows-targets 0.52.6      https://github.com/microsoft/windows-rs (with its license-apache-2.0)
@@ -1263,9 +1262,9 @@ Apache License 2.0: what the package adds to it
 ================================================================================
 Apache License 2.0: what the package adds to it
 
-  noq 1.5.0        https://github.com/n0-computer/noq (with its LICENSE-APACHE)
-  noq-proto 1.5.0  https://github.com/n0-computer/noq (with its LICENSE-APACHE)
-  noq-udp 1.5.0    https://github.com/n0-computer/noq (with its LICENSE-APACHE)
+  noq 1.7.0        https://github.com/n0-computer/noq (with its LICENSE-APACHE)
+  noq-proto 1.7.0  https://github.com/n0-computer/noq (with its LICENSE-APACHE)
+  noq-udp 1.7.0    https://github.com/n0-computer/noq (with its LICENSE-APACHE)
 
 --------------------------------------------------------------------------------
    APPENDIX: How to apply the Apache License to your work.
@@ -2170,38 +2169,6 @@ Apache License 2.0: what the package adds to it
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
-
-================================================================================
-Apache License 2.0: what the package adds to it
-
-  n0-dns-resolver 0.1.1      https://github.com/n0-computer/iroh (with its LICENSE-APACHE)
-  sorted-index-buffer 0.2.1  https://github.com/n0-computer/iroh (with its LICENSE-APACHE)
-
---------------------------------------------------------------------------------
-APPENDIX: How to apply the Apache License to your work.
-
-   To apply the Apache License to your work, attach the following
-   boilerplate notice, with the fields enclosed by brackets "[]"
-   replaced with your own identifying information. (Don't include
-   the brackets!)  The text should be enclosed in the appropriate
-   comment syntax for the file format. We also recommend that a
-   file or class name and description of purpose be included on the
-   same "printed page" as the copyright notice for easier
-   identification within third-party archives.
-
-Copyright [2025] [N0, INC]
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-	http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
 
 ================================================================================
 Apache License 2.0: what the package adds to it
@@ -4221,6 +4188,37 @@ APPENDIX: How to apply the Apache License to your work.
    identification within third-party archives.
 
 Copyright [2023] [N0, INC]
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+================================================================================
+Apache License 2.0: what the package adds to it
+
+  n0-dns-resolver 0.1.1  https://github.com/n0-computer/iroh (with its LICENSE-APACHE)
+
+--------------------------------------------------------------------------------
+APPENDIX: How to apply the Apache License to your work.
+
+   To apply the Apache License to your work, attach the following
+   boilerplate notice, with the fields enclosed by brackets "[]"
+   replaced with your own identifying information. (Don't include
+   the brackets!)  The text should be enclosed in the appropriate
+   comment syntax for the file format. We also recommend that a
+   file or class name and description of purpose be included on the
+   same "printed page" as the copyright notice for easier
+   identification within third-party archives.
+
+Copyright [2025] [N0, INC]
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -6565,7 +6563,7 @@ SOFTWARE.
 ================================================================================
 MIT License
 
-  netdev 0.47.0  https://github.com/shellrow/netdev
+  netdev 0.48.1  https://github.com/shellrow/netdev
 
 --------------------------------------------------------------------------------
 MIT License
