@@ -26,7 +26,7 @@ mod wire;
 
 pub use client::{Client, Heard, Sending};
 pub use host::{Event, Host};
-pub use lanes::Lane;
+pub use lanes::{Lane, Waiting};
 pub use network::Networks;
 
 use iroh::endpoint::{presets, BindOpts, Builder};

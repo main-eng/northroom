@@ -1,7 +1,7 @@
 //! The accepting end: a host takes links from any device that dials it and reports them. It
 //! refuses nobody itself; the core closes the link of a device it has not paired.
 
-use crate::lanes::{Head, Lane};
+use crate::lanes::{Head, Lane, Waiting};
 use crate::line::{Line, Lines};
 use crate::{address_of, endpoint, error, runtime, wire, Address, Error, Key, Relays, Secret};
 use iroh::endpoint::{Connection, Incoming};
@@ -72,9 +72,15 @@ impl Host {
         self.lines.send(link, lane, bytes);
     }
 
-    /// How many bytes wait to be sent in `link`'s live lane.
-    pub fn waiting(&self, link: u64) -> usize {
+    /// What waits to be sent on `link`.
+    pub fn waiting(&self, link: u64) -> Waiting {
         self.lines.waiting(link)
+    }
+
+    /// Takes back what terminals wrote that waits to be sent on `link`, but for what began to
+    /// leave. Nothing on a link that has no lane for it.
+    pub fn skip_output(&self, link: u64) {
+        self.lines.skip_output(link);
     }
 
     /// Ends `link`, once what was said in its live lane is sent. Its `Closed` event follows.

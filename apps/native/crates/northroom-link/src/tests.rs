@@ -276,18 +276,18 @@ fn lanes_keep_their_order(
     happened: &Receiver<Event>,
     send: impl Fn(Lane, Vec<u8>),
 ) {
-    client.open_lanes();
-    let lanes = [Lane::Files, Lane::Logs, Lane::Live];
+    client.open_lanes(&Lane::PACED);
+    let lanes = [Lane::Files, Lane::Logs, Lane::Live, Lane::Output];
     // The host hears of the lanes before it has something for them.
     let said = |lane: usize, n: usize| {
-        let length = [300_000, 40_000, 9][lane];
+        let length = [300_000, 40_000, 9, 60_000][lane];
         let mut bytes = vec![lane as u8; length];
         bytes[1] = n as u8;
         bytes
     };
     let check = |next: &dyn Fn() -> Vec<u8>| {
-        let mut came = [0usize; 3];
-        while came != [20; 3] {
+        let mut came = [0usize; 4];
+        while came != [20; 4] {
             let bytes = next();
             let lane = usize::from(bytes[0]);
             assert!(

@@ -40,6 +40,16 @@ use std::time::{Duration, Instant};
 
 /// How long a blinking cursor stays shown, then hidden.
 const BLINK_HALF_PERIOD: Duration = Duration::from_millis(600);
+
+/// How much of a session's state another computer that shows it is given (`Terminal::follow`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extent {
+    /// Its scrollback and its screen.
+    Whole,
+    /// Its screen alone, which is soon there on a slow link.
+    Screen,
+}
+
 /// A notch of a mouse wheel moves this many lines.
 const WHEEL_NOTCH_LINES: f32 = 3.0;
 /// The fewest columns and lines a grid has, however small its view.
@@ -631,11 +641,11 @@ impl Terminal {
     }
 
     /// Hands `sink` the bytes that bring a fresh emulator of this size to this session's
-    /// state, then its output as it is read, for another computer that shows it. `follower`
-    /// names who follows, for `unfollow`.
-    pub fn follow(&self, follower: u64, sink: engine::Sink) {
+    /// state, to this `extent`, then its output as it is read, for another computer that shows
+    /// it. `follower` names who follows, for `unfollow`.
+    pub fn follow(&self, follower: u64, extent: Extent, sink: engine::Sink) {
         if let Some(engine) = self.shared.engine() {
-            engine.follow(&self.shared.followers, follower, sink);
+            engine.follow(&self.shared.followers, follower, extent, sink);
         }
     }
 
@@ -1716,11 +1726,15 @@ mod tests {
     /// A fresh emulator given `engine`'s state, as another computer following it is.
     fn following(engine: &Engine) -> Engine {
         let follower = emulator_showing(b"left over from before\r\n");
-        // The state arrives in pieces cut anywhere, a sequence included.
-        for piece in engine.state().chunks(7) {
+        give(&follower, &engine.state(Extent::Whole));
+        follower
+    }
+
+    /// Has `follower` read `state`, which arrives in pieces cut anywhere, a sequence included.
+    fn give(follower: &Engine, state: &[u8]) {
+        for piece in state.chunks(7) {
             follower.feed_on(piece);
         }
-        follower
     }
 
     #[test]
@@ -1741,8 +1755,8 @@ mod tests {
         assert_eq!(follower.everything_shown(), engine.everything_shown());
         // Its own state written out again is the same, colours and cursor included.
         assert_eq!(
-            String::from_utf8_lossy(&follower.state()),
-            String::from_utf8_lossy(&engine.state())
+            String::from_utf8_lossy(&follower.state(Extent::Whole)),
+            String::from_utf8_lossy(&engine.state(Extent::Whole))
         );
         assert_eq!(follower.modes(), engine.modes());
         assert!(follower.modes().bracketed_paste && follower.modes().sgr_mouse);
@@ -1755,6 +1769,35 @@ mod tests {
         assert!(follower.modes().alt_screen && follower.modes().app_cursor);
         assert_eq!(follower.everything_shown(), engine.everything_shown());
         assert!(follower.everything_shown().contains("program"));
+    }
+
+    #[test]
+    fn a_follower_that_fell_behind_is_given_the_screen_without_what_scrolled_off_it() {
+        let engine = emulator_showing(b"one\r\ntwo\r\nthree\r\nfour\r\n\x1b[31mfive\r\nsix");
+        let follower = emulator_showing(b"old\r\nold\r\nold\r\nold");
+        give(&follower, &engine.state(Extent::Screen));
+        assert_eq!(
+            follower.everything_shown().trim_end(),
+            "three\nfour\nfive\nsix"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&follower.state(Extent::Screen)),
+            String::from_utf8_lossy(&engine.state(Extent::Screen))
+        );
+    }
+
+    /// Output that is skipped may end within an update of the screen that a program holds back
+    /// until it is whole. The end never comes, and the terminal stood still, what it was given
+    /// to catch up included.
+    #[test]
+    fn a_follower_cut_off_within_an_update_of_the_screen_shows_the_state_it_is_given() {
+        let engine = emulator_showing(b"as it is now");
+        for extent in [Extent::Whole, Extent::Screen] {
+            let follower = emulator_showing(b"before");
+            follower.feed_on(b"\x1b[?2026h\x1b[Hhalf of an upd");
+            give(&follower, &engine.state(extent));
+            assert_eq!(follower.everything_shown().trim_end(), "as it is now");
+        }
     }
 
     /// What a far session was sent from the terminal showing it. Its test runs a real shell,
@@ -1814,7 +1857,8 @@ mod tests {
             }]
         );
         let showing = terminal.same();
-        session.follow(1, Box::new(move |bytes| showing.heard_far(bytes)));
+        let heard = Box::new(move |bytes: &[u8]| showing.heard_far(bytes));
+        session.follow(1, Extent::Whole, heard);
         assert_eq!(
             shown_by(&terminal).trim_end(),
             shown_by(&session).trim_end()

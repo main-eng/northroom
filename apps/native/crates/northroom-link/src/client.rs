@@ -85,10 +85,10 @@ impl Client {
         })
     }
 
-    /// Gives conversations' logs and files' contents lanes of their own. Only for a host that
-    /// said it takes them: an older one ends the link.
-    pub fn open_lanes(&self) {
-        self.line.open_lanes();
+    /// Opens `lanes`, so that what goes down each holds up none of the rest. Called once, with
+    /// those the host said it takes: one it does not know ends the link.
+    pub fn open_lanes(&self, lanes: &[Lane]) {
+        self.line.open_lanes(lanes);
     }
 
     /// What the program this link runs through has written to its error output, the last of
@@ -206,14 +206,13 @@ async fn carry(
     line.end();
 }
 
-/// Opens a stream for each lane once this end is to have them. Ends only with the link.
+/// Opens a stream for each lane this end is to have, once it is. Ends only with the link.
 async fn open_lanes(
     connection: &Connection,
     line: &Arc<Line>,
     told: impl Fn(Vec<u8>) -> bool + Clone + Send + 'static,
 ) {
-    line.lanes_open().await;
-    for lane in 0..Lane::PACED.len() {
+    for lane in line.lanes_open().await {
         let Ok(streams) = connection.open_bi().await else {
             return;
         };

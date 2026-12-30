@@ -11,7 +11,7 @@ use super::cells::{
 };
 use super::input::{CellAt, Modifiers, MouseAction};
 use super::launch::Launch;
-use super::{Keep, Queried, Shared, TextArea};
+use super::{Extent, Keep, Queried, Shared, TextArea};
 use crate::Relock;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
@@ -136,24 +136,30 @@ impl Engine {
         }
     }
 
-    /// Hands `sink` the bytes that bring a fresh emulator of this size to this one's state
-    /// (`replay`), then the session's output as it is read. Nothing is lost or
+    /// Hands `sink` the bytes that bring a fresh emulator of this size to this one's state, to
+    /// this `extent` (`replay`), then the session's output as it is read. Nothing is lost or
     /// told twice between the two: holding the followers stops the reader taking more output
     /// (`TappedPty::read`), and the emulator's fair lock is given only once the reader has
     /// parsed all it took. Output a program holds back for one update of its screen is the
     /// exception: it is in neither, and the program's next update shows it.
-    pub(super) fn follow(&self, followers: &Mutex<Followers>, follower: u64, sink: Sink) {
+    pub(super) fn follow(
+        &self,
+        followers: &Mutex<Followers>,
+        follower: u64,
+        extent: Extent,
+        sink: Sink,
+    ) {
         let mut followers = followers.relock();
         let term = self.term.lock();
-        sink(&replay::of(&term));
+        sink(&replay::of(&term, extent));
         followers.leave(follower);
         followers.0.push((follower, sink));
     }
 
-    /// The emulator's state as a follower is first given it.
+    /// The emulator's state as a follower is given it.
     #[cfg(test)]
-    pub(super) fn state(&self) -> Vec<u8> {
-        replay::of(&self.term.lock())
+    pub(super) fn state(&self, extent: Extent) -> Vec<u8> {
+        replay::of(&self.term.lock(), extent)
     }
 
     /// Shows `bytes` from a session on another computer, which arrive in pieces.
@@ -308,7 +314,7 @@ impl Engine {
         let (at, mut bytes) = {
             let _still = shared.followers.relock();
             let term = self.term.lock();
-            (side.mark(), replay::of(&term))
+            (side.mark(), replay::of(&term, Extent::Whole))
         };
         bytes.extend_from_slice(shared.signals.relock().again().as_bytes());
         side.head(at, &bytes);

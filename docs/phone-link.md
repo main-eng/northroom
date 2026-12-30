@@ -36,13 +36,15 @@ a message type or a field does not.
 
 ### Lanes
 
-A device may give large messages lanes of their own, so that none holds up what a person types.
+A device may give some messages lanes of their own, so that none holds up what a person types.
 Only for a computer whose `can` lists `lanes`; a device that opens none gets every message on
 the one stream, as above. Northroom on a computer opens them, its phone does not.
 
 - Lane 0 carries conversations' logs (`log`), lane 1 files' contents (`write`, `upload`,
-  `bytes`, `scene`, `art`, `fetched`). Every other message stays where it was, whole. Order is kept
-  within a lane and not between two.
+  `bytes`, `scene`, `art`, `fetched`), lane 2 what terminals write (`output`). Every other message
+  stays where it was, whole. Order is kept within a lane and not between two.
+- Lane 2 is only for a computer whose `can` lists `output` as well; one that does not ends the link
+  when it is opened. Northroom sends lane 2 before lane 0, and lane 0 before lane 1.
 - Over QUIC the device opens one more bidirectional stream for each lane. Through SSH the lanes
   share the one connection.
 - What goes in a lane goes in pieces. Before each are four bytes, big-endian: the highest bit
@@ -788,10 +790,16 @@ follows the session instead: it is sent the bytes the session's own terminal rea
 them to its terminal, which then scrolls, selects and resizes as for a session of its own.
 
 - After `follow`, the first `output` messages bring a terminal that was just cleared to the
-  session's state now: a reset, the scrollback and screen with their colours, the cursor, and
-  the modes the program set. The grid must be the one asked for. Every `output` after is what
-  the session wrote next, in order, with nothing lost or repeated between the two.
-- `output` is `{"type":"output","session":"<id>","data":"<base64>"}`, at most 256 KiB of
+  session's state now: a reset, the screen with its colours, the cursor, and the modes the program
+  set. The grid must be the one asked for. Every `output` after is what the session wrote next, in
+  order, with nothing lost or repeated between the two.
+- The state is given again in the middle of the output. It comes with the scrollback, once nothing
+  waited to be sent and nothing was typed for a second, or for longer after one that had to be taken
+  back. It comes as the screen alone when the session wrote faster than the link carries (Limits).
+  The device does nothing for it, since the bytes say it all: they end an update of the screen that
+  was cut off (`CSI ? 2026 l`), then hold the terminal as it is until the state is whole
+  (`CSI ? 2026 h` to `l`).
+- `output` is `{"type":"output","session":"<id>","data":"<base64>"}`, at most 8 KiB of
   output a message. A sequence may be cut between two messages.
 - The terminal that follows answers none of the program's questions (colours, size, device
   kind): the session's own terminal does.
@@ -1061,10 +1069,11 @@ tell of the computer itself going quiet.
 
 ## Limits
 
-- A followed session that writes faster than the link carries is not queued without end: with
-  about 1 MiB waiting, its output is held back, and once that has gone the device gets the
-  session's state afresh, as after `follow`. What was held back is in that state as far as the
-  session's own scrollback has it.
+- A followed session that writes faster than the link carries is shown as it is, not all it
+  wrote. Down a lane of its own, output that has waited 60 ms to leave is not sent once the session
+  wrote over 64 KiB, nor while more than that goes before what was just typed; without one, output
+  is held back once about 1 MiB waits. Then the device gets the state again, as after `follow`.
+  What was left out is in it as far as the session's own scrollback has it.
 - One session is watched at a time per device. Two devices watching one session share the grid
   of whichever asked last.
 - The whole screen is sent on each change, at most about seven times a second, and for 200 ms after

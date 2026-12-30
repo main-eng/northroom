@@ -32,7 +32,7 @@ use crate::remote::host::{MISSING, OLDER};
 use crate::remote::install::{self, Ssh};
 use crate::remote::logs::Copies;
 use crate::remote::pairing::Invite;
-use crate::remote::protocol::{Ask, Match, Stamp, FOLDERS, LANES, LIVE, SET};
+use crate::remote::protocol::{Ask, Match, Stamp, FOLDERS, LANES, LIVE, OUTPUT, SET};
 use crate::remote::set::{At, Member, Set};
 use crate::sessions::conversation::gap::Checks;
 use crate::sessions::starts::Starts;
@@ -44,7 +44,7 @@ use crate::Relock;
 use drive::{Drive, Event, Hands};
 use look::Look;
 use northroom_bridge::order::Order;
-use northroom_link::{Address, Client, Heard, Networks, Relays, Secret, Sending};
+use northroom_link::{Address, Client, Heard, Lane, Networks, Relays, Secret, Sending};
 use orders::{pieces, Due, Lost, Orders};
 pub use pages::FarPage;
 use pages::{Pages, Piece};
@@ -1849,7 +1849,9 @@ impl Inner {
     fn has_come_up(linked: &Linked, client: &Client) -> bool {
         let connected = linked.is_connected();
         if connected && linked.can(LANES) {
-            client.open_lanes();
+            let mut lanes = vec![Lane::Logs, Lane::Files];
+            lanes.extend(linked.can(OUTPUT).then_some(Lane::Output));
+            client.open_lanes(&lanes);
         }
         connected
     }

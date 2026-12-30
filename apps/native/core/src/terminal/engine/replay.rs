@@ -7,6 +7,7 @@
 //! before it comes back only when the program leaves.
 
 use super::{is_spacer, Listener};
+use crate::terminal::Extent;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::{Cell, Flags};
@@ -14,8 +15,12 @@ use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 use std::fmt::Write;
 
-/// Clears a following emulator: screen, scrollback, modes and colours.
-const RESET: &str = "\x1bc";
+/// Begins a state: clears a following emulator, its screen, scrollback, modes and colours. It holds
+/// back what it shows until the state is whole (synchronized output, up to 2 MiB), so on a slow
+/// link the screen is not seen to empty and fill. Before that it ends such an update of the
+/// program's: what it was sent last may have been cut in the middle of one, whose end never comes.
+const BEGIN: &str = "\x1b[?2026l\x1b[?2026h\x1bc";
+const END: &str = "\x1b[?2026l";
 const ALTERNATE_SCREEN: &str = "\x1b[?1049h";
 
 /// The modes a program sets, with what sets each. All start unset in a fresh emulator.
@@ -186,15 +191,19 @@ fn cursor_style(term: &Term<Listener>) -> usize {
     shape + usize::from(!style.blinking)
 }
 
-/// `term` as the bytes that bring a fresh emulator of its size to its state.
-pub(super) fn of(term: &Term<Listener>) -> Vec<u8> {
-    let mut out = String::from(RESET);
+/// `term` as the bytes that bring a fresh emulator of its size to its state, to this `extent`.
+pub(super) fn of(term: &Term<Listener>, extent: Extent) -> Vec<u8> {
+    let mut out = String::from(BEGIN);
     let mode = *term.mode();
     if mode.contains(TermMode::ALT_SCREEN) {
         out.push_str(ALTERNATE_SCREEN);
     }
     let mut pen = Pen::PLAIN;
-    let (top, bottom) = (term.topmost_line(), term.bottommost_line());
+    let top = match extent {
+        Extent::Whole => term.topmost_line(),
+        Extent::Screen => Line(0),
+    };
+    let bottom = term.bottommost_line();
     for at in top.0..=bottom.0 {
         let wraps = line(term, Line(at), &mut pen, &mut out);
         if !wraps && at < bottom.0 {
@@ -212,5 +221,6 @@ pub(super) fn of(term: &Term<Listener>) -> Vec<u8> {
         cursor_style(term)
     );
     modes(mode, &mut out);
+    out.push_str(END);
     out.into_bytes()
 }

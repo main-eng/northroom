@@ -1,7 +1,7 @@
 //! What crosses a link's connection: a head of four bytes, then the bytes it says come after
 //! (`lanes::Head`).
 
-use crate::lanes::{Head, Pieces};
+use crate::lanes::{Head, Lane, Pieces};
 use crate::line::Line;
 use iroh::endpoint::{RecvStream, SendStream};
 use std::io::{Read, Write};
@@ -58,7 +58,7 @@ pub async fn head(stream: &mut RecvStream) -> Option<Head> {
 
 /// Sends the live lane down `stream` until the link is to end, and what was said last arrived.
 pub async fn say(stream: &mut SendStream, line: &Line) {
-    let _ = stream.set_priority(1);
+    let _ = stream.set_priority(Lane::Live.priority());
     while let Some(bytes) = line.next_live().await {
         if stream.write_all(&bytes).await.is_err() {
             return;
@@ -77,7 +77,7 @@ pub async fn carry_lane(
     line: Arc<Line>,
     told: impl Fn(Vec<u8>) -> bool,
 ) {
-    let _ = send.set_priority(-(lane as i32));
+    let _ = send.set_priority(Lane::PACED[lane].priority());
     let says = async {
         while let Some(bytes) = line.next_paced(lane).await {
             if send.write_all(&bytes).await.is_err() {

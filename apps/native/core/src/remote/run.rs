@@ -33,10 +33,10 @@ use crate::sessions::Running;
 use crate::sheets::layout::Table;
 use crate::terminal::cells::GridSize;
 use crate::terminal::input::Modifiers;
-use crate::terminal::Terminal;
+use crate::terminal::{Extent, Terminal};
 use crate::workspace::{DriveResult, Trashed, Workspace};
 use crate::Relock;
-use northroom_link::{Event, Host, Relays, Secret};
+use northroom_link::{Event, Host, Relays, Secret, Waiting};
 use std::io::Write;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR_STR};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -662,7 +662,7 @@ impl Desk for AppDesk {
         }
     }
 
-    fn follow(&self, session: &str, follower: u64, sink: Sink) -> bool {
+    fn follow(&self, session: &str, follower: u64, extent: Extent, sink: Sink) -> bool {
         // The session is taken out of the list first: following waits for its reader.
         let terminal = crate::app()
             .sessions
@@ -670,7 +670,7 @@ impl Desk for AppDesk {
             .get(session)
             .map(crate::terminal::Terminal::same);
         terminal.is_some_and(|terminal| {
-            terminal.follow(follower, sink);
+            terminal.follow(follower, extent, sink);
             true
         })
     }
@@ -1345,14 +1345,29 @@ impl Carriers {
         }
     }
 
-    /// How many bytes of what `link`'s device was told have not gone yet, but for what has a lane
-    /// of its own.
-    fn waiting(&self, link: u64) -> usize {
+    /// What `link`'s device was told that has not gone yet.
+    fn waiting(&self, link: u64) -> Waiting {
         #[cfg(unix)]
         if northroom_link::local::is_local(link) {
-            return self.local.as_ref().map_or(0, |local| local.waiting(link));
+            let local = self.local.as_ref();
+            return local.map(|local| local.waiting(link)).unwrap_or_default();
         }
-        self.host.get().map_or(0, |host| host.waiting(link))
+        let host = self.host.get();
+        host.map(|host| host.waiting(link)).unwrap_or_default()
+    }
+
+    /// Takes back the terminals' output that waits to go to `link`'s device.
+    fn skip_output(&self, link: u64) {
+        #[cfg(unix)]
+        if northroom_link::local::is_local(link) {
+            if let Some(local) = &self.local {
+                local.skip_output(link);
+            }
+            return;
+        }
+        if let Some(host) = self.host.get() {
+            host.skip_output(link);
+        }
     }
 
     /// Where devices dial this computer, once it is listened for them.
@@ -1493,7 +1508,7 @@ impl Link {
         // A followed session's output goes out as it is written, not with the answers. The
         // hold on the carriers is weak, so it does not keep the link alive.
         let carrying = Arc::downgrade(&carriers);
-        let waiting = Weak::clone(&carrying);
+        let (waiting, skipping) = (Weak::clone(&carrying), Weak::clone(&carrying));
         service.carried_by(
             Arc::new(move |link, tell: Tell| {
                 if let Some(carriers) = carrying.upgrade() {
@@ -1501,9 +1516,13 @@ impl Link {
                 }
             }),
             Arc::new(move |link| {
-                waiting
-                    .upgrade()
-                    .map_or(0, |carriers| carriers.waiting(link))
+                let carriers = waiting.upgrade();
+                carriers.map(|on| on.waiting(link)).unwrap_or_default()
+            }),
+            Arc::new(move |link| {
+                if let Some(carriers) = skipping.upgrade() {
+                    carriers.skip_output(link);
+                }
             }),
         );
         let service = Arc::new(Mutex::new(service));

@@ -1,13 +1,17 @@
 //! What a link's messages go down, so that a large one never holds up what a person types.
 //!
 //! Every message used to share one line: a key's echo waited behind each file being copied. A
-//! link between two computers now has three lanes. What a person does and sees goes down
-//! `Live`, as it always did and in the same words, whole messages in order. Conversations'
-//! logs and files' contents go in pieces down lanes of their own (`Piece`), the logs first,
-//! and only as fast as they can without a line forming on the way (`Room`): what waits in a
-//! home router is waited for by everything behind it, whichever lane it came from.
+//! link between two computers now has four lanes. What a person does and sees goes down
+//! `Live`, as it always did and in the same words, whole messages in order. What terminals
+//! write, conversations' logs and files' contents go in pieces down lanes of their own
+//! (`Piece`), in that order, and only as fast as they can without a line forming on the way
+//! (`Room`): what waits in a home router is waited for by everything behind it, whichever lane
+//! it came from.
 //!
-//! The dialling end opens the lanes, once it knows the other takes them (`Client::open_lanes`).
+//! What waits here and not on the way can still be taken back: a terminal's output that has
+//! waited too long is old, and the terminal as it is now goes in its place (`skip_output`).
+//!
+//! The dialling end opens the lanes, those it knows the other takes (`Client::open_lanes`).
 //! With a device that opens none, everything goes down the one line as before.
 
 use crate::MOST_MESSAGE_BYTES;
@@ -20,6 +24,8 @@ use std::time::{Duration, Instant};
 pub enum Lane {
     /// What a person does and sees, now.
     Live,
+    /// What terminals write, for another computer that shows them.
+    Output,
     /// What conversations' logs hold.
     Logs,
     /// What files hold: it takes what the others leave.
@@ -27,13 +33,44 @@ pub enum Lane {
 }
 
 impl Lane {
-    /// The lanes that go in pieces, the first before the second.
-    pub(crate) const PACED: [Self; 2] = [Self::Logs, Self::Files];
+    /// The lanes that go in pieces, each at the number it has on a link.
+    pub(crate) const PACED: [Self; 3] = [Self::Logs, Self::Files, Self::Output];
 
     /// Its place in `PACED`. `None` for the live one, which is not in it.
     pub(crate) fn paced(self) -> Option<usize> {
         Self::PACED.iter().position(|lane| *lane == self)
     }
+
+    /// Which goes before which where they share a road: the higher first.
+    pub(crate) fn priority(self) -> i32 {
+        match self {
+            Self::Live => 3,
+            Self::Output => 2,
+            Self::Logs => 1,
+            Self::Files => 0,
+        }
+    }
+}
+
+/// The paced lanes' places, in the order they go down one connection.
+const IN_TURN: [usize; Lane::PACED.len()] = [2, 0, 1];
+const OUTPUT: usize = IN_TURN[0];
+
+/// How long terminals' output may wait to leave before it counts as late: a person hardly sees
+/// a delay under it.
+const OUTPUT_WAITS_MOST: Duration = Duration::from_millis(60);
+
+/// What waits to be sent on a link.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Waiting {
+    /// The bytes in the live lane.
+    pub live: usize,
+    /// The bytes of what terminals wrote: those in the live lane, on a link that has no lane
+    /// for them.
+    pub output: usize,
+    /// Terminals' output has waited so long that it can be left out (`skip_output`). Never so
+    /// on a link that has no lane for it.
+    pub late: bool,
 }
 
 /// The most of a message one piece carries: at 20 megabits a second, 7 ms of the road.
@@ -203,17 +240,19 @@ impl Room {
 
     /// The other end took `bytes` more of what was on its way.
     fn came(&mut self, bytes: usize, now: Instant) {
+        // A road that is not filled says nothing of how much more it would take.
+        let filled = self.out_bytes as f64 * 2.0 >= self.most;
         let mut rest = bytes;
         while let Some((left, piece)) = self.out.front().copied().filter(|(_, p)| *p <= rest) {
             rest -= piece;
             self.out.pop_front();
             self.out_bytes -= piece;
-            self.learn(now - left, piece, now);
+            self.learn(now - left, piece, filled, now);
         }
     }
 
-    /// A piece of `bytes` took `took` there and back.
-    fn learn(&mut self, took: Duration, bytes: usize, now: Instant) {
+    /// A piece of `bytes` took `took` there and back, on a road that was `filled` or not.
+    fn learn(&mut self, took: Duration, bytes: usize, filled: bool, now: Instant) {
         if self.since.is_none_or(|since| now - since >= QUICKEST_FOR) {
             self.since = Some(now);
             self.quickest_before = self.quickest.take();
@@ -226,7 +265,9 @@ impl Room {
         let waited = (took - least).as_secs_f64() / WAITS_MOST.as_secs_f64();
         let bytes = bytes as f64;
         self.growing &= waited < 0.75;
-        self.most += if self.growing {
+        self.most += if waited <= 1.0 && !filled {
+            0.0
+        } else if self.growing {
             bytes
         } else if waited <= 1.0 {
             // A piece more each time there and back, less as the line nears its most.
@@ -244,7 +285,10 @@ impl Room {
 struct Paced {
     /// Whether the other end takes the lane.
     open: bool,
-    messages: VecDeque<Vec<u8>>,
+    /// What waits, oldest first, each since when.
+    messages: VecDeque<(Instant, Vec<u8>)>,
+    /// How many bytes of them have not gone.
+    bytes: usize,
     /// How much of the first of them has gone.
     gone: usize,
     /// How much came down the lane from the other end that it has not been told was taken.
@@ -275,7 +319,10 @@ impl Queue {
             return;
         }
         match lane.paced().map(|lane| &mut self.paced[lane]) {
-            Some(paced) if paced.open => paced.messages.push_back(bytes),
+            Some(paced) if paced.open => {
+                paced.bytes += bytes.len();
+                paced.messages.push_back((Instant::now(), bytes));
+            }
             _ => {
                 self.live_bytes += bytes.len();
                 self.live.push_back(bytes);
@@ -293,6 +340,12 @@ impl Queue {
         opens
     }
 
+    /// The places of the lanes that are open.
+    pub(crate) fn lanes_open(&self) -> Vec<usize> {
+        let open = |lane: &usize| self.paced[*lane].open;
+        (0..Lane::PACED.len()).filter(open).collect()
+    }
+
     /// `bytes` more came down `lane`, which the other end is to be told.
     pub(crate) fn took(&mut self, lane: usize, bytes: usize) {
         *self.paced[lane].taken.get_or_insert(0) += bytes;
@@ -303,9 +356,32 @@ impl Queue {
         self.paced[lane].room.came(bytes, now);
     }
 
-    /// How many bytes wait in the live lane.
-    pub(crate) fn waiting(&self) -> usize {
-        self.live_bytes
+    /// What waits to be sent.
+    pub(crate) fn waiting(&self, now: Instant) -> Waiting {
+        let (live, output) = (self.live_bytes, &self.paced[OUTPUT]);
+        if !output.open {
+            return Waiting {
+                live,
+                output: live,
+                late: false,
+            };
+        }
+        // One that is partly gone has to go on, however long it takes.
+        let oldest = output.messages.get(usize::from(output.gone > 0));
+        Waiting {
+            live,
+            output: output.bytes,
+            late: oldest.is_some_and(|(since, _)| now - *since > OUTPUT_WAITS_MOST),
+        }
+    }
+
+    /// Takes back what terminals wrote that has not begun to leave. Nothing on a link that has
+    /// no lane for it.
+    pub(crate) fn skip_output(&mut self) {
+        let output = &mut self.paced[OUTPUT];
+        output.messages.truncate(usize::from(output.gone > 0));
+        let left = output.messages.front();
+        output.bytes = left.map_or(0, |(_, bytes)| bytes.len() - output.gone);
     }
 
     /// The next message of the live lane, as it goes on the link.
@@ -325,7 +401,7 @@ impl Queue {
         if let Some(bytes) = paced.taken.take() {
             return Some(Head::Taken { lane, bytes }.before(&[]));
         }
-        let message = paced.messages.front()?;
+        let (_, message) = paced.messages.front()?;
         let left = &message[paced.gone..];
         let length = left.len().min(PIECE_BYTES);
         if !paced.room.holds(length) {
@@ -335,6 +411,7 @@ impl Queue {
         let piece = Head::Piece { lane, last, length }.before(&left[..length]);
         paced.room.left(length, now);
         paced.gone += length;
+        paced.bytes -= length;
         if last {
             paced.gone = 0;
             paced.messages.pop_front();
@@ -345,7 +422,7 @@ impl Queue {
     /// What goes next on a link whose lanes share one connection.
     pub(crate) fn next(&mut self, now: Instant) -> Option<Vec<u8>> {
         self.next_live()
-            .or_else(|| (0..Lane::PACED.len()).find_map(|lane| self.next_paced(lane, now)))
+            .or_else(|| IN_TURN.iter().find_map(|lane| self.next_paced(*lane, now)))
     }
 }
 
@@ -385,7 +462,7 @@ mod tests {
             None
         );
         // A lane there is none of, a piece too long, and a kind nobody sends.
-        assert_eq!(Head::read((FRAMED | 2 << LANE_AT).to_be_bytes()), None);
+        assert_eq!(Head::read((FRAMED | 3 << LANE_AT).to_be_bytes()), None);
         assert_eq!(
             Head::read((FRAMED | (PIECE_BYTES as u32 + 1)).to_be_bytes()),
             None
@@ -422,11 +499,76 @@ mod tests {
         let mut queue = Queue::default();
         queue.put(Lane::Files, b"file".to_vec());
         queue.put(Lane::Live, b"key".to_vec());
-        assert_eq!(queue.waiting(), 7);
         let now = Instant::now();
+        assert_eq!(queue.waiting(now).live, 7);
         assert_eq!(queue.next(now), Some(b"\0\0\0\x04file".to_vec()));
         assert_eq!(queue.next(now), Some(b"\0\0\0\x03key".to_vec()));
-        assert_eq!((queue.next(now), queue.waiting()), (None, 0));
+        assert_eq!((queue.next(now), queue.waiting(now).live), (None, 0));
+    }
+
+    #[test]
+    fn output_that_waited_too_long_is_taken_back_but_for_what_began_to_leave() {
+        let mut queue = Queue::default();
+        queue.open(OUTPUT);
+        let long = PIECE_BYTES * 6;
+        queue.put(Lane::Output, vec![1; long]);
+        queue.put(Lane::Output, vec![2; 9]);
+        let now = Instant::now();
+        // The road takes four pieces, and nothing is heard yet of the first.
+        while queue.next(now).is_some() {}
+        let left = long - PIECE_BYTES * 4;
+        let waiting = |late| Waiting {
+            live: 0,
+            output: left + 9,
+            late,
+        };
+        assert_eq!(queue.waiting(now), waiting(false));
+        let later = now + OUTPUT_WAITS_MOST * 2;
+        assert_eq!(queue.waiting(later), waiting(true));
+
+        queue.skip_output();
+        queue.put(Lane::Output, b"as it is now".to_vec());
+        queue.came(OUTPUT, PIECE_BYTES * 4, later);
+        let mut pieces = Pieces::default();
+        // What left before came to the other end.
+        assert_eq!(pieces.take(OUTPUT, false, vec![1; long - left]), Ok(None));
+        let mut came = Vec::new();
+        while let Some(bytes) = queue.next(later) {
+            if let (Head::Piece { lane, last, .. }, piece) = read(&bytes) {
+                came.extend(pieces.take(lane, last, piece.to_vec()).unwrap());
+            }
+        }
+        assert_eq!(came, [vec![1; long], b"as it is now".to_vec()]);
+        assert_eq!(queue.waiting(later), Waiting::default());
+    }
+
+    #[test]
+    fn output_with_no_lane_of_its_own_waits_with_all_else_and_is_never_taken_back() {
+        let mut queue = Queue::default();
+        queue.put(Lane::Output, b"written".to_vec());
+        queue.skip_output();
+        let waiting = Waiting {
+            live: 7,
+            output: 7,
+            late: false,
+        };
+        let later = Instant::now() + OUTPUT_WAITS_MOST * 2;
+        assert_eq!(queue.waiting(later), waiting);
+    }
+
+    /// Each small message that came back had widened the road, so after an hour of a quiet
+    /// terminal all of the next long output was let through at once, to wait in the router.
+    #[test]
+    fn a_road_that_is_not_filled_is_not_taken_to_be_wider() {
+        let mut room = Room::default();
+        let before = room.most;
+        let mut now = Instant::now();
+        for _ in 0..10_000 {
+            room.left(100, now);
+            now += Duration::from_millis(20);
+            room.came(100, now);
+        }
+        assert_eq!(room.most, before);
     }
 
     #[test]

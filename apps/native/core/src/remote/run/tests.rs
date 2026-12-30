@@ -6,6 +6,7 @@ use crate::remote::screen::Run;
 use crate::remote::service::Ends;
 use crate::remote::tables::{Head, Row};
 use crate::terminal::activity::Activity;
+use crate::terminal::Extent;
 use northroom_link::{Address, Client, Lane};
 use std::net::SocketAddr;
 
@@ -277,7 +278,7 @@ impl Desk for OneTerminal {
         Some(Wrote::Done(stamp(self)))
     }
 
-    fn follow(&self, _session: &str, _follower: u64, sink: Sink) -> bool {
+    fn follow(&self, _session: &str, _follower: u64, _extent: Extent, sink: Sink) -> bool {
         sink(b"state");
         self.following.relock().push(sink);
         true

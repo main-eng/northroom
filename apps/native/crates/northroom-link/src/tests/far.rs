@@ -262,7 +262,7 @@ fn compared(road: Road, by_key: bool) {
     let run = move |copying: bool, lanes: bool| {
         let client = joined(road, by_key);
         if lanes {
-            client.open_lanes();
+            client.open_lanes(&[Lane::Logs, Lane::Files]);
         }
         typed(&client, road, 6, copying)
     };

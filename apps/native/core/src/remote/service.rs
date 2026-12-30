@@ -31,7 +31,9 @@ use crate::sessions::history::{Part, Voice, Which};
 use crate::sessions::starts::Starts;
 use crate::sessions::{self, Running};
 use crate::terminal::cells::GridSize;
+use crate::terminal::Extent;
 use northroom_bridge::order::Order;
+use northroom_link::Waiting;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -199,9 +201,10 @@ pub trait Desk {
     /// What page `page` of `file` draws laid out `width` points wide; `None` as for `pages`.
     fn marks(&self, file: &str, page: usize, width: f64) -> Option<Vec<Drawn>>;
     fn press(&self, session: &str, pressed: Pressed);
-    /// Hands `sink` what brings a fresh terminal to `session`'s state now, then each piece of
-    /// its output as it is written, until `follower` unfollows. False when it is not running.
-    fn follow(&self, session: &str, follower: u64, sink: Sink) -> bool;
+    /// Hands `sink` what brings a fresh terminal to `session`'s state now, to this `extent`, then
+    /// each piece of its output as it is written, until `follower` unfollows. False when it is
+    /// not running.
+    fn follow(&self, session: &str, follower: u64, extent: Extent, sink: Sink) -> bool;
     fn unfollow(&self, session: &str, follower: u64);
     /// Sends `session` bytes as if typed at its terminal.
     fn input(&self, session: &str, bytes: &[u8]);
@@ -466,18 +469,42 @@ pub type Sink = Box<dyn Fn(&[u8]) + Send>;
 /// which comes when the session writes it.
 pub type Carry = Arc<dyn Fn(u64, Tell) + Send + Sync>;
 
-/// How many bytes of what a device is told have not gone yet.
-pub type Waits = Arc<dyn Fn(u64) -> usize + Send + Sync>;
+/// What a device is told that has not gone yet.
+pub type Waits = Arc<dyn Fn(u64) -> Waiting + Send + Sync>;
 
-/// A followed session's output is held back once this much waits for the device beyond the state
-/// it was given first, and the device is given its state afresh once less than the second does: a
-/// program that writes faster than the link carries is shown as it is now, not as it was a while
-/// ago, and what is typed is not behind all of that.
+/// Takes back the followed sessions' output that has not gone to a device yet.
+pub type Skip = Arc<dyn Fn(u64) + Send + Sync>;
+
+/// A program that writes faster than the link carries is shown as it is now, not as it was a
+/// while ago. What waits of its output is taken back once it is late and more than the second of
+/// these was written; where it can't be, on a link with no lane for it, output is held back once
+/// the first waits beyond the state the device was given. Then, with less than the second left to
+/// go, the device is given the screen as it is.
 const BACKLOG_MOST_BYTES: usize = 1024 * 1024;
 const BACKLOG_LEFT_BYTES: usize = 64 * 1024;
 
-/// The most bytes of a session's output one `output` message carries.
-const OUTPUT_MOST_BYTES: usize = 256 * 1024;
+/// A session is given as its screen first, which is soon there on any link. Its scrollback is a
+/// hundred times as much, and what is typed shows only after it: it follows once the link has kept
+/// up, with nothing typed, for this long. That doubles each time one has to be taken back, up to
+/// this many times: a program that never rests would have it sent, and stand still behind it, every
+/// second.
+const KEPT_UP_FOR: Duration = Duration::from_secs(1);
+const MOST_DOUBLED: u32 = 3;
+
+/// The most bytes of a session's output one `output` message carries: what has begun to go can't
+/// be taken back.
+const OUTPUT_MOST_BYTES: usize = 8 * 1024;
+
+/// How a followed session's output goes to one device, since the state it was given last.
+#[derive(Default)]
+struct Flow {
+    /// It is held back until the session is given as it is.
+    behind: AtomicBool,
+    /// Some of it may wait to go.
+    waits: AtomicBool,
+    /// How many bytes the session wrote since none waited.
+    written: AtomicUsize,
+}
 
 /// The largest file a device may send into the drive, and with what is said.
 const UPLOAD_MOST_BYTES: usize = 20 * 1024 * 1024;
@@ -628,8 +655,17 @@ struct Linked {
     watching: Option<String>,
     /// The sessions it follows as another computer's terminals.
     following: BTreeSet<String>,
-    /// Of each, whether its output is held back (`BACKLOG_MOST_BYTES`).
-    behind: HashMap<String, Arc<AtomicBool>>,
+    /// Of each, how its output goes.
+    flows: HashMap<String, Arc<Flow>>,
+    /// Those that were given as their screen alone, and are to have their scrollback.
+    screens: BTreeSet<String>,
+    /// Since when none of their output was seen to wait, and nothing was typed into them.
+    kept_up: Option<Instant>,
+    /// Something was typed into them, and output has waited since.
+    typed_behind: bool,
+    /// A scrollback is on its way to it, and how many in a row were taken back.
+    scrollback_goes: bool,
+    taken_back: u32,
     /// The sessions whose conversation's log it follows.
     logs: BTreeSet<String>,
     /// What it was last told, so only changes are sent.
@@ -669,6 +705,66 @@ impl Linked {
         let typed = self.typed.filter(|_| self.watching.is_some());
         typed.is_some_and(|typed| now.duration_since(typed) < ECHO_WITHIN)
     }
+
+    /// Looks at what `waits` of the output this device is given, and has `skip` take it back when
+    /// it is late and there is much of it, which a program wrote, so it would be old when it
+    /// shows, or which goes before what the person types now. Whoever wrote any of it is then
+    /// behind.
+    fn skip_late(&mut self, waits: impl Fn() -> Waiting, skip: impl Fn(), now: Instant) {
+        // Looked at before what waits: output that comes meanwhile says so again.
+        let waited = |flow: &&Arc<Flow>| flow.waits.swap(false, Ordering::SeqCst);
+        let waited: Vec<_> = self.flows.values().filter(waited).cloned().collect();
+        let waiting = waits();
+        if waiting.output == 0 {
+            self.has_all(&waited, now);
+            return;
+        }
+        self.kept_up = None;
+        for flow in waited {
+            flow.waits.store(true, Ordering::SeqCst);
+        }
+        let wrote = |flow: &Arc<Flow>| flow.written.load(Ordering::SeqCst) > BACKLOG_LEFT_BYTES;
+        let much = self.typed_behind && waiting.output > BACKLOG_LEFT_BYTES;
+        if !waiting.late || !(much || self.flows.values().any(wrote)) {
+            return;
+        }
+        skip();
+        self.typed_behind = false;
+        let again = u32::from(std::mem::take(&mut self.scrollback_goes));
+        self.taken_back = MOST_DOUBLED.min(self.taken_back + again);
+        // Asked only now: what a session wrote since the look was taken back too.
+        let waits = |flow: &&Arc<Flow>| flow.waits.load(Ordering::SeqCst);
+        for flow in self.flows.values().filter(waits) {
+            flow.behind.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Nothing of its output waits any more, by a look at `now`: `waited` are those that had some.
+    fn has_all(&mut self, waited: &[Arc<Flow>], now: Instant) {
+        self.kept_up.get_or_insert(now);
+        self.typed_behind = false;
+        if std::mem::take(&mut self.scrollback_goes) {
+            self.taken_back = 0;
+        }
+        for flow in waited {
+            flow.written.store(0, Ordering::SeqCst);
+        }
+    }
+
+    /// The sessions this device is to be given as they are now, each to what extent: the screen
+    /// of those that are behind, and all of those that were given so, once the link keeps up.
+    fn to_be_given(&self, now: Instant) -> Vec<(String, Extent)> {
+        let behind = |flow: &Flow| flow.behind.load(Ordering::SeqCst);
+        let flows = self.flows.iter().filter(|(_, flow)| behind(flow));
+        let screens = flows.map(|(session, _)| (session.clone(), Extent::Screen));
+        let kept_up = self
+            .kept_up
+            .is_some_and(|since| now.duration_since(since) >= KEPT_UP_FOR * (1 << self.taken_back));
+        let whole = self.screens.iter().filter(|_| kept_up);
+        screens
+            .chain(whole.map(|session| (session.clone(), Extent::Whole)))
+            .collect()
+    }
 }
 
 /// This computer's side of every link.
@@ -683,6 +779,7 @@ pub struct Service {
     links: HashMap<u64, Linked>,
     carry: Carry,
     waits: Waits,
+    skip: Skip,
     /// What each session was doing when notices were last looked for (`notices`); `None`
     /// until the first look, which tells of nothing.
     told: Told,
@@ -1116,7 +1213,8 @@ impl Service {
             at: None,
             links: HashMap::new(),
             carry: Arc::new(|_, _| {}),
-            waits: Arc::new(|_| 0),
+            waits: Arc::new(|_| Waiting::default()),
+            skip: Arc::new(|_| {}),
             told: Told::default(),
             pages: crate::remote::blocks::Pages::default(),
             done: Done::default(),
@@ -1128,10 +1226,10 @@ impl Service {
         self.done = done;
     }
 
-    /// Sends followed sessions' output through `carry` from now on, where `waits` says how much
-    /// has not gone yet.
-    pub fn carried_by(&mut self, carry: Carry, waits: Waits) {
-        (self.carry, self.waits) = (carry, waits);
+    /// Sends followed sessions' output through `carry` from now on, where `waits` says what has
+    /// not gone yet and `skip` takes it back.
+    pub fn carried_by(&mut self, carry: Carry, waits: Waits, skip: Skip) {
+        (self.carry, self.waits, self.skip) = (carry, waits, skip);
     }
 
     pub fn devices(&self) -> &Devices {
@@ -1377,7 +1475,12 @@ impl Service {
                 just_paired: false,
                 watching: None,
                 following: BTreeSet::new(),
-                behind: HashMap::new(),
+                flows: HashMap::new(),
+                screens: BTreeSet::new(),
+                kept_up: None,
+                typed_behind: false,
+                scrollback_goes: false,
+                taken_back: 0,
                 logs: BTreeSet::new(),
                 sessions_told: None,
                 look_told: None,
@@ -1411,7 +1514,12 @@ impl Service {
                 just_paired: false,
                 watching: None,
                 following: BTreeSet::new(),
-                behind: HashMap::new(),
+                flows: HashMap::new(),
+                screens: BTreeSet::new(),
+                kept_up: None,
+                typed_behind: false,
+                scrollback_goes: false,
+                taken_back: 0,
                 logs: BTreeSet::new(),
                 sessions_told: None,
                 look_told: None,
@@ -1770,9 +1878,7 @@ impl Service {
                 Vec::new()
             }
             Ask::Input { session, data } => {
-                if let Some(bytes) = crate::remote::bytes::read(&data) {
-                    desk.input(&session, &bytes);
-                }
+                self.input(link, &session, &data, desk);
                 Vec::new()
             }
             Ask::Write {
@@ -2024,34 +2130,42 @@ impl Service {
             return Vec::new();
         }
         desk.fit(&session, Some(grid));
-        if self.hand_output(link, &session, desk) {
+        if self.hand_output(link, &session, Extent::Screen, desk) {
             return Vec::new();
         }
         self.release(&session, desk);
         vec![Out::Tell(link, Tell::Gone { session })]
     }
 
-    /// Gives `link`'s device `session`'s state, then its output as it is written, until it falls
-    /// behind. False when the session is not running.
-    fn hand_output(&mut self, link: u64, session: &str, desk: &dyn Desk) -> bool {
-        let behind = Arc::new(AtomicBool::new(false));
-        let sink = self.output_sink(link, session.to_owned(), Arc::clone(&behind));
-        let running = desk.follow(session, link, sink);
+    /// Gives `link`'s device `session`'s state to this `extent`, then its output as it is
+    /// written, until it falls behind. False when the session is not running.
+    fn hand_output(&mut self, link: u64, session: &str, extent: Extent, desk: &dyn Desk) -> bool {
+        let flow = Arc::<Flow>::default();
+        let sink = self.output_sink(link, session.to_owned(), Arc::clone(&flow));
+        let running = desk.follow(session, link, extent, sink);
         if let Some(linked) = self.links.get_mut(&link).filter(|_| running) {
             linked.following.insert(session.to_owned());
-            linked.behind.insert(session.to_owned(), behind);
+            linked.flows.insert(session.to_owned(), flow);
+            linked.scrollback_goes |= extent == Extent::Whole;
+            match extent {
+                Extent::Whole => linked.screens.remove(session),
+                Extent::Screen => linked.screens.insert(session.to_owned()),
+            };
         }
         running
     }
 
-    fn output_sink(&self, link: u64, session: String, behind: Arc<AtomicBool>) -> Sink {
+    fn output_sink(&self, link: u64, session: String, flow: Arc<Flow>) -> Sink {
         let (carry, waits) = (Arc::clone(&self.carry), Arc::clone(&self.waits));
         // What may wait: nothing is known of it until the state has been given.
         let most = AtomicUsize::new(0);
         Box::new(move |bytes| {
-            if behind.load(Ordering::Relaxed) {
+            if flow.behind.load(Ordering::SeqCst) {
                 return;
             }
+            // Said before, for a look that takes it back, and after, for one that came between
+            // and saw nothing wait (`Linked::skip_late`).
+            flow.waits.store(true, Ordering::SeqCst);
             for piece in bytes.chunks(OUTPUT_MOST_BYTES) {
                 let output = Tell::Output {
                     session: session.clone(),
@@ -2059,32 +2173,45 @@ impl Service {
                 };
                 carry(link, output);
             }
-            let waiting = waits(link);
-            match most.load(Ordering::Relaxed) {
-                0 => most.store(waiting + BACKLOG_MOST_BYTES, Ordering::Relaxed),
-                most => behind.store(waiting > most, Ordering::Relaxed),
+            flow.waits.store(true, Ordering::SeqCst);
+            let waiting = waits(link).output;
+            let most_waits = most.load(Ordering::Relaxed);
+            if most_waits == 0 {
+                most.store(waiting + BACKLOG_MOST_BYTES, Ordering::Relaxed);
+                return;
+            }
+            flow.written.fetch_add(bytes.len(), Ordering::SeqCst);
+            if waiting > most_waits {
+                flow.behind.store(true, Ordering::SeqCst);
             }
         })
     }
 
-    /// Gives `link`'s device the state of each session whose output was held back, once what
-    /// waited has gone.
-    fn catch_up(&mut self, link: u64, desk: &dyn Desk) {
+    /// Types what `data` carries into `session`. What it brings up is to be seen before any
+    /// scrollback.
+    fn input(&mut self, link: u64, session: &str, data: &str, desk: &dyn Desk) {
+        if let Some(bytes) = crate::remote::bytes::read(data) {
+            desk.input(session, &bytes);
+        }
+        if let Some(linked) = self.links.get_mut(&link) {
+            (linked.kept_up, linked.typed_behind) = (None, true);
+        }
+    }
+
+    /// Keeps `link`'s device with what the sessions it follows show now: what waits too long of
+    /// their output is taken back, and those whose output was held back are given as they are,
+    /// once there is room.
+    fn catch_up(&mut self, link: u64, desk: &dyn Desk, now: Instant) {
         let Some(linked) = self.links.get_mut(&link) else {
             return;
         };
         let following = &linked.following;
-        linked
-            .behind
-            .retain(|session, _| following.contains(session));
-        let behind = linked.behind.iter();
-        let behind: Vec<String> = behind
-            .filter(|(_, behind)| behind.load(Ordering::Relaxed))
-            .map(|(session, _)| session.clone())
-            .collect();
-        for session in behind {
-            if (self.waits)(link) <= BACKLOG_LEFT_BYTES {
-                self.hand_output(link, &session, desk);
+        linked.flows.retain(|one, _| following.contains(one));
+        linked.screens.retain(|one| following.contains(one));
+        linked.skip_late(|| (self.waits)(link), || (self.skip)(link), now);
+        for (session, extent) in linked.to_be_given(now) {
+            if (self.waits)(link).output <= BACKLOG_LEFT_BYTES {
+                self.hand_output(link, &session, extent, desk);
             }
         }
     }
@@ -2434,7 +2561,7 @@ impl Service {
     /// its way there, what is said meanwhile waits, and goes in one.
     fn tell_heard(&mut self, link: u64, desk: &dyn Desk) -> Option<Out> {
         let hearing = self.links.get_mut(&link)?.hears.as_mut()?;
-        if (self.waits)(link) > BACKLOG_LEFT_BYTES {
+        if (self.waits)(link).live > BACKLOG_LEFT_BYTES {
             return None;
         }
         hearing.news(desk).map(|told| Out::Tell(link, told))
@@ -2450,7 +2577,7 @@ impl Service {
     /// still on its way to one, more would only come later: `changes` tells it the last.
     pub fn echoes(&mut self, desk: &dyn Desk, now: Instant) -> Vec<Out> {
         let typed = |(link, linked): (&u64, &Linked)| {
-            let soon = linked.awaits_echo(now) && (self.waits)(*link) <= BACKLOG_LEFT_BYTES;
+            let soon = linked.awaits_echo(now) && (self.waits)(*link).live <= BACKLOG_LEFT_BYTES;
             soon.then_some(*link)
         };
         let typed: Vec<u64> = self.links.iter().filter_map(typed).collect();
@@ -2480,7 +2607,7 @@ impl Service {
             out.extend(self.tell_screen(link, desk));
             out.extend(self.tell_heard(link, desk));
             out.extend(self.tell_gone(link, desk));
-            self.catch_up(link, desk);
+            self.catch_up(link, desk, Instant::now());
             out.extend(self.tell_live(link));
             let linked = self.links.get_mut(&link);
             let search = linked.and_then(|linked| linked.search.as_mut());

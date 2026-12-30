@@ -4,7 +4,7 @@
 //! made themselves, such as SSH: a program there joins this socket to the connection, and the
 //! messages cross as they do on any link.
 
-use crate::lanes::Lane;
+use crate::lanes::{Lane, Waiting};
 use crate::line::{Lines, LAST_WORDS};
 use crate::{error, wire, Error, Event};
 use std::collections::HashMap;
@@ -76,9 +76,15 @@ impl Local {
         self.lines.send(link, lane, bytes);
     }
 
-    /// How many bytes wait to be sent in `link`'s live lane.
-    pub fn waiting(&self, link: u64) -> usize {
+    /// What waits to be sent on `link`.
+    pub fn waiting(&self, link: u64) -> Waiting {
         self.lines.waiting(link)
+    }
+
+    /// Takes back what terminals wrote that waits to be sent on `link`, but for what began to
+    /// leave. Nothing on a link that has no lane for it.
+    pub fn skip_output(&self, link: u64) {
+        self.lines.skip_output(link);
     }
 
     /// Ends `link`, once what was said in its live lane is sent. Its `Closed` event follows.

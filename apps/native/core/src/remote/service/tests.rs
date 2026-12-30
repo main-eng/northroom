@@ -323,10 +323,14 @@ impl Desk for FakeDesk {
             .push(format!("scroll {session} {lines}"));
     }
 
-    /// A running session's state is its screen's text.
-    fn follow(&self, session: &str, follower: u64, sink: Sink) -> bool {
+    /// A running session's state is its screen's text, and that there was more before it.
+    fn follow(&self, session: &str, follower: u64, extent: Extent, sink: Sink) -> bool {
         let Some(shown) = self.shows.borrow().get(session).cloned() else {
             return false;
+        };
+        let shown = match extent {
+            Extent::Screen => shown,
+            Extent::Whole => format!("{shown} and before"),
         };
         sink(shown.as_bytes());
         let mut followed = self.followed.borrow_mut();
@@ -513,10 +517,169 @@ impl Fixture {
                 keeping.relock().push((link, session, bytes));
             }
         });
-        let waits = Arc::new(move |_| waits.load(Ordering::Relaxed));
-        self.service.carried_by(carry, waits);
+        let waits = Arc::new(move |_| {
+            let waits = waits.load(Ordering::Relaxed);
+            Waiting {
+                live: waits,
+                output: waits,
+                late: false,
+            }
+        });
+        self.service.carried_by(carry, waits, Arc::new(|_| {}));
         carried
     }
+
+    /// As `carried`, by a link that has a lane for output, where what was carried waits until
+    /// the test takes it and is `late` when the test says so.
+    fn carried_late(&mut self, late: &Arc<AtomicBool>) -> Carried {
+        let carried = self.carried();
+        let (carry, late) = (Arc::clone(&self.service.carry), Arc::clone(late));
+        let (waiting, skipped) = (Arc::clone(&carried), Arc::clone(&carried));
+        let waits = Arc::new(move |_| Waiting {
+            live: 0,
+            output: waiting
+                .relock()
+                .iter()
+                .map(|(_, _, bytes)| bytes.len())
+                .sum(),
+            late: late.load(Ordering::Relaxed),
+        });
+        let skip = Arc::new(move |_| skipped.relock().clear());
+        self.service.carried_by(carry, waits, skip);
+        carried
+    }
+}
+
+/// Takes what was `carried`, each as its session and its words, those of over 99 bytes as how
+/// many there are.
+fn taken(carried: &Carried) -> Vec<String> {
+    let carried = std::mem::take(&mut *carried.relock());
+    let words = |bytes: Vec<u8>| match bytes.len() {
+        0..=99 => String::from_utf8(bytes).unwrap(),
+        many => format!("{many} bytes"),
+    };
+    carried
+        .into_iter()
+        .map(|(_, _, bytes)| words(bytes))
+        .collect()
+}
+
+/// A program that wrote much and stopped was shown from its first line to its last, for as long
+/// as a slow link took to carry them.
+#[test]
+fn output_that_waited_too_long_is_left_out_and_the_screen_as_it_is_goes_in_its_place() {
+    let mut fixture = fixture(&[("s1", Activity::Working), ("s2", Activity::Idle)]);
+    let late = Arc::<AtomicBool>::default();
+    let carried = fixture.carried_late(&late);
+    fixture.paired(1);
+    fixture.ask(1, FOLLOW_S1);
+    fixture.ask(1, &FOLLOW_S1.replace("s1", "s2"));
+    assert_eq!(taken(&carried), ["s1 screen", "s2 screen"]);
+    let now = Instant::now();
+    fixture.service.catch_up(1, &fixture.desk, now);
+
+    // Little that is late is only a link that stood still for a moment: it goes as it was.
+    late.store(true, Ordering::Relaxed);
+    fixture.desk.writes("s1", b"a line");
+    fixture.service.catch_up(1, &fixture.desk, now);
+    assert_eq!(taken(&carried), ["a line"]);
+    fixture.service.catch_up(1, &fixture.desk, now);
+
+    // Much of it is not sent, and only who wrote is given afresh.
+    fixture
+        .desk
+        .writes("s1", &vec![b'x'; BACKLOG_LEFT_BYTES + 1]);
+    fixture.service.catch_up(1, &fixture.desk, now);
+    assert_eq!(taken(&carried), ["s1 screen"]);
+    fixture.desk.writes("s1", b"after");
+    assert_eq!(taken(&carried), ["after"]);
+}
+
+#[test]
+fn a_scrollback_comes_once_the_link_keeps_up_and_nothing_is_typed_and_makes_way_for_a_key() {
+    let mut fixture = fixture(&[("s1", Activity::Working)]);
+    let long = "long ".repeat(BACKLOG_LEFT_BYTES);
+    let before = Arc::new(AtomicBool::new(true));
+    let carried = fixture.carried_late(&before);
+    fixture.paired(1);
+    fixture.ask(1, FOLLOW_S1);
+    assert_eq!(taken(&carried), ["s1 screen"]);
+    let start = Instant::now();
+    let look = |fixture: &mut Fixture, seconds: f64| {
+        let now = start + KEPT_UP_FOR.mul_f64(seconds);
+        fixture.service.catch_up(1, &fixture.desk, now);
+    };
+    look(&mut fixture, 0.0);
+    look(&mut fixture, 0.9);
+    // A key starts the wait again.
+    fixture.ask(1, TYPE_S1);
+    look(&mut fixture, 1.0);
+    look(&mut fixture, 1.9);
+    assert_eq!(taken(&carried), Vec::<String>::new());
+    let shown = fixture
+        .desk
+        .shows
+        .borrow_mut()
+        .insert("s1".to_owned(), long);
+    look(&mut fixture, 2.0);
+    let whole = carried.relock().len();
+    assert!(whole > 1);
+
+    // A program that goes on while it is on its way does not have it sent again without end.
+    fixture.desk.writes("s1", b"a line");
+    look(&mut fixture, 2.1);
+    assert_eq!(carried.relock().len(), whole + 1);
+
+    // What is typed is not to show behind all of it.
+    fixture
+        .desk
+        .shows
+        .borrow_mut()
+        .insert("s1".to_owned(), shown.unwrap());
+    fixture.ask(1, TYPE_S1);
+    look(&mut fixture, 2.2);
+    assert_eq!(taken(&carried), ["s1 screen"]);
+
+    // Taken back, it comes after twice as long, and once.
+    look(&mut fixture, 3.0);
+    look(&mut fixture, 4.9);
+    assert_eq!(taken(&carried), Vec::<String>::new());
+    look(&mut fixture, 5.0);
+    assert_eq!(taken(&carried), ["s1 screen and before"]);
+    look(&mut fixture, 6.0);
+    look(&mut fixture, 20.0);
+    assert_eq!(taken(&carried), Vec::<String>::new());
+    assert_eq!(fixture.service.links[&1].taken_back, 0);
+}
+
+#[test]
+fn a_session_that_writes_while_late_output_is_taken_back_is_given_afresh_too() {
+    let mut fixture = fixture(&[("s1", Activity::Working), ("s2", Activity::Idle)]);
+    let carried = fixture.carried_late(&Arc::new(AtomicBool::new(true)));
+    fixture.paired(1);
+    fixture.ask(1, FOLLOW_S1);
+    fixture.ask(1, &FOLLOW_S1.replace("s1", "s2"));
+    fixture
+        .desk
+        .writes("s1", &vec![b'x'; BACKLOG_LEFT_BYTES + 1]);
+    // Neither state waits any more, as the look finds before s2 writes.
+    let linked = fixture.service.links.get_mut(&1).unwrap();
+    linked.flows["s2"].waits.store(false, Ordering::SeqCst);
+    let desk = &fixture.desk;
+    let waits = || {
+        desk.writes("s2", b"meanwhile");
+        Waiting {
+            output: 1,
+            late: true,
+            live: 0,
+        }
+    };
+    let now = Instant::now();
+    linked.skip_late(waits, || carried.relock().clear(), now);
+    let mut given = linked.to_be_given(now);
+    given.sort_by(|(one, _), (other, _)| one.cmp(other));
+    let screen = |session: &str| (session.to_owned(), Extent::Screen);
+    assert_eq!(given, [screen("s1"), screen("s2")]);
 }
 
 #[test]
@@ -550,6 +713,7 @@ fn a_session_that_writes_faster_than_the_link_carries_is_given_as_it_is_once_the
 }
 
 const FOLLOW_S1: &str = r#"{"type":"follow","session":"s1","columns":120,"lines":40}"#;
+const TYPE_S1: &str = r#"{"type":"input","session":"s1","data":"bA=="}"#;
 
 #[test]
 fn a_followed_session_sends_its_state_then_its_output_and_takes_raw_input() {
@@ -1241,7 +1405,7 @@ fn a_welcome_says_which_newer_messages_this_computer_takes() {
     let told = String::from_utf8(welcome().encoded()).unwrap();
     assert!(told.starts_with(r#"{"type":"welcome","host":"Mac","version":""#));
     assert!(
-        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","charts","models","log","order","lanes","folders","hear","blocks-changed","call","set","compose"]}"#)
+        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","charts","models","log","order","lanes","folders","hear","blocks-changed","call","set","output","compose"]}"#)
     );
 }
 

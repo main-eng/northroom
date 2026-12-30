@@ -630,7 +630,7 @@ impl From<Given> for GivenFields {
 pub const CAN: &[&str] = &[
     "end", "start-in", "write", "change", "notify", "history", "decide", "message", "upload", LIVE,
     "resolve", "answer", "blocks", "source", "colours", "charts", "models", "log", "order", LANES,
-    FOLDERS, "hear", CHANGES, "call", SET, "compose",
+    FOLDERS, "hear", CHANGES, "call", SET, OUTPUT, "compose",
 ];
 
 /// That a computer says when a page a device has open changed (`Tell::BlocksChanged`), so the
@@ -639,6 +639,9 @@ const CHANGES: &str = "blocks-changed";
 
 /// That a computer takes a link's lanes (`northroom_link::Client::open_lanes`).
 pub const LANES: &str = "lanes";
+
+/// That a computer takes a lane for what terminals write, beside those (`Lane::Output`).
+pub const OUTPUT: &str = "output";
 
 /// That a computer shows its drive to another: the folders in view are listed as they change,
 /// files are read and written by their paths, and the drive is arranged (`folders`, `arrange`).
@@ -1482,6 +1485,7 @@ impl Tell {
             | Self::Art { .. }
             | Self::Fetched { .. }
             | Self::Alike(Alike::Part { .. }) => Lane::Files,
+            Self::Output { .. } => Lane::Output,
             _ => Lane::Live,
         }
     }

@@ -2,7 +2,7 @@
 //! link takes from it: a thread that waits (`next`), or tasks that wake (`next_live`,
 //! `next_paced`).
 
-use crate::lanes::{Head, Lane, Pieces, Queue, TooLong};
+use crate::lanes::{Head, Lane, Pieces, Queue, TooLong, Waiting};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -21,7 +21,7 @@ pub(crate) struct Line {
     live: Notify,
     paced: [Notify; Lane::PACED.len()],
     ending: Notify,
-    /// The dialling end opens its lanes.
+    /// The dialling end opened its lanes.
     lanes: Notify,
 }
 
@@ -56,21 +56,22 @@ impl Line {
         self.with(|queue| queue.open(lane))
     }
 
-    /// Opens every lane, for a link this end dialled.
-    pub(crate) fn open_lanes(&self) {
-        for lane in 0..Lane::PACED.len() {
+    /// Opens `lanes`, for a link this end dialled.
+    pub(crate) fn open_lanes(&self, lanes: &[Lane]) {
+        for lane in lanes.iter().filter_map(|lane| lane.paced()) {
             self.open(lane);
         }
         self.lanes.notify_one();
     }
 
-    /// Resolves when this end opens its lanes.
-    pub(crate) async fn lanes_open(&self) {
+    /// The places of the lanes this end opens, once it does.
+    pub(crate) async fn lanes_open(&self) -> Vec<usize> {
         self.lanes.notified().await;
+        self.queue().lanes_open()
     }
 
-    pub(crate) fn waiting(&self) -> usize {
-        self.queue().waiting()
+    pub(crate) fn waiting(&self) -> Waiting {
+        self.queue().waiting(Instant::now())
     }
 
     /// Takes in what came down the link, `bytes` after `head`: the message it makes whole, if
@@ -180,8 +181,17 @@ impl Lines {
         }
     }
 
-    pub(crate) fn waiting(&self, link: u64) -> usize {
-        self.held().get(&link).map_or(0, |line| line.waiting())
+    pub(crate) fn waiting(&self, link: u64) -> Waiting {
+        let held = self.held();
+        held.get(&link)
+            .map(|line| line.waiting())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn skip_output(&self, link: u64) {
+        if let Some(line) = self.held().get(&link) {
+            line.with(Queue::skip_output);
+        }
     }
 
     /// Ends `link` and forgets it. False when there was none.
