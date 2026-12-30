@@ -11,7 +11,8 @@
 //!   `mac` implements it with WebKit and Core Graphics through objc2's framework crates;
 //!   `elsewhere` with WebView2 (Windows) and WebKitGTK (Linux), with pictures through the
 //!   `image` crate.
-//! - `picture` is the same on every platform.
+//! - `picture` and `reader`, which has the threads that answer pages, are the same on every
+//!   platform.
 //!
 //! The pinned libraries and fonts the host serves live in the crate's `resources` folder
 //! (`core::resources`), next to the binary in the app or in the source tree.
@@ -24,6 +25,7 @@ pub mod host;
 #[cfg(target_os = "macos")]
 mod mac;
 pub mod picture;
+mod reader;
 pub mod run;
 
 pub use core::HostError;

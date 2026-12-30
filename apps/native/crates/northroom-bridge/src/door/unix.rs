@@ -1,7 +1,7 @@
 //! The way in on macOS and Linux: a socket in a folder only the person can enter.
 
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -60,8 +60,15 @@ impl Drop for Door {
     }
 }
 
-/// Comes in at `address`.
+/// Comes in at `address`, in a folder of the person's own: where that is in the one everybody passes
+/// files in, another person of this computer may have made it first, and listen there.
 pub fn enter(address: &Path) -> io::Result<Stream> {
+    let folder = address.parent().ok_or(io::ErrorKind::InvalidFilename)?;
+    let about = std::fs::symlink_metadata(folder)?;
+    // SAFETY: `geteuid` reads this process's user and can't fail.
+    if !about.is_dir() || about.uid() != unsafe { libc::geteuid() } {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     UnixStream::connect(address)
 }
 
@@ -76,6 +83,10 @@ fn listen(folder: &Path, socket: &Path) -> io::Result<UnixListener> {
         return Err(io::ErrorKind::NotADirectory.into());
     }
     std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
+    // One at a time: of two that find the same socket left, the second would take away the one the
+    // first now listens at.
+    let alone = std::fs::File::open(folder)?;
+    alone.lock()?;
     clear(folder, LEFT);
     match UnixListener::bind(socket) {
         Err(taken) if taken.kind() == io::ErrorKind::AddrInUse && is_left(socket) => {
@@ -159,6 +170,58 @@ mod tests {
         let second = Door::open(folder.path(), "same", drop).err();
         assert_eq!(second.map(|why| why.kind()), Some(io::ErrorKind::AddrInUse));
         assert!(enter(&door.address).is_ok());
+    }
+
+    /// The app was killed, and is started twice at once.
+    #[test]
+    fn of_several_that_find_the_same_socket_left_one_listens() {
+        let folder = tempfile::Builder::new()
+            .prefix("t")
+            .tempdir_in("/tmp")
+            .expect("folder");
+        let at = address(folder.path(), "same").expect("short enough");
+        std::fs::create_dir(folder.path().join("t")).expect("its folder");
+        let mut listened = 0;
+        for _ in 0..40 {
+            drop(UnixListener::bind(&at).expect("bound"));
+            let together = std::sync::Barrier::new(4);
+            let open = || {
+                together.wait();
+                Door::open(folder.path(), "same", drop).ok()
+            };
+            let doors: Vec<Option<Door>> = std::thread::scope(|scope| {
+                let starts: Vec<_> = (0..4).map(|_| scope.spawn(open)).collect();
+                let ended = starts
+                    .into_iter()
+                    .map(|start| start.join().expect("it ran"));
+                ended.collect()
+            });
+            // None does while a program another test is just starting holds the one that was left.
+            let count = doors.iter().flatten().count();
+            assert!(count <= 1, "{count} listen at one socket");
+            assert!(count == 0 || enter(&at).is_ok());
+            listened += count;
+            drop(doors);
+            let _ = std::fs::remove_file(&at);
+        }
+        assert!(listened > 0);
+    }
+
+    #[test]
+    fn a_folder_that_is_not_the_person_s_is_not_entered() {
+        let kind = |entered: io::Result<Stream>| entered.err().map(|why| why.kind());
+        let denied = Some(io::ErrorKind::PermissionDenied);
+        // The system's own.
+        assert_eq!(kind(enter(Path::new("/northroom"))), denied);
+        let folder = tempfile::Builder::new()
+            .prefix("t")
+            .tempdir_in("/tmp")
+            .expect("folder");
+        let _door = Door::open(folder.path(), "s", drop).expect("listening");
+        let link = folder.path().join("l");
+        std::os::unix::fs::symlink(folder.path().join("t"), &link).expect("a link");
+        assert_eq!(kind(enter(&link.join("s"))), denied);
+        assert_eq!(kind(enter(&folder.path().join("t/s"))), None);
     }
 
     /// What stands where the sockets go may lead to the person's own files.

@@ -13,20 +13,30 @@ use crate::remote::protocol::Ask;
 use crate::Relock;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Weak;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a question waits for its answer: longer than that computer waits for a database that
-/// is in use, and than a link takes that is being opened.
+/// is in use. And how long a link that went, or is being opened, is waited for: once it has been
+/// away this long, a question is not answered at once.
 const PATIENCE: Duration = Duration::from_secs(15);
 
 /// The pages of one computer's drive that asked something of its databases.
-#[derive(Default)]
 pub(super) struct Pages {
     pages: Vec<Page>,
     /// How many pages and questions there were: each is named by its number.
     count: u64,
-    /// The link is open, to a computer that runs live pages.
-    linked: bool,
+    /// Since when there is no link to a computer that runs live pages; `None` while one is open.
+    away_since: Option<Instant>,
+}
+
+impl Default for Pages {
+    fn default() -> Self {
+        Self {
+            pages: Vec::new(),
+            count: 0,
+            away_since: Some(Instant::now()),
+        }
+    }
 }
 
 struct Page {
@@ -112,6 +122,16 @@ impl Page {
 }
 
 impl Pages {
+    fn is_linked(&self) -> bool {
+        self.away_since.is_none()
+    }
+
+    /// How long a question asked at `now` waits to be sent and answered.
+    fn patience(&self, now: Instant) -> Duration {
+        let away = self.away_since.map(|since| now.duration_since(since));
+        PATIENCE.saturating_sub(away.unwrap_or_default())
+    }
+
     fn number(&mut self) -> u64 {
         self.count += 1;
         self.count
@@ -146,7 +166,7 @@ impl Pages {
 
     /// Page `id` asks what `url` says. Returns the question's number, and what is to be said.
     fn ask(&mut self, id: u64, url: &str, answer: Sender<Vec<u8>>) -> (u64, Vec<Ask>) {
-        let (request, linked) = (self.number(), self.linked);
+        let (request, linked) = (self.number(), self.is_linked());
         let Some(page) = self.page(id) else {
             return (request, Vec::new());
         };
@@ -168,9 +188,20 @@ impl Pages {
         }
     }
 
+    /// How much longer question `request` of page `id` waits, which `waited` so long with no
+    /// answer. Where the link came meanwhile it was sent then, and may do something: it has the
+    /// time any other has. Where it did not, the question is given up on.
+    fn waits_on(&mut self, id: u64, request: u64, waited: Duration) -> Option<Duration> {
+        if !self.is_linked() {
+            self.give_up(id, request);
+            return None;
+        }
+        (waited < PATIENCE).then_some(PATIENCE)
+    }
+
     /// The link opened. A page that asked before may have missed a change, or its answer.
     pub(super) fn link_came(&mut self) -> Vec<Ask> {
-        self.linked = true;
+        self.away_since = None;
         for page in &mut self.pages {
             page.changed |= page.asked_before;
         }
@@ -180,8 +211,9 @@ impl Pages {
             .collect()
     }
 
+    /// The link went, or a try to open one failed.
     pub(super) fn link_went(&mut self) {
-        self.linked = false;
+        self.away_since.get_or_insert_with(Instant::now);
         for page in &mut self.pages {
             page.runs = Runs::Not;
             page.give_up(|question| question.sent);
@@ -190,7 +222,7 @@ impl Pages {
 
     /// The HTML file at `file` runs there as `live`.
     pub(super) fn runs_as(&mut self, file: &str, live: String) -> Vec<Ask> {
-        let linked = self.linked;
+        let linked = self.is_linked();
         let Some(page) = self.asked_to_run(file) else {
             return vec![Ask::CloseLive { live }];
         };
@@ -220,7 +252,7 @@ impl Pages {
 
     /// A piece of an answer came.
     pub(super) fn came(&mut self, piece: &Piece) -> Vec<Ask> {
-        let linked = self.linked;
+        let linked = self.is_linked();
         let asked = |page: &&mut Page| {
             let mut questions = page.questions.iter();
             questions.any(|question| question.request == piece.request)
@@ -301,9 +333,12 @@ impl FarPage {
         let unpaired = || "the page's computer is not paired with any more".to_owned();
         let linked = self.linked.upgrade().ok_or_else(unpaired)?;
         let (answer, answered) = channel();
+        let patience = linked.pages.relock().patience(Instant::now());
         let request = linked.say_of_pages(|pages| pages.ask(self.id, url, answer));
-        let came = answered.recv_timeout(PATIENCE).ok();
+        let mut came = answered.recv_timeout(patience).ok();
         if came.is_none() {
+            let more = linked.pages.relock().waits_on(self.id, request, patience);
+            came = more.and_then(|more| answered.recv_timeout(more).ok());
             linked.pages.relock().give_up(self.id, request);
         }
         came.and_then(|bytes| String::from_utf8(bytes).ok())
@@ -406,6 +441,35 @@ mod tests {
         assert_eq!(answered.try_recv(), Err(TryRecvError::Disconnected));
         assert!(pages.link_came().is_empty());
         assert!(pages.page(id).unwrap().changed);
+    }
+
+    /// A page may ask again and again of a computer that is off all day.
+    #[test]
+    fn a_question_waits_only_as_long_as_a_link_that_went_is_waited_for() {
+        let mut pages = Pages::default();
+        let id = pages.open(FILE.to_owned());
+        let away = |pages: &Pages| pages.away_since.expect("there is no link");
+        let since = away(&pages);
+        assert_eq!(pages.patience(since), PATIENCE);
+        assert_eq!(pages.patience(since + PATIENCE / 3), PATIENCE * 2 / 3);
+        pages.link_went();
+        assert_eq!(away(&pages), since, "a try that failed is no new wait");
+        assert_eq!(pages.patience(since + PATIENCE * 2), Duration::ZERO);
+
+        // One that is given up on is asked again once the link comes, and none is while it is open.
+        let (answer, answered) = channel();
+        let (request, _) = pages.ask(id, "nr://files/__nr/sql?q=1", answer);
+        assert_eq!(pages.waits_on(id, request, PATIENCE / 3), None);
+        assert_eq!(answered.try_recv(), Err(TryRecvError::Disconnected));
+        pages.link_came();
+        assert!(pages.page(id).unwrap().changed);
+        let (answer, answered) = channel();
+        let (request, _) = pages.ask(id, "nr://files/__nr/sql?q=1", answer);
+        // Sent just now, however long it had waited for the link.
+        assert_eq!(pages.waits_on(id, request, PATIENCE / 3), Some(PATIENCE));
+        assert_eq!(pages.waits_on(id, request, PATIENCE), None);
+        assert_eq!(answered.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(pages.patience(Instant::now()), PATIENCE);
     }
 
     /// A computer runs so many pages for a device at once, and says nothing as it closes one.

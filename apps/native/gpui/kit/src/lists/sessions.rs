@@ -166,6 +166,11 @@ impl Sessions {
         }
     }
 
+    /// The list is not drawn for now, so it does not hear the pointer leave.
+    pub fn put_away(&mut self, cx: &mut Context<Self>) {
+        self.hints(None, cx);
+    }
+
     /// How tall the list is at the foot of a sidebar `column_height` tall.
     pub fn height(&self, column_height: f32) -> f32 {
         let rows = list::height(&self.rows);

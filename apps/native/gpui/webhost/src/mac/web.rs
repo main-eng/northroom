@@ -2,6 +2,7 @@
 //! reads page messages; the core's block list closes the network; and scripts run as futures.
 
 use crate::core::{self, HostCore, HostLog, Reply};
+use crate::reader::Reader;
 use crate::run::{Once, Promise, Resolver, promise};
 use block2::RcBlock;
 use northroom_core::page::host::ffi::{NR_HOST_RULES_FAILED, NR_HOST_RULES_STORED};
@@ -24,7 +25,7 @@ use objc2_web_kit::{
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
-use std::sync::{Arc, LazyLock, Mutex, mpsc};
+use std::sync::Arc;
 
 pub fn main_thread() -> MainThreadMarker {
     MainThreadMarker::new().expect("the page host runs on the main thread")
@@ -38,8 +39,7 @@ const BRIDGE_SCRIPT: &str = "window.__nrPost = function (message) { window.webki
 type Reading = Retained<ProtocolObject<dyn WKURLSchemeTask>>;
 
 /// Serves `nr://files/…` through the core, which decides every answer; this reads and sends what
-/// it says. Files are read and pages rewritten off the main thread, which is busy taking every
-/// picture a web view draws.
+/// it says. Files are read and pages rewritten off the main thread (`reader`).
 pub struct Files {
     pub core: Arc<HostCore>,
     pub log: HostLog,
@@ -47,6 +47,7 @@ pub struct Files {
     reading: RefCell<HashMap<u64, Reading>>,
     next: Cell<u64>,
     id: u64,
+    reader: Reader,
 }
 
 thread_local! {
@@ -54,31 +55,6 @@ thread_local! {
     static FILES: RefCell<HashMap<u64, Weak<Files>>> = RefCell::new(HashMap::new());
     static FILES_MADE: Cell<u64> = const { Cell::new(0) };
 }
-
-/// A request for the reader thread, and where its reply goes.
-struct Read {
-    core: Arc<HostCore>,
-    address: String,
-    range: String,
-    files: u64,
-    task: u64,
-}
-
-/// The single thread that reads files, in request order.
-static READER: LazyLock<Mutex<mpsc::Sender<Read>>> = LazyLock::new(|| {
-    let (sender, reads) = mpsc::channel::<Read>();
-    std::thread::Builder::new()
-        .name("northroom-scene-files".into())
-        .spawn(move || {
-            for read in reads {
-                let reply = read.core.answer(&read.address, &read.range);
-                let (files, task) = (read.files, read.task);
-                dispatch2::DispatchQueue::main().exec_async(move || read_back(files, task, reply));
-            }
-        })
-        .expect("the reading thread starts");
-    Mutex::new(sender)
-});
 
 fn read_back(files: u64, task: u64, reply: Reply) {
     if let Some(files) = FILES.with(|all| all.borrow().get(&files).and_then(Weak::upgrade)) {
@@ -94,6 +70,7 @@ impl Files {
         });
         let files = Rc::new(Self {
             log: HostLog::new(core.clone()),
+            reader: Reader::of(&core),
             core,
             reading: RefCell::new(HashMap::new()),
             next: Cell::new(0),
@@ -152,17 +129,10 @@ impl Files {
         let number = self.next.get() + 1;
         self.next.set(number);
         self.reading.borrow_mut().insert(number, task.retain());
-        let read = Read {
-            core: self.core.clone(),
-            address,
-            range,
-            files: self.id,
-            task: number,
-        };
-        let _ = READER
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .send(read);
+        let files = self.id;
+        self.reader.read(&self.core, address, range, move |reply| {
+            dispatch2::DispatchQueue::main().exec_async(move || read_back(files, number, reply));
+        });
     }
 
     fn stop(&self, task: &ProtocolObject<dyn WKURLSchemeTask>) {

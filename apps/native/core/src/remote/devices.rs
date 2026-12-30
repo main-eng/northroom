@@ -174,11 +174,24 @@ impl Devices {
         self.devices.iter().any(|device| device.key == key)
     }
 
-    /// Pairs the device with `key` now, or renames it when it is already paired.
+    /// Whether the device with the key written `key` is let in, as one paired at `joined` or later.
+    pub fn lets_in(&self, key: &str, joined: u64) -> bool {
+        let mut devices = self.devices.iter();
+        devices.any(|device| device.key == key && device.joined >= joined)
+    }
+
+    /// Pairs the device with `key` now, or renames it when it is already paired. The person's
+    /// devices need not have the same time: that is later than when it was taken out, if it was, or
+    /// those that go by that would leave it out.
     pub fn pair(&mut self, key: &Key, name: &str) -> std::io::Result<()> {
         let now = crate::remote::set::now();
-        self.joined = now;
-        self.let_in(key, name, now)
+        let left = self.taken_out_at(&key_hex(key));
+        self.comes_in(now);
+        self.let_in(
+            key,
+            name,
+            now.max(left.map_or(0, |left| left.saturating_add(1))),
+        )
     }
 
     /// Lets in the device with `key`, which was paired at `joined` with this computer or with
@@ -206,7 +219,25 @@ impl Devices {
 
     /// The person just paired this computer with another, by that one's code.
     pub fn joins(&mut self) -> std::io::Result<()> {
-        self.joined = crate::remote::set::now();
+        self.comes_in(crate::remote::set::now());
+        self.save()
+    }
+
+    /// This computer was itself paired `now`, unless it knows devices of the person's already: it
+    /// is one of theirs since before then. One that was taken out, and has not heard, would else
+    /// come back by pairing another.
+    fn comes_in(&mut self, now: u64) {
+        if self.devices.is_empty() {
+            self.joined = self.joined.max(now);
+        }
+    }
+
+    /// Another device of the person's says this computer was paired last at `when`.
+    pub fn joined_at(&mut self, when: u64) -> std::io::Result<()> {
+        if when <= self.joined {
+            return Ok(());
+        }
+        self.joined = when;
         self.save()
     }
 
@@ -214,11 +245,26 @@ impl Devices {
         &self.gone
     }
 
+    /// When the device with the key written `key` was taken out, if it was.
+    pub fn taken_out_at(&self, key: &str) -> Option<u64> {
+        let gone = self.gone.iter().filter(|gone| gone.key == key);
+        gone.map(|gone| gone.when).max()
+    }
+
     /// Whether the device with the key written `key` was taken out, and not paired since: one that
     /// says it `joined` later was.
     pub fn is_gone(&self, key: &str, joined: u64) -> bool {
-        let mut gone = self.gone.iter();
-        gone.any(|gone| gone.key == key && gone.when >= joined)
+        self.taken_out_at(key).is_some_and(|when| when >= joined)
+    }
+
+    /// The person takes the device with `key` out here and now, whatever time it says it was
+    /// paired at: the clock of another device may be ahead.
+    pub fn forgets(&mut self, key: &Key) -> std::io::Result<()> {
+        let key = key_hex(key);
+        let device = self.devices.iter().find(|device| device.key == key);
+        let joined = device.map_or(0, |device| device.joined);
+        let when = crate::remote::set::now().max(joined);
+        self.takes_out(&key, when).map(|_| ())
     }
 
     /// The person took the device with the key written `key` out at `when`: it is let in no more,
@@ -408,6 +454,55 @@ mod tests {
             None
         );
         assert_eq!(Notify::read(&token, true, "short"), None);
+    }
+
+    /// The clock of one is an hour ahead of the others'.
+    #[test]
+    fn a_device_is_taken_out_and_paired_again_whatever_time_the_others_have() {
+        const HOUR: u64 = 3_600_000;
+        let folder = tempfile::tempdir().unwrap();
+        let mut here = Devices::open(&folder.path().join("here"), || [7; 32]);
+        let mut there = Devices::open(&folder.path().join("there"), || [8; 32]);
+        let (phone, ahead) = ([1; 32], crate::remote::set::now() + HOUR);
+        for devices in [&mut here, &mut there] {
+            devices.let_in(&phone, "Phone", ahead).unwrap();
+        }
+        here.forgets(&phone).unwrap();
+        assert!(!here.is_paired(&phone));
+        let gone = here.gone()[0].clone();
+        assert!(there.takes_out(&gone.key, gone.when).unwrap());
+
+        here.pair(&phone, "Phone").unwrap();
+        assert!(!there.is_gone(&gone.key, here.list()[0].joined));
+        // What it hears of when it was itself paired is never older than what it knew.
+        here.joined_at(ahead).unwrap();
+        here.joined_at(1).unwrap();
+        here.joins().unwrap();
+        here.pair(&phone, "Phone").unwrap();
+        assert_eq!(here.joined(), ahead);
+    }
+
+    #[test]
+    fn a_computer_that_pairs_another_device_was_itself_paired_no_later() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut devices = Devices::open(&folder.path().join(FILE), || [7; 32]);
+        devices.pair(&[1; 32], "Phone").unwrap();
+        let joined = devices.joined();
+        assert!(joined > 0);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        devices.pair(&[2; 32], "Laptop").unwrap();
+        devices.joins().unwrap();
+        assert_eq!(devices.joined(), joined);
+        // Once it knows nobody, it comes in anew.
+        devices.forget(&[1; 32]).unwrap();
+        devices.forget(&[2; 32]).unwrap();
+        devices.joins().unwrap();
+        assert!(devices.joined() > joined);
+        // And never earlier than another says it did.
+        let ahead = crate::remote::set::now() + 3_600_000;
+        devices.joined_at(ahead).unwrap();
+        devices.joins().unwrap();
+        assert_eq!(devices.joined(), ahead);
     }
 
     #[cfg(unix)]

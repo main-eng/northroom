@@ -227,6 +227,12 @@ impl HostCore {
         text(unsafe { nr::nr_host_entry(self.0) })
     }
 
+    /// Whether the page is of another computer's drive, which it may have to wait for.
+    pub fn is_elsewhere(&self) -> bool {
+        // SAFETY: a live host.
+        unsafe { nr::nr_host_is_elsewhere(self.0) }
+    }
+
     /// The response for `url`, given its `Range` header (empty when none).
     pub fn answer(&self, url: &str, range: &str) -> Reply {
         let (url, range) = (c(url), c(range));

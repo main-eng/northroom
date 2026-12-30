@@ -5,9 +5,10 @@ Three computers are stood in for on this one, each with its own folders: one wit
 one just like the first, with a window of its own. The same steps are taken in both windows, over
 Home, a conversation, what its agent names, a table, a page, a picture, a live page, a search, a
 copied file and a session not yet begun. A widget on Home keeps its data in a database that a program
-there has open: what that program writes, the widget must hear of within HEARD_MS. Under the title bar, which says whose drive it is, the
-pictures must be the same, in the dark and in the light. Going to the other computer and back must
-draw within SWITCHED_MS.
+there has open: what that program writes, the widget must hear of within HEARD_MS. Under the title
+bar and beside the sidebar's foot, which says whose drive it is, the pictures must be the same, in
+the dark and in the light. Going to the other computer and back must draw within SWITCHED_MS. While
+that computer does not answer, a widget of this one's own must go on within STOOD_STILL_MS.
 
 The person chose how Northroom looks on the first computer last, a theme of their own with a picture.
 The one that goes to it begins in another look, so the pictures are the same only once it took that
@@ -61,6 +62,9 @@ SWITCHED_MS = 100
 FOLLOWED_MS = 1000
 # How long a row a program there writes may take until a widget here wrote that it heard.
 HEARD_MS = 1500
+# How long this computer's own widget may stand still while the window goes to a computer that does
+# not answer and comes back, which the steps take a second or two of.
+STOOD_STILL_MS = 6000
 # A program that waits for the person there, and where the dot is that says so here: at the corner
 # of the screen beside the computer's name, and of the sidebar's button while the sidebar is away.
 ASKS = "sh -c 'stty -echo; read secret'"
@@ -94,6 +98,10 @@ addEventListener("nr:change", hears)
 hears()
 </script>"""
 BOARD_AT = {"x": 3, "y": 3, "width": 18, "height": 12}
+# A widget of this computer's own that writes down that it goes on, five times a second.
+GOES_ON = """<!doctype html><title>Goes on</title><p>Here</p><script>
+setInterval(() => __nr.sql("went.db", "INSERT INTO went VALUES (?)", [Date.now()]), 200)
+</script>"""
 # An agent that says one thing: the files it names are on the computer it runs on.
 AGENT = '''#!{python}
 import json, os, sys
@@ -265,6 +273,24 @@ def waits_there(here, there, app, ssh):
     return [] if seen == {"foot-before": False, "foot": True, "button": True} else [f"dots: {seen}"]
 
 
+def stood_still(here, app):
+    """How long this computer's own widget stood still, in all of a run, while the window went to a
+    computer that does not answer and came back."""
+    silent = here / "silent-ssh"
+    silent.write_text("#!/bin/sh\nexec sleep 40\n")
+    silent.chmod(0o700)
+    (here / "drive/Goes on.html").write_text(GOES_ON)
+    with sqlite3.connect(here / "drive/went.db") as went:
+        went.execute("CREATE TABLE went (at)")
+    pinned = {"path": str(here / "drive/Goes on.html"), "cells": BOARD_AT}
+    (here / "metadata/view.json").write_text(json.dumps({"widgets": {"pages": [pinned]}}))
+    run(here, app, f"{WAIT},{WAIT},ev:key:2:cmd,{WAIT},ev:shot:silent,ev:key:1:cmd", 16, NR_SSH=str(silent))
+    ended = time.time() * 1000
+    with sqlite3.connect(here / "drive/went.db") as went:
+        at = [row[0] for row in went.execute("SELECT at FROM went ORDER BY at")]
+    return max(after - before for before, after in zip(at, [*at[1:], ended])) if at else None
+
+
 def hears(folder):
     """How long the widget took to hear of a row that a program on `folder`'s computer wrote, which
     has the database open all the while; None when it never did."""
@@ -390,6 +416,10 @@ def check(root, look, app):
     followed = follows(here, there, app, ssh)
     wrong += waits_there(here, there, app, ssh)
     subprocess.run([host, "stop"], env=environment(there), check=False)
+    still = stood_still(here, app)
+    print(f"{look:5} this computer's own widget stood still for {still} ms while the other did not answer")
+    if still is None or still > STOOD_STILL_MS:
+        wrong.append(f"{look}: its own widget stood still for {still} ms, over {STOOD_STILL_MS}")
     print(f"{look:5} a look changed here is the other computer's after {followed:.0f} ms")
     if followed > FOLLOWED_MS:
         wrong.append(f"{look}: the look took {followed:.0f} ms to be there, over {FOLLOWED_MS}")

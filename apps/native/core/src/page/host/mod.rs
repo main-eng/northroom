@@ -1355,7 +1355,8 @@ impl Host {
     }
 
     /// Answers a request for `url` with its `Range` header, if any. It reads files and rewrites
-    /// pages, so call it off the UI thread.
+    /// pages, so call it off the UI thread. One page's requests are answered one at a time, in
+    /// their order: it may write to a database and read it without waiting in between.
     pub fn answer(&self, url: &str, range: Option<&str>) -> Reply {
         let address = Address::parse(url);
         match self.find(&address) {
@@ -1386,6 +1387,13 @@ impl Host {
                 None => self.missing(&address),
             },
         }
+    }
+
+    /// Whether the page is of another computer's drive. What it asks for may then wait a long time
+    /// for that computer (`answer`), so the thread that answers this computer's own pages is not
+    /// for it.
+    pub fn is_elsewhere(&self) -> bool {
+        crate::remote::app::is_elsewhere(&self.file)
     }
 
     /// The page as one of another computer's drive, which answers what it asks of its databases.

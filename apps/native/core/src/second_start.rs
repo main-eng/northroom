@@ -335,8 +335,7 @@ impl Asked {
     }
 }
 
-/// The open window's ear for later starts. Dropping it ends that: what was not taken by then goes
-/// back to the start that brought it.
+/// The open window's ear for later starts. Dropping it ends that, and lets go of the door.
 pub struct Listening {
     asked: Arc<Asked>,
     _door: Door,
@@ -346,6 +345,13 @@ impl Listening {
     /// What later starts handed over since the last call, the first first.
     pub fn take(&self) -> Vec<Handed> {
         self.asked.take()
+    }
+
+    /// The window closes and takes nothing more: what was not taken by now goes back to the start
+    /// that brought it. That one opens a window once this one lets go of the door, so what the
+    /// window has yet to keep, such as its tabs, is kept before that.
+    pub fn refuse(&self) {
+        self.asked.close();
     }
 }
 
@@ -445,6 +451,13 @@ mod tests {
         assert!(!place().hand_over(&a_file(StartedBy::Person), LONG));
         assert_eq!(hangs.take(), [], "what went back is not opened twice");
         drop(hangs);
+
+        // One that closes keeps the door until it has kept its tabs.
+        let closes = place().listen(LONG, nobody).expect("listening");
+        closes.refuse();
+        assert!(!place().hand_over(&a_file(StartedBy::Person), LONG));
+        assert!(place().listen(LONG, nobody).is_err());
+        drop(closes);
 
         // Windows has the door held a moment after it closes, some of the time. Each start must
         // listen all the same: later ones would open windows of their own.

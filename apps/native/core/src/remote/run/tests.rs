@@ -51,8 +51,10 @@ pub(crate) struct OneTerminal {
     pub(crate) refuses: Arc<Mutex<String>>,
     /// The session it starts when it is asked for one; none when `None`.
     pub(crate) starts: Arc<Mutex<Option<String>>>,
-    /// The links of its computer to others, where the person's devices are a set.
+    /// The links of its computer to others, where the person's devices are a set, and the
+    /// computers it let go of.
     pub(crate) reach: Arc<Mutex<Weak<Reach>>>,
+    pub(crate) let_go: Arc<Mutex<Vec<String>>>,
 }
 
 /// `direct`, the addresses a computer of a test tells the others, at this machine's own.
@@ -107,6 +109,7 @@ impl Desk for OneTerminal {
 
     fn let_go_of(&self, key: &str) {
         let key = key.to_owned();
+        self.let_go.relock().push(key.clone());
         if let Some(reach) = self.reach() {
             std::thread::spawn(move || reach.forget(&key));
         }

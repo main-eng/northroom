@@ -248,6 +248,9 @@ enum Told {
     Refused {
         #[serde(default)]
         why: String,
+        /// When the person took this computer out, from one that says so.
+        #[serde(default)]
+        when: Option<u64>,
     },
     /// The person's devices, as that computer knows them.
     Set(Set),
@@ -444,7 +447,8 @@ pub trait Family: Send + Sync {
     fn not_joined(&self, name: &str);
     /// A computer of the set `said` who is in it.
     fn heard(&self, said: &Set);
-    /// This computer was taken out of the set by the one that dials with `device`.
+    /// This computer was taken out of the set by the one that dials with `device`, which it is to
+    /// forget (`Reach::forget`).
     fn taken_out(&self, device: &str);
 }
 
@@ -1108,6 +1112,8 @@ struct Inner {
     /// This computer's name, as the other lists it.
     name: String,
     links: Mutex<Vec<Arc<Linked>>>,
+    /// Held while they are saved: one that saves an older list must not end after a newer one.
+    keeps: Mutex<()>,
     events: Arc<Events>,
     closed: AtomicBool,
     bell: Arc<Bell>,
@@ -1175,6 +1181,7 @@ impl Reach {
             secret,
             name,
             links: Mutex::new(Vec::new()),
+            keeps: Mutex::new(()),
             events: Arc::new(events),
             closed: AtomicBool::new(false),
             ssh,
@@ -1668,6 +1675,7 @@ impl Inner {
 
     /// Saves the key and every computer that has taken this one's pairing.
     fn keep(&self) {
+        let _keeps = self.keeps.relock();
         let computers = self
             .links
             .relock()
@@ -1854,7 +1862,7 @@ impl Inner {
                 *linked.home.relock() = home.map(PathBuf::from);
                 self.welcomed(linked, host);
             }
-            Told::Refused { why } => return Some(self.refused(linked, &why)),
+            Told::Refused { why, when } => return Some(self.refused(linked, &why, when)),
             Told::Set(said) => self.heard_set(linked, &said),
             Told::Sessions { sessions } => self.listed(linked, sessions),
             Told::Started {
@@ -2149,14 +2157,23 @@ impl Inner {
     }
 
     /// The computer turned this one away for the reason `why`: the code was wrong or stale, or the
-    /// person there forgot this computer. It is no longer kept, unless it is of the person's set
-    /// and has only not heard of this one yet: it is asked again.
-    fn refused(&self, linked: &Linked, why: &str) -> Ended {
+    /// person there forgot this computer, at `when`. It is no longer kept, unless it is of the
+    /// person's set and has only not heard of this one yet, or not that it was paired again: it is
+    /// asked again.
+    fn refused(&self, linked: &Linked, why: &str, when: Option<u64>) -> Ended {
         let Computer {
             key, name, device, ..
         } = linked.computer.relock().clone();
-        if device.is_some() && why == "not-paired" {
+        let has_not_heard =
+            why == "not-paired" || (why == "taken-out" && self.is_paired_since(when));
+        if device.is_some() && has_not_heard {
             return Ended::Lost;
+        }
+        if let Some(device) = device.filter(|_| why == "taken-out") {
+            // While it is still known which computer that is: it is forgotten as one the person
+            // forgets here is, with its drive, and the window first leaves that.
+            self.events.family.taken_out(&device);
+            return Ended::Over;
         }
         let by_code = linked.code.relock().is_some();
         self.drop_link(&key);
@@ -2164,11 +2181,15 @@ impl Inner {
         if by_code {
             self.events.family.not_joined(&name);
         }
-        if let Some(device) = device.filter(|_| why == "taken-out") {
-            self.events.family.taken_out(&device);
-        }
         (self.events.changed)();
         Ended::Over
+    }
+
+    /// Whether this computer was itself paired after `when`.
+    fn is_paired_since(&self, when: Option<u64>) -> bool {
+        let set = self.events.family.set();
+        let own = set.as_ref().and_then(Set::teller);
+        own.zip(when).is_some_and(|(own, when)| own.joined > when)
     }
 
     /// `linked`'s computer `said` who the person's devices are.

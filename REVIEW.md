@@ -251,6 +251,15 @@ The Mac a review runs on never runs this code.
   into place (1.6.1).
 - A call that not every disk takes, as another computer's over the network, and whose refusal fails
   the save. Fall back to what they all take (1.19.0: `File::sync_data` on a Mac is the full flush).
+- One thread that answers for everything, given one answer that waits for another computer. That
+  part gets a thread of its own (1.26.0: with the other computer off, no widget of this one was
+  drawn for 15 s a question).
+- A thing refused by one line and acted on by the next (1.26.0: a forgotten computer was not let in,
+  and dialled all the same).
+- Two computers' clocks compared as if they were one (1.26.0: Forget did nothing to a device paired
+  by a clock that ran ahead).
+- An answer acted on that does not say how old it is (1.26.0: a computer paired again was told that
+  it was taken out, by one that had not heard yet, and forgot it).
 - What a program said is heard again when the app returns to it, by a shell the program has left too.
   Act on it only where the program still runs (1.19.0: a relaunch could end the session an agent was
   working in, for a shell another had left).

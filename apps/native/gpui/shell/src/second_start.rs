@@ -17,15 +17,27 @@ pub fn install(listening: Option<Listening>, cx: &mut App) {
     }
 }
 
-/// The app quits: a start from now on opens a window of its own.
+/// The app quits: a start from now on opens a window of its own, once this one has kept its tabs
+/// (`close`).
+pub fn refuse(cx: &App) {
+    if let Some(listens) = cx.try_global::<Listens>() {
+        listens.0.refuse();
+    }
+}
+
+/// This window has kept what the next one reads.
 pub fn close(cx: &mut App) {
     if cx.has_global::<Listens>() {
         cx.remove_global::<Listens>();
     }
 }
 
-/// Opens what later starts handed over since the last call.
+/// Opens what later starts handed over since the last call. A window that is gone takes nothing:
+/// those open their own.
 pub fn take_in(window: WindowHandle<Workspace>, cx: &mut App) {
+    if window.read(cx).is_err() {
+        return refuse(cx);
+    }
     let handed = cx.try_global::<Listens>().map(|listens| listens.0.take());
     for handed in handed.unwrap_or_default() {
         open(&handed, window, cx);

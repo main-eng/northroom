@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -14,9 +14,13 @@ use windows::Win32::Foundation::{
     LocalFree, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL,
 };
 use windows::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+    SE_KERNEL_OBJECT,
 };
-use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows::Win32::Security::{
+    EqualSid, GetTokenInformation, TokenOwner, TokenUser, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
+};
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
     SECURITY_IDENTIFICATION,
@@ -25,6 +29,7 @@ use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
     PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 /// Who may use the pipe: whoever owns it, which is the person, and nobody else.
 const OWNER_ALONE: PCWSTR = w!("D:P(A;;GA;;;OW)");
@@ -169,8 +174,56 @@ fn connected(pipe: &File) -> windows::core::Result<()> {
     }
 }
 
-/// Comes in at `address`.
+/// Whether `pipe` is of whom this program's token has as one of `kinds`, each of which starts with
+/// a SID. Whoever makes a pipe owns it, and nobody can say that another does.
+fn is_owned_by(pipe: &File, kinds: &[TOKEN_INFORMATION_CLASS]) -> io::Result<bool> {
+    let mut token = HANDLE::default();
+    let mut owner = PSID::default();
+    let mut about = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: the token is owned here alone. The system writes who owns the pipe to `about`, which
+    // `owner` points into and which is freed once, after its last use. What it writes of the token
+    // is no longer than it is told `held` is, whose first word is then a pointer into it.
+    unsafe {
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
+        let token = OwnedHandle::from_raw_handle(token.0);
+        GetSecurityInfo(
+            HANDLE(pipe.as_raw_handle()),
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(&mut owner),
+            None,
+            None,
+            None,
+            Some(&mut about),
+        )
+        .ok()?;
+        let is_it = |kind: &TOKEN_INFORMATION_CLASS| {
+            // Twice the longest SID, and as a pointer is laid out.
+            let mut held = [0_u64; 20];
+            let mut size = size_of_val(&held) as u32;
+            let into = Some(held.as_mut_ptr().cast());
+            GetTokenInformation(HANDLE(token.as_raw_handle()), *kind, into, size, &mut size).is_ok()
+                && EqualSid(owner, *held.as_ptr().cast::<PSID>()).is_ok()
+        };
+        let is_theirs = kinds.iter().any(is_it);
+        LocalFree(Some(HLOCAL(about.0)));
+        Ok(is_theirs)
+    }
+}
+
+/// Comes in at `address`, where a program of the person's listens: anybody of this computer can
+/// make a pipe of that name first. An administrator's programs may go by their group.
 pub fn enter(address: &Path) -> io::Result<Stream> {
+    let pipe = opened(address)?;
+    if is_owned_by(&pipe, &[TokenUser, TokenOwner])? {
+        Ok(Call(pipe))
+    } else {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+}
+
+/// The pipe at `address`, whoever listens there.
+fn opened(address: &Path) -> io::Result<File> {
     let until = Instant::now() + BUSY_MOST;
     loop {
         // Whoever made the pipe is told who this is, and can do nothing as them.
@@ -186,7 +239,24 @@ pub fn enter(address: &Path) -> io::Result<Stream> {
             {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            opened => return opened.map(Call),
+            opened => return opened,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Security::TokenPrimaryGroup;
+
+    #[test]
+    fn a_pipe_is_entered_only_where_whoever_owns_it_is_the_person() {
+        let name = format!("owned-{}", std::process::id());
+        let door = Door::open(Path::new(""), &name, drop).expect("listening");
+        assert!(enter(&door.address).is_ok());
+        let pipe = opened(&door.address).expect("a pipe");
+        let owned = |kinds: &[TOKEN_INFORMATION_CLASS]| is_owned_by(&pipe, kinds).expect("known");
+        assert!(owned(&[TokenPrimaryGroup, TokenUser, TokenOwner]));
+        assert!(!owned(&[TokenPrimaryGroup]) && !owned(&[]));
     }
 }

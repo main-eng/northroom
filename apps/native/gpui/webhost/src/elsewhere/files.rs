@@ -1,12 +1,13 @@
 //! The page host's URL scheme off the Mac, mirroring `mac/web.rs`. The core decides every answer.
-//! Files are read and pages rewritten on a dedicated reader thread, and each reply goes back on
-//! the main thread to the engine's pending request closure.
+//! Files are read and pages rewritten off the main thread (`reader`), and each reply goes back on
+//! it to the engine's pending request closure.
 
 use crate::core::{HostCore, HostLog, Reply};
+use crate::reader::Reader;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
-use std::sync::{Arc, LazyLock, Mutex, mpsc};
+use std::sync::Arc;
 
 /// Delivers a request's reply on the main thread.
 pub type Answer = Box<dyn FnOnce(Reply)>;
@@ -20,6 +21,7 @@ pub struct Files {
     reading: RefCell<HashMap<u64, Reading>>,
     next: Cell<u64>,
     id: u64,
+    reader: Reader,
 }
 
 thread_local! {
@@ -27,30 +29,6 @@ thread_local! {
     static FILES: RefCell<HashMap<u64, Weak<Files>>> = RefCell::new(HashMap::new());
     static FILES_MADE: Cell<u64> = const { Cell::new(0) };
 }
-
-struct Read {
-    core: Arc<HostCore>,
-    address: String,
-    range: String,
-    files: u64,
-    task: u64,
-}
-
-/// The single thread that reads files, in request order.
-static READER: LazyLock<Mutex<mpsc::Sender<Read>>> = LazyLock::new(|| {
-    let (sender, reads) = mpsc::channel::<Read>();
-    std::thread::Builder::new()
-        .name("northroom-scene-files".into())
-        .spawn(move || {
-            for read in reads {
-                let reply = read.core.answer(&read.address, &read.range);
-                let (files, task) = (read.files, read.task);
-                crate::run::post_main(move || read_back(files, task, reply));
-            }
-        })
-        .expect("the reading thread starts");
-    Mutex::new(sender)
-});
 
 fn read_back(files: u64, task: u64, reply: Reply) {
     if let Some(files) = FILES.with(|all| all.borrow().get(&files).and_then(Weak::upgrade)) {
@@ -68,6 +46,7 @@ impl Files {
         });
         let files = Rc::new(Self {
             log: HostLog::new(core.clone()),
+            reader: Reader::of(&core),
             core,
             reading: RefCell::new(HashMap::new()),
             next: Cell::new(0),
@@ -104,17 +83,15 @@ impl Files {
         self.reading
             .borrow_mut()
             .insert(number, (answer, address.to_owned()));
-        let read = Read {
-            core: self.core.clone(),
-            address: address.to_owned(),
-            range: range.to_owned(),
-            files: self.id,
-            task: number,
-        };
-        let _ = READER
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .send(read);
+        let files = self.id;
+        self.reader.read(
+            &self.core,
+            address.to_owned(),
+            range.to_owned(),
+            move |reply| {
+                crate::run::post_main(move || read_back(files, number, reply));
+            },
+        );
     }
 
     fn answer(&self, number: u64, reply: Reply) {

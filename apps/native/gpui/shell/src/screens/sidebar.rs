@@ -90,6 +90,12 @@ impl Sidebar {
         self.place_parts(cx);
     }
 
+    /// The sidebar is not drawn for now: a tooltip over a part of it goes with it.
+    pub fn put_away(&mut self, cx: &mut Context<Self>) {
+        self.sessions.update(cx, |list, cx| list.put_away(cx));
+        self.foot.update(cx, |foot, cx| foot.point_at(None, cx));
+    }
+
     /// Puts the rename field over the row of file `id`; false when no row shows it.
     pub fn rename(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let row = self

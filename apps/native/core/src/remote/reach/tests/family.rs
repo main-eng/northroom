@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::remote::devices::Key;
-use crate::remote::set::now;
+use crate::remote::set::{now, Gone};
 use std::sync::OnceLock;
 
 /// One of the person's computers, as the app is: its links to others, and theirs to it.
@@ -110,6 +110,28 @@ impl Machine {
     fn device_key(&self) -> Key {
         parse_key_hex(&self.reach.key()).unwrap()
     }
+
+    /// What the person's phone says of it, called `name`.
+    fn member(&self, name: &str) -> Member {
+        Member {
+            key: self.reach.key(),
+            name: name.to_owned(),
+            joined: now(),
+            at: Some(found("where it is", || {
+                self.link().set(&self.desk)?.members[0].at.clone()
+            })),
+        }
+    }
+}
+
+/// The person's phone, which reaches every computer and none reaches.
+fn phone() -> Member {
+    Member {
+        key: "ab".repeat(32),
+        name: "Phone".to_owned(),
+        joined: now(),
+        at: None,
+    }
 }
 
 #[test]
@@ -153,23 +175,9 @@ fn computers_that_pair_once_all_know_each_other_until_one_is_taken_out() {
 #[test]
 fn a_computer_is_asked_again_until_it_has_heard_of_this_one() {
     let (desktop, laptop) = (Machine::called("Desktop"), Machine::called("Laptop"));
-    let member = |machine: &Machine, name: &str| Member {
-        key: machine.reach.key(),
-        name: name.to_owned(),
-        joined: now(),
-        at: Some(found("where it is", || {
-            machine.link().set(&machine.desk)?.members[0].at.clone()
-        })),
-    };
-    let phone = Member {
-        key: "ab".repeat(32),
-        name: "Phone".to_owned(),
-        joined: now(),
-        at: None,
-    };
-    let told = |other: Member| Set::of(phone.clone(), vec![other], Vec::new());
+    let told = |other: Member| Set::of(phone(), vec![other], Vec::new());
     // The phone that is paired with both tells the desktop first.
-    let (first, second) = (member(&laptop, "Laptop"), member(&desktop, "Desktop"));
+    let (first, second) = (laptop.member("Laptop"), desktop.member("Desktop"));
     desktop.link().hears_set(&told(first), &desktop.desk);
     found("the laptop turned the desktop away", || {
         let computers = desktop.reach.computers();
@@ -180,6 +188,89 @@ fn a_computer_is_asked_again_until_it_has_heard_of_this_one() {
     found("each reaches the other", || {
         (desktop.reaches() == ["Laptop"] && laptop.reaches() == ["Desktop"]).then_some(())
     });
+}
+
+/// A phone that was closed meanwhile tells what it knew.
+#[test]
+fn a_computer_that_was_taken_out_is_not_reached_for_one_that_has_not_heard() {
+    let (laptop, office) = (Machine::called("Laptop"), Machine::called("Office"));
+    let knew = Set::of(phone(), vec![office.member("Office")], Vec::new());
+    laptop.link().hears_set(&knew, &laptop.desk);
+    assert_eq!(laptop.reach.computers().len(), 1);
+    laptop
+        .link()
+        .forget(&office.device_key(), &laptop.desk)
+        .unwrap();
+    found("it is let go of", || {
+        laptop.reach.computers().is_empty().then_some(())
+    });
+    laptop.link().hears_set(&knew, &laptop.desk);
+    assert_eq!(laptop.lets_in(), ["Phone"]);
+    assert!(laptop.reach.computers().is_empty());
+}
+
+/// The desktop was taken out by a clock that is an hour ahead, and is paired again by the code of
+/// either.
+fn is_paired_again(by_code_of_the_desktop: bool) {
+    let (desktop, laptop) = (Machine::called("Desktop"), Machine::called("Laptop"));
+    laptop.pastes_link_of(&desktop);
+    laptop.comes_to_reach(&["Desktop"]);
+    desktop.comes_to_reach(&["Laptop"]);
+    let gone = Gone {
+        key: desktop.reach.key(),
+        when: now() + 3_600_000,
+    };
+    let without = Set::of(phone(), Vec::new(), vec![gone]);
+    laptop.link().hears_set(&without, &laptop.desk);
+    found("neither knows the other", || {
+        let knows = |one: &Machine, other: &str| {
+            !one.reach.computers().is_empty() || one.lets_in().iter().any(|name| name == other)
+        };
+        (!knows(&laptop, "Desktop") && !knows(&desktop, "Laptop")).then_some(())
+    });
+    if by_code_of_the_desktop {
+        laptop.pastes_link_of(&desktop);
+    } else {
+        desktop.pastes_link_of(&laptop);
+    }
+    let both = || desktop.reaches() == ["Laptop"] && laptop.reaches() == ["Desktop"];
+    found("each reaches the other again", || both().then_some(()));
+    // And goes on doing so once each has heard what the other knows.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(both());
+}
+
+#[test]
+fn a_computer_is_paired_again_by_its_code_whatever_time_it_was_taken_out() {
+    is_paired_again(true);
+}
+
+#[test]
+fn a_computer_pairs_again_by_the_code_of_the_one_that_took_it_out() {
+    is_paired_again(false);
+}
+
+/// It was off when the person took it out, and its window may show the other's drive.
+#[test]
+fn a_computer_that_is_turned_away_lets_go_of_the_drive_it_had() {
+    let (desktop, laptop) = (Machine::called("Desktop"), Machine::called("Laptop"));
+    let gone = Gone {
+        key: desktop.reach.key(),
+        when: now(),
+    };
+    let without = Set::of(phone(), Vec::new(), vec![gone]);
+    laptop.link().hears_set(&without, &laptop.desk);
+    let member = laptop.member("Laptop");
+    let dialled = member.at.clone().expect("where it is").key;
+    let knew = Set::of(phone(), vec![member], Vec::new());
+    desktop.link().hears_set(&knew, &desktop.desk);
+    found("it is let go of", || {
+        (*desktop.desk.let_go.relock() == [dialled.clone()]).then_some(())
+    });
+    found("it is no longer listed", || {
+        desktop.reach.computers().is_empty().then_some(())
+    });
+    assert_eq!(desktop.lets_in(), ["Phone"]);
 }
 
 #[test]

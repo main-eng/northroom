@@ -235,6 +235,16 @@ pub unsafe extern "C" fn nr_host_entry(host: *const NrHost) -> NrText {
     NrText::borrowing(entry)
 }
 
+/// Whether the page is of another computer's drive (`Host::is_elsewhere`).
+///
+/// # Safety
+/// `host` must be a live host.
+#[no_mangle]
+pub unsafe extern "C" fn nr_host_is_elsewhere(host: *const NrHost) -> bool {
+    // SAFETY: as documented.
+    unsafe { host_of(host) }.is_elsewhere()
+}
+
 /// Answers a request for `url` with its `Range` header (empty for none). It reads files and
 /// rewrites pages, so call it off the UI thread. Free the result with `nr_host_answer_free`.
 ///

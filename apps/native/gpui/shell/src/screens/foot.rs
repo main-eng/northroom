@@ -36,6 +36,9 @@ pub struct Foot {
     frame: Bounds<Pixels>,
     /// What the pointer is on.
     over: Option<Part>,
+    /// What the window's tooltip was last told to be of. Apart from `over`, which a frame drawn
+    /// with something in front of the foot finds out before the pointer moves.
+    hinted: Option<Part>,
 }
 
 impl Foot {
@@ -107,17 +110,20 @@ impl Foot {
         words.to_owned()
     }
 
-    /// The pointer went to `over`. The window is told of the tooltip once for each change: the
-    /// pointer moves over other controls too, whose tooltips are not the foot's to hide.
-    fn point_at(&mut self, over: Option<Part>, cx: &mut Context<Self>) {
-        if self.over == over {
-            return;
+    /// The pointer went to `over`, or the foot went from under it (`None`). The window is told of
+    /// the tooltip once for each change: the pointer moves over other controls too, whose tooltips
+    /// are not the foot's to hide.
+    pub fn point_at(&mut self, over: Option<Part>, cx: &mut Context<Self>) {
+        if self.over != over {
+            self.over = over;
+            cx.notify();
         }
-        self.over = over;
-        cx.emit(Ask::Tooltip(
-            over.map(|part| (self.frame_of(part), self.says(part))),
-        ));
-        cx.notify();
+        if self.hinted != over {
+            self.hinted = over;
+            cx.emit(Ask::Tooltip(
+                over.map(|part| (self.frame_of(part), self.says(part))),
+            ));
+        }
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
@@ -230,5 +236,37 @@ impl Render for Foot {
             )
             .size_full(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AppContext as _, TestAppContext};
+    use std::cell::RefCell;
+
+    #[gpui::test]
+    fn a_tooltip_goes_with_the_pointer_though_a_frame_was_drawn_in_between(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| kit::text::install(cx.text_system().clone()));
+        let foot = cx.new(|_| Foot::default());
+        let hints = Rc::new(RefCell::new(Vec::new()));
+        let heard = hints.clone();
+        cx.update(|cx| {
+            cx.subscribe(&foot, move |_, ask: &Ask, _| {
+                if let Ask::Tooltip(hint) = ask {
+                    heard.borrow_mut().push(hint.is_some());
+                }
+            })
+            .detach();
+        });
+        foot.update(cx, |foot, cx| foot.point_at(Some(Part::Menu), cx));
+        // The palette comes over the foot, which is drawn before the pointer moves.
+        foot.update(cx, |foot, _| foot.over = None);
+        foot.update(cx, |foot, cx| foot.point_at(None, cx));
+        // It moves on over other controls, whose tooltips are theirs.
+        foot.update(cx, |foot, cx| foot.point_at(None, cx));
+        assert_eq!(*hints.borrow(), [true, false]);
     }
 }

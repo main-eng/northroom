@@ -979,6 +979,9 @@ pub enum Tell {
     /// The device may not; the link closes after this.
     Refused {
         why: Refusal,
+        /// When the person took the device out, by which it knows whether it was paired since.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        when: Option<u64>,
     },
     /// There is a file of this stamp at `path`, or a `folder`.
     Found {
@@ -1561,6 +1564,7 @@ mod tests {
     fn what_a_device_is_told_names_its_type_in_words() {
         let told = Tell::Refused {
             why: Refusal::WrongCode,
+            when: None,
         };
         assert_eq!(
             String::from_utf8(told.encoded()).unwrap(),

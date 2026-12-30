@@ -1098,9 +1098,13 @@ fn a_forgotten_phone_is_cut_off_and_must_pair_again() {
     assert_eq!(fixture.desk.done().last().unwrap(), "fit s1 own size");
 
     fixture.service.opened(2, PHONE);
+    let told = Tell::Refused {
+        why: Refusal::TakenOut,
+        when: Some(fixture.service.devices().gone()[0].when),
+    };
     assert_eq!(
         fixture.ask(2, r#"{"type":"hello"}"#),
-        refused(2, Refusal::TakenOut)
+        [Out::Tell(2, told), Out::Close(2)]
     );
 }
 
@@ -1116,9 +1120,13 @@ fn a_forgotten_phone_is_cut_off_though_that_can_t_be_saved() {
     assert_eq!(out, [Out::Close(1)]);
 
     fixture.service.opened(2, PHONE);
+    let told = Tell::Refused {
+        why: Refusal::TakenOut,
+        when: Some(fixture.service.devices().gone()[0].when),
+    };
     assert_eq!(
         fixture.ask(2, r#"{"type":"hello"}"#),
-        refused(2, Refusal::TakenOut)
+        [Out::Tell(2, told), Out::Close(2)]
     );
 }
 

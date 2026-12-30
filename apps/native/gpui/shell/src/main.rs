@@ -223,14 +223,16 @@ fn start(attendance: Attendance, listening: Option<Listening>, cx: &mut App) {
     northroom_core::remote::app::nr_phone_link_start();
     second_start::install(listening, cx);
     cx.on_app_quit(|cx| {
-        second_start::close(cx);
+        second_start::refuse(cx);
         // What a page's field holds, before typing paused.
         screens::page::save_before_quit(cx);
-        updates::install_on_quit();
         // Keep the open tabs for the next launch, then end every session, keeping its output,
         // and trash throwaway terminals, however the app quits.
         nr_tabs_keep();
         nr_terminals_quit();
+        // Last: a start that has waited long enough for the update opens its window meanwhile.
+        updates::install_on_quit();
+        second_start::close(cx);
         async {}
     })
     .detach();

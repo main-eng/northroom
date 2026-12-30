@@ -698,8 +698,9 @@ impl Workspace {
         if let Some(settings) = &self.settings {
             settings.place(screens::on_glass(content, laid), laid, cx);
         }
-        if let Some(sidebar) = Self::sidebar_frame(laid) {
-            self.sidebar.place(sidebar, laid, cx);
+        match Self::sidebar_frame(laid) {
+            Some(sidebar) => self.sidebar.place(sidebar, laid, cx),
+            None => self.sidebar.update(cx, |sidebar, cx| sidebar.put_away(cx)),
         }
         if let Some(opened) = &self.opened {
             opened

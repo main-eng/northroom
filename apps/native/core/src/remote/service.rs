@@ -621,6 +621,9 @@ impl Searching {
 struct Linked {
     peer: Key,
     paired: bool,
+    /// It was paired by this computer's code on this link, and has not said yet who the person's
+    /// devices are.
+    just_paired: bool,
     /// The session it watches.
     watching: Option<String>,
     /// The sessions it follows as another computer's terminals.
@@ -1031,7 +1034,11 @@ fn charted(file: String, at: ChartAt, grounds: &Grounds, desk: &dyn Desk) -> Tel
 }
 
 fn refused(link: u64, why: Refusal) -> Vec<Out> {
-    vec![Out::Tell(link, Tell::Refused { why }), Out::Close(link)]
+    turned_away(link, Tell::Refused { why, when: None })
+}
+
+fn turned_away(link: u64, why: Tell) -> Vec<Out> {
+    vec![Out::Tell(link, why), Out::Close(link)]
 }
 
 /// Answers an ask about changing a file: what a cell, a run or a file's held text says, or the
@@ -1159,8 +1166,7 @@ impl Service {
         if !self.devices.is_paired(key) {
             return (Vec::new(), Ok(()));
         }
-        let now = crate::remote::set::now();
-        let saved = self.devices.takes_out(&key_hex(key), now).map(|_| ());
+        let saved = self.devices.forgets(key);
         let out = self.turns_away(key, desk);
         desk.set_changed();
         (out, saved)
@@ -1210,13 +1216,10 @@ impl Service {
     /// The device with `key` took this computer out: neither knows the other any more. Nothing is
     /// said of it to the rest, which that device does.
     pub fn is_left_by(&mut self, key: &Key, desk: &dyn Desk) -> Vec<Out> {
-        match self.devices.forget(key) {
-            Ok(()) => self.turns_away(key, desk),
-            Err(failed) => {
-                eprintln!("phone link\ta device was not forgotten: {failed}");
-                Vec::new()
-            }
+        if let Err(failed) = self.devices.forget(key) {
+            eprintln!("phone link\ta device is known again at the next launch: {failed}");
         }
+        self.turns_away(key, desk)
     }
 
     /// The person's devices as this computer knows them. `None` where they are no set.
@@ -1260,12 +1263,14 @@ impl Service {
                 out.extend(self.turns_away(&key, desk));
             }
         }
+        // Before any is reached: one that has not heard says when it was taken out (`why_not`).
+        for itself in said.members.iter().filter(|member| member.key == own) {
+            self.was_paired(itself.joined);
+        }
         let mut news = !out.is_empty() || self.devices.list().len() != before;
         for member in said.members.iter().filter(|member| member.key != own) {
             news |= self.lets_in(member);
-            if let Some(at) = &member.at {
-                news |= reach.learns(member, at, Some(member) == said.teller());
-            }
+            news |= self.reaches(member, Some(member) == said.teller(), &reach);
         }
         if news {
             desk.set_changed();
@@ -1273,16 +1278,35 @@ impl Service {
         out
     }
 
+    /// Another device says this computer was paired last at `when`.
+    fn was_paired(&mut self, when: u64) {
+        if let Err(failed) = self.devices.joined_at(when) {
+            eprintln!("phone link\twhen this computer was paired was not kept: {failed}");
+        }
+    }
+
+    /// Reaches `member` from now on where it is a computer, as it says itself (`by_itself`) or
+    /// another does. Whether that is news. Not one that is not let in: the person took it out, and
+    /// whoever tells of it has not heard.
+    fn reaches(&self, member: &Member, by_itself: bool, reach: &Reach) -> bool {
+        let is_let_in = parse_key_hex(&member.key).is_some_and(|key| self.devices.is_paired(&key));
+        let at = member.at.as_ref().filter(|_| is_let_in);
+        at.is_some_and(|at| reach.learns(member, at, by_itself))
+    }
+
     /// Lets in `member`, which another device of the person's knows. Whether that is news: not
-    /// when it is let in already, or was taken out since it was paired.
+    /// when it is let in already, as paired then or later, or was taken out since it was paired.
+    /// Every device goes by the latest time any of them knows, so that one taken out on one is
+    /// out on all.
     fn lets_in(&mut self, member: &Member) -> bool {
         let Some(key) = parse_key_hex(&member.key) else {
             return false;
         };
-        if self.devices.is_paired(&key) || self.devices.is_gone(&member.key, member.joined) {
+        let (written, joined) = (&member.key, member.joined);
+        if self.devices.lets_in(written, joined) || self.devices.is_gone(written, joined) {
             return false;
         }
-        let saved = self.devices.let_in(&key, &member.name, member.joined);
+        let saved = self.devices.let_in(&key, &member.name, joined);
         if let Err(failed) = &saved {
             eprintln!("phone link\ta device of the person's was not kept: {failed}");
         }
@@ -1315,6 +1339,15 @@ impl Service {
         Some(Out::Tell(link, Tell::Set(set)))
     }
 
+    /// The person just paired this computer with one that `said` it was taken out: that was before,
+    /// whatever time the clock there had.
+    fn is_back(&mut self, said: &Set, desk: &dyn Desk) {
+        let left = desk.reach().and_then(|reach| said.left(&reach.key()));
+        if let Some(when) = left {
+            self.was_paired(when.saturating_add(1));
+        }
+    }
+
     /// `link`'s device said which devices the person has.
     fn heard_set(&mut self, link: u64, said: &Set, desk: &dyn Desk) -> Vec<Out> {
         let Some(linked) = self.links.get_mut(&link) else {
@@ -1325,6 +1358,9 @@ impl Service {
             return Vec::new();
         }
         linked.keeps_set = true;
+        if std::mem::take(&mut linked.just_paired) {
+            self.is_back(said, desk);
+        }
         let mut out = self.hears_set(said, desk);
         out.extend(self.tell_set(link, desk));
         out
@@ -1338,6 +1374,7 @@ impl Service {
             Linked {
                 peer,
                 paired,
+                just_paired: false,
                 watching: None,
                 following: BTreeSet::new(),
                 behind: HashMap::new(),
@@ -1371,6 +1408,7 @@ impl Service {
             Linked {
                 peer: [0; 32],
                 paired: true,
+                just_paired: false,
                 watching: None,
                 following: BTreeSet::new(),
                 behind: HashMap::new(),
@@ -1448,7 +1486,7 @@ impl Service {
         match (parse_ask(bytes), paired) {
             (None, _) => refused(link, Refusal::NotUnderstood),
             (Some(Ask::Pair { code, name }), _) => self.pair(link, &code, &name, desk, now),
-            (Some(_), false) => refused(link, self.why_not(link)),
+            (Some(_), false) => turned_away(link, self.why_not(link)),
             (Some(ask), true) => {
                 if matches!(ask, Ask::Type { .. } | Ask::Keys { .. } | Ask::Press { .. }) {
                     if let Some(linked) = self.links.get_mut(&link) {
@@ -1479,7 +1517,7 @@ impl Service {
         if self.devices.pair(&linked.peer, name).is_err() {
             return refused(link, Refusal::WrongCode);
         }
-        linked.paired = true;
+        (linked.paired, linked.just_paired) = (true, true);
         self.offer = None;
         desk.paired(name);
         desk.set_changed();
@@ -1488,12 +1526,11 @@ impl Service {
     }
 
     /// Why `link`'s device, which is not paired, may not come in.
-    fn why_not(&self, link: u64) -> Refusal {
+    fn why_not(&self, link: u64) -> Tell {
         let peer = self.links.get(&link).map(|linked| key_hex(&linked.peer));
-        match peer {
-            Some(key) if self.devices.is_gone(&key, 0) => Refusal::TakenOut,
-            _ => Refusal::NotPaired,
-        }
+        let when = peer.and_then(|key| self.devices.taken_out_at(&key));
+        let why = when.map_or(Refusal::NotPaired, |_| Refusal::TakenOut);
+        Tell::Refused { why, when }
     }
 
     fn welcome(&self, home: Option<String>) -> Tell {
