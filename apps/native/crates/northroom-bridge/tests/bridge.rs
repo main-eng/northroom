@@ -319,6 +319,29 @@ fn an_agent_that_wants_a_sign_in_first_is_signed_in_to() {
 }
 
 #[test]
+fn a_person_with_only_a_phone_signs_in_by_a_page_and_a_code_and_is_answered() {
+    let kept = kept_for("STAND_IN_SIGNS_IN=several");
+    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let conversation = bridge.reported("session=");
+    bridge.say("Hello", &[]);
+    assert_eq!(bridge.reported("question="), "Sign in");
+    bridge.reported("activity=needs-you");
+    bridge.order(&Order::SignIn("chat-gpt-device-code".to_owned()));
+    bridge.reported("activity=working");
+    // What was said before it is answered once they have signed in.
+    assert!(bridge.reported("said=").starts_with("You said: Hello"));
+    bridge.reported("activity=finished");
+    assert_eq!(bridge.end(), 0);
+    let lines = logged(kept.path(), &conversation);
+    let page = lines.iter().find_map(|line| line.pointer("/note/page"));
+    let about = "Sign in to ChatGPT and enter this code: AB12-CD345";
+    assert_eq!(
+        page,
+        Some(&json!({ "url": "https://stand-in.example/device", "about": about }))
+    );
+}
+
+#[test]
 fn an_agent_whose_sign_in_is_its_own_program_is_signed_in_to_from_the_conversation() {
     // As Claude's adapter is: a conversation opens signed out, what is said in it is refused,
     // and the ways of signing in are the agent's program to run. Before, the person was told
@@ -353,9 +376,9 @@ fn an_agent_whose_sign_in_is_its_own_program_is_signed_in_to_from_the_conversati
         ways,
         &json!([
             { "id": "claude-ai-login", "name": "Claude Subscription",
-              "about": "Use Claude subscription" },
+              "about": "Use Claude subscription", "anywhere": false },
             { "id": "console-login", "name": "Anthropic Console",
-              "about": "Use Anthropic Console (API usage billing)" },
+              "about": "Use Anthropic Console (API usage billing)", "anywhere": false },
         ])
     );
     let refused = at(&|line| line.pointer("/got/error/code") == Some(&json!(-32000)));

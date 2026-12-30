@@ -37,7 +37,9 @@
 //! each thing it says back.
 //! Started with `STAND_IN_SIGNS_IN` set, it opens no conversation until it is signed in to, the
 //! one way it has. Set to `several` it has two ways, as Codex's adapter has, of which the API
-//! key's is refused; set to `signed-in` it has the two and is signed in already. It tells of
+//! key's is refused, and to an app that shows a page a third, a page and a code to type there:
+//! it is signed in to that way `SIGNS_IN_AFTER` after it is told the person went to the page. Set
+//! to `signed-in` it has them and is signed in already. It tells of
 //! the account it is signed in to with (`auth/status_update`) and signs out of it when asked
 //! (`logout`), after which it takes nothing said until it is signed in to again.
 //! Set to `program` it signs in as Claude's adapter does: its two ways are its own program to
@@ -78,6 +80,8 @@ struct Agent {
     /// nothing said in them.
     signed_out_in: Vec<String>,
     ways: Ways,
+    /// The sign-in it sent the person to a page for, until it is told whether they went.
+    signs_in: Option<Value>,
     /// How many conversations it has opened anew: each is named by its number.
     opened: u64,
     /// The folders the conversation open now works in besides the session's.
@@ -150,9 +154,14 @@ const FAILS_BY: &str = "--console";
 const SIGNED_IN_FILE: &str = ".stand-in-signed-in";
 const SIGNING_IN_FILE: &str = ".stand-in-signing-in";
 const SIGN_IN_WAITS: &str = "STAND_IN_SIGN_IN_WAITS";
-/// The way of signing in the stand-in has alone, and of its two, the one it takes.
+/// The way of signing in the stand-in has alone, and of its several, those it takes: the second
+/// by a page and a code.
 const ONLY_WAY: &str = "stand-in.example";
 const TAKEN_WAY: &str = "chat-gpt";
+const CODE_WAY: &str = "chat-gpt-device-code";
+/// The number of its request that sends the person to the page, and how long they take there.
+const SENDS_TO_PAGE: u64 = 903;
+const SIGNS_IN_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The ways of signing in the stand-in has.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -160,8 +169,9 @@ enum Ways {
     #[default]
     None,
     One,
-    /// Two, as Codex's adapter has: its ChatGPT sign-in and an API key.
-    Two,
+    /// Several, as Codex's adapter has: its ChatGPT sign-in, an API key, and the first by a page
+    /// and a code, listed only to an app that shows a page.
+    Several,
     /// Two that are its own program to run, as Claude's adapter has, listed only to an app
     /// that runs one.
     Program,
@@ -173,17 +183,17 @@ impl Ways {
     fn asked(set: Option<&str>) -> (Self, bool) {
         match set {
             None => (Self::None, false),
-            Some(SIGNED_IN) => (Self::Two, false),
+            Some(SIGNED_IN) => (Self::Several, false),
             // It opens conversations signed out: only what is said in one is refused.
             Some(BY_PROGRAM) => (Self::Program, false),
-            Some(SEVERAL) => (Self::Two, true),
+            Some(SEVERAL) => (Self::Several, true),
             Some(_) => (Self::One, true),
         }
     }
 
     /// The ways as the agent lists them to an app that `runs` a program to sign in, or
-    /// does not.
-    fn listed(self, runs: bool) -> Value {
+    /// does not, and that `shows` a page, or does not.
+    fn listed(self, runs: bool, shows: bool) -> Value {
         match self {
             Self::None => json!([]),
             Self::Program if !runs => json!([]),
@@ -199,12 +209,20 @@ impl Ways {
             ]),
             Self::One => json!([{ "id": ONLY_WAY, "name": "Stand-in",
                 "description": "Sign in with Stand-in" }]),
-            Self::Two => json!([
-                { "id": TAKEN_WAY, "name": "ChatGPT",
-                  "description": "Use ChatGPT to authenticate" },
-                { "id": "api-key", "name": "API Key",
-                  "description": "Use an API key to authenticate" },
-            ]),
+            Self::Several => {
+                let mut ways = vec![
+                    json!({ "id": TAKEN_WAY, "name": "ChatGPT",
+                        "description": "Use ChatGPT to authenticate" }),
+                    json!({ "id": "api-key", "name": "API Key",
+                        "description": "Use an API key to authenticate" }),
+                ];
+                if shows {
+                    ways.push(json!({ "id": CODE_WAY, "name": "ChatGPT (device code)",
+                        "description": "Sign in to ChatGPT by opening a verification page and \
+                            entering a one-time code" }));
+                }
+                Value::Array(ways)
+            }
         }
     }
 }
@@ -279,6 +297,7 @@ fn main() {
         signed_out,
         signed_out_in: Vec::new(),
         ways,
+        signs_in: None,
         opened: 0,
         folders: Vec::new(),
         remembers: Vec::new(),
@@ -543,7 +562,11 @@ impl Agent {
             Some("initialize") => {
                 self.shows = Shows::of(params);
                 let runs = params.pointer("/clientCapabilities/auth/terminal");
-                answer(&id, hello(self.ways, runs == Some(&json!(true))));
+                let shows = params.pointer("/clientCapabilities/elicitation/url");
+                let ways = self
+                    .ways
+                    .listed(runs == Some(&json!(true)), shows.is_some());
+                answer(&id, hello(ways));
             }
             Some("authenticate") => self.sign_in(&id, params),
             Some("logout") => {
@@ -620,9 +643,23 @@ impl Agent {
     /// Signs in by the way `params` names, when it is one the stand-in takes.
     fn sign_in(&mut self, id: &Value, params: &Value) {
         let way = params["methodId"].as_str();
+        if way == Some(CODE_WAY) {
+            self.signs_in = Some(id.clone());
+            return say(
+                &json!({ "jsonrpc": "2.0", "id": SENDS_TO_PAGE, "method": "elicitation/create",
+                "params": { "mode": "url", "requestId": id, "elicitationId": "stand-in-page",
+                    "url": "https://stand-in.example/device",
+                    "message": "Sign in to ChatGPT and enter this code: AB12-CD345" } }),
+            );
+        }
         if !matches!(way, Some(ONLY_WAY | TAKEN_WAY)) {
             return refuse(id, -32000, "Sign-in did not complete");
         }
+        self.signed_in(id);
+    }
+
+    /// The person signed in, as the request `id` asked.
+    fn signed_in(&mut self, id: &Value) {
         self.signed_out = false;
         answer(id, json!({}));
         account(true);
@@ -858,6 +895,13 @@ impl Agent {
     fn answered(&mut self, message: &Value) {
         if message["id"] == AGENT_ASKS {
             return agent_answered(message);
+        }
+        if let Some(id) = self.signs_in.take_if(|_| message["id"] == SENDS_TO_PAGE) {
+            if message["result"]["action"] != "accept" {
+                return refuse(&id, -32000, "Sign-in did not complete");
+            }
+            std::thread::sleep(SIGNS_IN_AFTER);
+            return self.signed_in(&id);
         }
         match self.waits {
             Some((_, Waits::Leave)) => {}
@@ -1329,14 +1373,14 @@ fn folders(params: &Value) -> Vec<String> {
         .collect()
 }
 
-fn hello(ways: Ways, runs: bool) -> Value {
+fn hello(ways: Value) -> Value {
     json!({
         "protocolVersion": 1,
         "agentCapabilities": { "loadSession": true, "promptCapabilities": { "image": true },
             "auth": { "logout": {}, "status": {} },
             "sessionCapabilities": { "list": {}, "close": {}, "additionalDirectories": {} } },
         "agentInfo": { "name": "stand-in", "title": "Stand-in", "version": "1.0.0" },
-        "authMethods": ways.listed(runs),
+        "authMethods": ways,
         "_meta": { "steering": { "supported": true } },
     })
 }

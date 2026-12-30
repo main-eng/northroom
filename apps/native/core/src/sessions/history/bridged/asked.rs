@@ -1,11 +1,14 @@
 //! What an agent asks of the person, read from its requests: leave for something, with the
-//! choices it gives, and questions, from the form it sends for them (a JSON Schema whose
-//! properties are the questions).
+//! choices it gives, questions, from the form it sends for them (a JSON Schema whose
+//! properties are the questions), and that they go to a page on the web.
 
 use super::{agents, list_at, one_line, step_of, steps, text_at};
-use crate::sessions::history::{said, Ask, Choice, Held, Pick, Question, Takes, Typed, Wants};
+use crate::sessions::history::{
+    said, Ask, Choice, Held, Part, Pick, Question, Takes, Typed, Wants,
+};
 use crate::sessions::shortened;
 use crate::strings;
+use northroom_bridge::client::{WENT, WILL_NOT_GO};
 use serde_json::{Map, Value};
 
 /// The request an agent asks questions by.
@@ -60,14 +63,81 @@ pub(super) fn leave(got: &Value, held: &mut Held) {
     held.live.revision += 1;
 }
 
-/// The agent asks questions, as a form. One that sends the person to an address instead is
-/// not taken, and the bridge has refused it.
+/// The letters Markdown reads as marks within a line.
+const MARKS: &str = "\\`*_~[]";
+
+/// The page the agent sends the person to, as the bridge notes it (`page`): what the agent says of
+/// it, such as a code to type there, over its address as a link, whole, so that they read where
+/// it goes. It is what the agent says, so it shows on every device a conversation does, and the
+/// link opens on the one it is pressed on.
+pub(super) fn page(page: &Value, held: &mut Held) {
+    let Some(url) = text_at(page, "/url") else {
+        return;
+    };
+    // Markdown would end the link at one of these.
+    let mut to = String::with_capacity(url.len());
+    for letter in url.chars() {
+        match letter {
+            '(' | ')' | '[' | ']' | '<' | '>' | '\\' => {
+                to.push_str(&format!("%{:02X}", letter as u32))
+            }
+            _ => to.push(letter),
+        }
+    }
+    let about = as_written(&one_line(text_at(page, "/about").unwrap_or("")));
+    let text = format!("{about}\n\n[{}]({to})", as_written(&to));
+    held.log.parts.push(Part::Said {
+        text: text.trim_start().to_owned(),
+    });
+    // What the agent says next is a part of its own.
+    held.log.parted = true;
+}
+
+/// `text` as Markdown that shows it as it is.
+fn as_written(text: &str) -> String {
+    let mut written = String::with_capacity(text.len());
+    for letter in text.chars() {
+        if MARKS.contains(letter) {
+            written.push('\\');
+        }
+        written.push(letter);
+    }
+    written
+}
+
+/// Whether the person will go to the page the agent sends them to (`page`), which it waits to
+/// know. One it sends them to as they sign in is not asked about: they picked that way.
+fn whether_they_go(request: &Value, got: &Value, held: &mut Held) {
+    if text_at(got, "/params/sessionId").is_none() {
+        return;
+    }
+    let language = crate::ffi::interface_language();
+    let choice = |id: &str, key, allows_once| Choice {
+        id: id.to_owned(),
+        name: strings::text(language, key).to_owned(),
+        allows_once,
+    };
+    let by = agents::asker(got, held);
+    held.live.asks.push(Ask {
+        request: request.clone(),
+        title: step_of(text_at(got, "/params/message").unwrap_or("")),
+        wants: Wants::Leave(vec![
+            choice(WENT, strings::key::SESSIONS_AGENT_WENT_TO_PAGE, true),
+            choice(WILL_NOT_GO, strings::key::ACCOUNT_CANCEL, false),
+        ]),
+        step: None,
+        by,
+    });
+    held.live.revision += 1;
+}
+
+/// The agent asks questions, as a form, or sends the person to a page instead.
 pub(super) fn questions(got: &Value, held: &mut Held) {
     let Some(request) = got.get("id") else {
         return;
     };
     if text_at(got, "/params/mode") == Some("url") {
-        return;
+        return whether_they_go(request, got, held);
     }
     let about = text_at(got, "/params/message").unwrap_or("");
     let fields = got.pointer("/params/requestedSchema/properties");

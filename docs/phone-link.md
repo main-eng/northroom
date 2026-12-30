@@ -994,6 +994,12 @@ decline it.
   neither (`{}`). An answer the computer's list could not give, an answer to another offer, or
   both `choice` and `answers` is refused, with `ok:false`, and the agent is told nothing.
 
+  An agent the person has to sign in to is asked about the same way: one question whose `picks`
+  are the ways that can be finished on any device, such as a page and a code to type in it. The
+  page's address then comes in the conversation, as a link in what the agent says. Where the
+  agent has only ways that open a browser on the computer, `asked` is left out and the session
+  still needs the person: say to answer on the computer.
+
 - `{"type":"upload","token":"…","name":"notes.md","from":0,"data":"…","last":true}`
   sends base64 data in order from byte zero. Send one file per connection at a time, up to
   1 MiB per piece before encoding and 20 MiB in all. Intermediate receipts return an empty

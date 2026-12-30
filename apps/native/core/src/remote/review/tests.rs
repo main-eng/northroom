@@ -1,6 +1,6 @@
 use super::*;
 use crate::remote::protocol::Answered;
-use crate::sessions::history::{Pick, Typed};
+use crate::sessions::history::{Pick, Typed, Way};
 use serde_json::json;
 
 fn choice(id: &str, name: &str, allows_once: bool) -> Choice {
@@ -278,4 +278,62 @@ fn a_phone_answers_the_agent_s_questions_together_as_the_list_here_sends_them() 
     let offer = Offer::new("A", "log", 3, &theirs, String::new()).unwrap();
     let token = offer.shown.token.clone();
     assert!(offer.answer(&token, &answers).is_some());
+}
+
+#[test]
+fn a_phone_is_offered_the_ways_of_signing_in_that_it_can_finish_and_no_other() {
+    // It said "Answer this question on your computer" whatever the agent, so a person with only
+    // their phone could not begin with Codex (2026-12-30).
+    let way = |id: &str, anywhere: bool| Way {
+        id: id.into(),
+        name: id.to_uppercase(),
+        about: "How".into(),
+        anywhere,
+    };
+    let ask = |ways: Vec<Way>| Ask {
+        request: json!({ "sign-in": {} }),
+        title: "Sign in".into(),
+        step: None,
+        by: None,
+        wants: Wants::SignIn(ways),
+    };
+    let codex = ask(vec![
+        way("key", false),
+        way("browser", false),
+        way("code", true),
+    ]);
+    let offer = || Offer::new("A", "log", 1, &codex, String::new()).unwrap();
+    let shown = offer().shown;
+    let Shown::Questions(questions) = &shown.wants else {
+        panic!("{:?}", shown.wants);
+    };
+    let [question] = questions.as_slice() else {
+        panic!("{questions:?}");
+    };
+    assert_eq!((question.text.as_str(), question.words), ("Sign in", None));
+    assert_eq!(question.picks.len(), 1);
+    assert_eq!(question.picks[0].name, "CODE");
+    let given = |picks: &[usize]| {
+        Given::Answers(vec![Answered {
+            picks: picks.to_vec(),
+            words: None,
+        }])
+    };
+    // The answer is the way shown there, not the first the agent lists.
+    assert_eq!(
+        offer().answer(&shown.token, &given(&[0])),
+        Some(Order::SignIn("code".into()))
+    );
+    for other in [
+        given(&[1]),
+        given(&[]),
+        Given::Choice(0),
+        Given::Answers(vec![]),
+    ] {
+        assert_eq!(offer().answer(&shown.token, &other), None);
+    }
+    assert_eq!(offer().answer("another", &given(&[0])), None);
+    // With none it can finish it is shown nothing to press, and says to answer on the computer.
+    let claude = ask(vec![way("browser", false)]);
+    assert!(Offer::new("A", "log", 1, &claude, String::new()).is_none());
 }

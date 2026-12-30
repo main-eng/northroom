@@ -22,7 +22,7 @@ const LOOKS_EVERY: Duration = Duration::from_millis(100);
 const LAST_WORDS: Duration = Duration::from_secs(2);
 /// What went wrong when the program says nothing of what did, and when the person stopped it.
 const UNFINISHED: &str = "The sign-in did not finish.";
-const STOPPED: &str = "The sign-in was stopped.";
+pub(crate) const STOPPED: &str = "The sign-in was stopped.";
 /// The most letters of what it said last that are passed on.
 const SAID_MOST_CHARS: usize = 300;
 /// The most of a line that is read as one: a longer one, as of a program that ends none, is

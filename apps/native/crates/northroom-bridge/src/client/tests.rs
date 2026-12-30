@@ -62,15 +62,15 @@ fn a_conversation_begins_with_what_the_bridge_is_and_opens_anew() {
     assert_eq!(hello["method"], "initialize");
     assert_eq!(hello["params"]["protocolVersion"], 1);
     // None of the protocol's services that act for the agent is offered: only questions,
-    // as a form, the agents it starts shown each in a session of its own, what it would
-    // send only to an app that shows it, the places a conversation goes back to, and a
-    // sign-in that is the agent's own program to run, which Claude's adapter lists its ways
-    // of to no app that does not say it runs one.
+    // as a form, a page to send the person to, the agents it starts shown each in a session
+    // of its own, what it would send only to an app that shows it, the places a conversation
+    // goes back to, and a sign-in that is the agent's own program to run, which Claude's
+    // adapter lists its ways of to no app that does not say it runs one.
     assert_eq!(
         hello["params"]["clientCapabilities"],
         json!({
             "auth": { "terminal": true },
-            "elicitation": { "form": {} },
+            "elicitation": { "form": {}, "url": {} },
             "subagents": {},
             "plan": {},
             "session": {
@@ -469,20 +469,68 @@ fn the_agent_asks_questions_and_is_given_the_answers() {
     let outs = client.told(&none);
     assert_eq!(sent(&outs[..1])["result"], json!({ "action": "decline" }));
 
-    // Stopped, they are answered as not answered; an address to go to is not taken.
+    // Stopped, they are answered as not answered.
     client.heard(&questions(53));
     let outs = client.told(&Order::Stop);
     let [Out::Send(_), Out::Send(unanswered)] = outs.as_slice() else {
         panic!("{outs:?}");
     };
     assert_eq!(unanswered["result"], json!({ "action": "cancel" }));
-    let address = wire::request(
-        54,
+}
+
+/// The agent sends the person to the page at `url`, in its conversation.
+fn sends_to(id: u64, url: &str) -> Value {
+    wire::request(
+        id,
         "elicitation/create",
-        json!({ "mode": "url", "url": "https://sign-in.example", "message": "Sign in" }),
-    );
-    let outs = client.heard(&address);
-    assert_eq!(sent(&outs)["error"]["code"], -32602);
+        json!({ "sessionId": "theirs", "mode": "url", "url": url, "elicitationId": "e1",
+            "message": "Authenticate with MCP server mail" }),
+    )
+}
+
+#[test]
+fn a_page_the_agent_sends_the_person_to_is_shown_and_it_is_told_whether_they_went() {
+    let mut client = open();
+    client.say(words("Read my mail"));
+    for (id, option, action) in [
+        (61, Some(WENT), "accept"),
+        (62, Some(WILL_NOT_GO), "decline"),
+        (63, None, "cancel"),
+    ] {
+        let outs = client.heard(&sends_to(id, "https://mail.example/sign-in"));
+        let [Out::Note(note), Out::Report(asks), Out::Report(needs)] = outs.as_slice() else {
+            panic!("{outs:?}");
+        };
+        assert_eq!(
+            note,
+            &json!({ "page": { "url": "https://mail.example/sign-in",
+                "about": "Authenticate with MCP server mail" } })
+        );
+        assert_eq!(asks, "question=Authenticate with MCP server mail");
+        assert_eq!(needs, "activity=needs-you");
+        let picked = Order::Answer {
+            request: json!(id),
+            option: option.map(str::to_owned),
+        };
+        let outs = client.told(&picked);
+        assert_eq!(sent(&outs[..1])["result"], json!({ "action": action }));
+        assert!(client.told(&picked).is_empty(), "answered once");
+    }
+    // The person may stop it, and is sent to no page but the web's.
+    client.heard(&sends_to(64, "https://mail.example"));
+    let outs = client.told(&Order::Stop);
+    let [Out::Send(_), Out::Send(unanswered)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(unanswered["result"], json!({ "action": "cancel" }));
+    for other in [
+        "http://mail.example",
+        "file:///etc/passwd",
+        "https://a.example/ b",
+    ] {
+        let outs = client.heard(&sends_to(65, other));
+        assert_eq!(sent(&outs)["error"]["code"], -32602, "{other}");
+    }
 }
 
 #[test]
@@ -1042,8 +1090,8 @@ fn the_person_picks_among_several_ways_of_signing_in_and_the_conversation_opens(
     assert_eq!(
         note["sign-in"]["ways"],
         json!([
-            { "id": "chatgpt", "name": "ChatGPT", "about": "Use ChatGPT to authenticate" },
-            { "id": "key", "name": "API Key", "about": "" },
+            { "id": "chatgpt", "name": "ChatGPT", "about": "Use ChatGPT to authenticate", "anywhere": false },
+            { "id": "key", "name": "API Key", "about": "", "anywhere": false },
         ])
     );
     assert!(!client.failed());
@@ -1064,6 +1112,73 @@ fn the_person_picks_among_several_ways_of_signing_in_and_the_conversation_opens(
     assert_eq!(sent(&again)["params"]["sessionId"], "earlier");
     // No sign-in is wanted any more.
     assert_eq!(client.told(&Order::SignIn("key".to_owned())), []);
+}
+
+#[test]
+fn a_sign_in_by_a_page_and_a_code_shows_them_and_can_be_stopped() {
+    // As Codex's adapter (2.18.0) lists its ways to an app that shows a page.
+    let (mut client, outs) = not_signed_in(
+        json!([
+            { "id": "chat-gpt", "name": "ChatGPT" },
+            { "id": "chat-gpt-device-code", "name": "ChatGPT (device code)" },
+        ]),
+        None,
+    );
+    let Some(Out::Note(note)) = outs.first() else {
+        panic!("{outs:?}");
+    };
+    let anywhere = |way: usize| note["sign-in"]["ways"][way]["anywhere"].clone();
+    assert_eq!((anywhere(0), anywhere(1)), (json!(false), json!(true)));
+
+    let by_code = Order::SignIn("chat-gpt-device-code".to_owned());
+    let outs = client.told(&by_code);
+    let Some(Out::Send(asked)) = outs.get(1) else {
+        panic!("{outs:?}");
+    };
+    let asked = asked.clone();
+    let sends = |of: &Value| {
+        wire::request(
+            0,
+            "elicitation/create",
+            json!({ "mode": "url", "requestId": of["id"], "elicitationId": "e1",
+                "url": "https://auth.example/device", "message": "Enter this code: AB-12" }),
+        )
+    };
+    // They picked it, so the agent is told at once that they go, and they are asked nothing.
+    let outs = client.heard(&sends(&asked));
+    let [Out::Note(page), Out::Send(goes)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(page["page"]["url"], "https://auth.example/device");
+    assert_eq!(page["page"]["about"], "Enter this code: AB-12");
+    assert_eq!(goes["result"], json!({ "action": "accept" }));
+
+    // Stopped, the agent takes its request back, and the ways are listed again.
+    let outs = client.told(&Order::Stop);
+    let [Out::Send(stops)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(stops["method"], WITHDRAWN);
+    assert_eq!(stops["params"]["requestId"], asked["id"]);
+    let cancelled = json!({ "jsonrpc": "2.0", "id": asked["id"],
+        "error": { "code": -32800, "message": "Request cancelled" } });
+    let outs = client.heard(&cancelled);
+    let Some(Out::Note(said)) = outs.first() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(said["error"]["text"], "The sign-in was stopped.");
+    assert_eq!(ways_listed(&outs).len(), 2);
+    assert!(!client.failed());
+
+    // Picked again and signed in, the conversation opens.
+    let outs = client.told(&by_code);
+    let Some(Out::Send(asked)) = outs.get(1) else {
+        panic!("{outs:?}");
+    };
+    let asked = asked.clone();
+    client.heard(&sends(&asked));
+    let outs = client.heard(&answer(&asked, json!({})));
+    assert_eq!(sent(&outs)["method"], "session/new");
 }
 
 #[test]

@@ -348,6 +348,9 @@ pub struct Way {
     pub name: String,
     /// What the agent says of it, when it says anything.
     pub about: String,
+    /// It can be finished on any device. Any other opens a browser on the computer the agent
+    /// runs on.
+    pub anywhere: bool,
 }
 
 /// What the agent waits on the person for.

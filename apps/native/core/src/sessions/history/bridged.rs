@@ -620,7 +620,7 @@ fn in_mode(mode: Option<&str>, held: &mut Held) {
 /// and what failed. A place the agent can go back to is kept with what was said there
 /// (`back::noted`). That the person cleared the conversation, or took up an earlier one, puts
 /// the one shown by (`leave`). The ways of signing in it lists are asked of the person
-/// (`account::asked`).
+/// (`account::asked`), and a page the agent sends them to is shown (`asked::page`).
 fn noted(note: &Value, held: &mut Held) {
     // Its agent went with a bridge that ended, as one that begins has a new one.
     if let Some(opened) = note.get("opened") {
@@ -632,6 +632,9 @@ fn noted(note: &Value, held: &mut Held) {
     }
     if let Some(ways) = note.pointer("/sign-in/ways") {
         return account::asked(note, ways, held);
+    }
+    if let Some(page) = note.get("page") {
+        return asked::page(page, held);
     }
     if let Some(place) = note.get("back") {
         return back::noted(place, &mut held.log);

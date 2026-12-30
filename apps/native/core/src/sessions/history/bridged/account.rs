@@ -25,6 +25,7 @@ pub(super) fn asked(note: &Value, ways: &Value, held: &mut Held) {
             id: text_at(way, "/id")?.to_owned(),
             name: text_at(way, "/name")?.to_owned(),
             about: text_at(way, "/about").unwrap_or("").to_owned(),
+            anywhere: way.get("anywhere") == Some(&Value::Bool(true)),
         })
     };
     let ways: Vec<Way> = ways

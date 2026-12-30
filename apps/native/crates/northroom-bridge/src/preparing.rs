@@ -323,8 +323,14 @@ impl Preparing {
         }
     }
 
-    /// Takes a `note` of the client's: what went wrong, or that it waits on a sign-in.
+    /// Takes a `note` of the client's: what went wrong, that it waits on a sign-in, or the page
+    /// the person signs in at, for an agent that opens no browser itself.
     fn noted(&mut self, note: &Value, says: &mut Says) {
+        if let Some(page) = note.get("page") {
+            let of_page = |name: &str| page[name].as_str().unwrap_or_default();
+            let said = format!("{} {}", of_page("about"), of_page("url"));
+            says.say(Stands::SigningIn { said: Some(said) });
+        }
         if let Some(text) = note.pointer("/error/text").and_then(Value::as_str) {
             self.why = Some(text.to_owned());
         }

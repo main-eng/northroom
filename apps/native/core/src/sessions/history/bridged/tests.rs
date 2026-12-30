@@ -1216,10 +1216,63 @@ fn a_form_of_any_fields_is_questions_and_one_alone_is_asked_by_what_the_form_say
     assert_eq!(takes(0), Some(Takes::Words));
     assert_eq!(takes(1), Some(Takes::Whole));
     assert_eq!(several[2].picks[1].name, "M");
-    // A form that sends the person to an address asks nothing here.
+}
+
+#[test]
+fn a_page_the_agent_sends_the_person_to_is_a_link_and_asked_about_but_for_a_sign_in() {
     let (folder, mut log) = kept();
-    log.got(&json!({ "id": 8, "method": "elicitation/create",
-        "params": { "mode": "url", "url": "https://x.example", "message": "Sign in" } }));
+    let sends = |id: u64, of: Value| {
+        let mut params = json!({ "mode": "url", "url": "https://x.example/a_(b)",
+            "message": "Enter this code: *AB-12*" });
+        params
+            .as_object_mut()
+            .expect("params")
+            .extend(of.as_object().expect("of").clone());
+        json!({ "id": id, "method": "elicitation/create", "params": params })
+    };
+    let page = json!({ "page": { "url": "https://x.example/a_(b)",
+        "about": "Enter this code: *AB-12*" } });
+    // As they sign in, the page is shown and nothing is asked: they picked that way.
+    log.got(&sends(8, json!({ "requestId": 2 })));
+    log.note(&page);
+    log.sent(&json!({ "id": 8, "result": { "action": "accept" } }));
+    let read = reading(&folder);
+    assert!(read.live().asks.is_empty());
+    // What the agent says shows as it wrote it, and the link leads where it says.
+    let said = Part::Said {
+        text: "Enter this code: \\*AB-12\\*\n\n\
+               [https://x.example/a\\_%28b%29](https://x.example/a_%28b%29)"
+            .to_owned(),
+    };
+    assert_eq!(read.parts(), std::slice::from_ref(&said));
+    let shown =
+        crate::page::inline::parse("[https://x.example/a\\_%28b%29](https://x.example/a_%28b%29)");
+    let address = "https://x.example/a_%28b%29";
+    assert_eq!(
+        shown
+            .iter()
+            .map(|part| part.text.as_str())
+            .collect::<String>(),
+        address
+    );
+    assert!(shown
+        .iter()
+        .all(|part| part.link.as_ref().is_some_and(|link| link.href == address)));
+
+    // In the conversation, the agent waits to know whether they went.
+    log.got(&sends(9, json!({ "sessionId": "theirs" })));
+    log.note(&page);
+    let read = reading(&folder);
+    let [ask] = read.live().asks.as_slice() else {
+        panic!("{:?}", read.live().asks);
+    };
+    let Wants::Leave(choices) = &ask.wants else {
+        panic!("{:?}", ask.wants);
+    };
+    let named: Vec<&str> = choices.iter().map(|choice| choice.name.as_str()).collect();
+    assert_eq!(named, ["I’ve opened the page", "Cancel"]);
+    assert_eq!(read.parts(), [said.clone(), said]);
+    log.sent(&json!({ "id": 9, "result": { "action": "accept" } }));
     assert!(reading(&folder).live().asks.is_empty());
 }
 
@@ -2034,7 +2087,7 @@ fn the_ways_of_signing_in_the_bridge_lists_are_asked_of_the_person_until_one_is_
     let (folder, mut log) = kept();
     let listed = json!({ "sign-in": { "ways": [
         { "id": "chat-gpt", "name": "ChatGPT", "about": "Use ChatGPT to authenticate" },
-        { "id": "api-key", "name": "API Key", "about": "" },
+        { "id": "by-code", "name": "Code", "about": "", "anywhere": true },
         { "name": "No id" },
     ] } });
     log.note(&listed);
@@ -2042,17 +2095,18 @@ fn the_ways_of_signing_in_the_bridge_lists_are_asked_of_the_person_until_one_is_
     let [ask] = read.live().asks.as_slice() else {
         panic!("{:?}", read.live().asks);
     };
-    let way = |id: &str, name: &str, about: &str| Way {
+    let way = |id: &str, name: &str, about: &str, anywhere: bool| Way {
         id: id.to_owned(),
         name: name.to_owned(),
         about: about.to_owned(),
+        anywhere,
     };
     assert_eq!(ask.title, "Sign in");
     assert_eq!(
         ask.wants,
         Wants::SignIn(vec![
-            way("chat-gpt", "ChatGPT", "Use ChatGPT to authenticate"),
-            way("api-key", "API Key", ""),
+            way("chat-gpt", "ChatGPT", "Use ChatGPT to authenticate", false),
+            way("by-code", "Code", "", true),
         ])
     );
     // Asked by the bridge, it is no request of the agent's: no answer to one settles it.

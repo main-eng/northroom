@@ -6,12 +6,13 @@
 //! A device is shown what the list over the message box shows (ADR-0020): every choice the
 //! agent gives with a request for leave, in the order listed there, or its questions with the
 //! answers each offers (`asked`); and its answer becomes the order a press there gives, so the
-//! agent is answered as if the person had pressed it on this computer. A device from before is
-//! shown a grant for this once and a rejection alone (`review`, answered with `decide`).
+//! agent is answered as if the person had pressed it on this computer. Of the ways of signing in
+//! to an agent it is shown those that can be finished on it, as a question. A device from before
+//! is shown a grant for this once and a rejection alone (`review`, answered with `decide`).
 
 use crate::remote::protocol::Given;
 use crate::sessions::conversation::{commands, questions};
-use crate::sessions::history::{Ask, Choice, Question, Reading, Takes, Wants};
+use crate::sessions::history::{Ask, Choice, Question, Reading, Takes, Wants, Way};
 use crate::strings;
 use crate::Relock;
 use northroom_bridge::order::Order;
@@ -180,6 +181,8 @@ enum Answers {
     /// The option each choice shown picks, in the order shown; `None` picks none.
     Choices(Vec<Option<String>>),
     Questions(Vec<Question>),
+    /// The way of signing in each answer to the one question is, in the order shown.
+    SignIn(Vec<String>),
 }
 
 impl Offer {
@@ -199,8 +202,11 @@ impl Offer {
                 let shown = Shown::Questions(asked.iter().map(shown_question).collect());
                 (String::new(), shown, Answers::Questions(asked.clone()))
             }
-            // Signing in is done at the computer, where the agent opens its page for it.
-            Wants::SignIn(_) => return None,
+            Wants::SignIn(ways) => {
+                let (shown, ways) = signing_in(&ask.title, ways)?;
+                let shown = Shown::Questions(vec![shown]);
+                (String::new(), shown, Answers::SignIn(ways))
+            }
         };
         let title: String = ask.title.chars().take(TITLE_MOST_CHARS).collect();
         let key = (
@@ -248,8 +254,15 @@ impl Offer {
                     content: Some(content),
                 })
             }
+            (Answers::SignIn(ways), Given::Answers(answers)) => {
+                let [answer] = answers.as_slice() else {
+                    return None;
+                };
+                let way = ways.into_iter().nth(*answer.picks.first()?)?;
+                Some(Order::SignIn(way))
+            }
             (Answers::Choices(_), Given::Answers(_))
-            | (Answers::Questions(_), Given::Choice(_)) => None,
+            | (Answers::Questions(_) | Answers::SignIn(_), Given::Choice(_)) => None,
         }
     }
 }
@@ -270,6 +283,27 @@ fn leave(choices: &[Choice], complete: bool) -> Vec<(ShownChoice, Option<String>
         .chain(choices.iter().map(|choice| Some(choice.id.clone())));
     let names = commands::choices(choices).into_iter().map(|row| row.name);
     names.map(named).zip(options).collect()
+}
+
+/// The question a device is asked for the `ways` of signing in to an agent, with the way each
+/// answer is: those that can be finished on it. Any other opens its page on this computer, so with
+/// no way but those the device is shown nothing to press, and says to answer here.
+fn signing_in(title: &str, ways: &[Way]) -> Option<(ShownQuestion, Vec<String>)> {
+    let anywhere = || ways.iter().filter(|way| way.anywhere);
+    let picks: Vec<ShownPick> = anywhere()
+        .map(|way| ShownPick {
+            name: way.name.clone(),
+            about: way.about.clone(),
+        })
+        .collect();
+    let question = ShownQuestion {
+        text: title.to_owned(),
+        picks,
+        many: false,
+        words: None,
+    };
+    let ways: Vec<String> = anywhere().map(|way| way.id.clone()).collect();
+    (!ways.is_empty()).then_some((question, ways))
 }
 
 fn shown_question(question: &Question) -> ShownQuestion {

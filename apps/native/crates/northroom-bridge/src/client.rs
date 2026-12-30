@@ -5,7 +5,8 @@
 //! The bridge offers the agent none of the protocol's services that act for it (reading and
 //! writing files, running terminals): the agent does its work with its own tools, as it does
 //! in its own program. What it wants of the person it asks through the protocol: leave for
-//! something, by the choices it gives, and answers to questions, as a form filled in.
+//! something, by the choices it gives, answers to questions, as a form filled in, and that
+//! they go to a page on the web (`Client::sent_to`).
 //!
 //! It says the app shows what agents send only to an app that says so, all of which the log
 //! keeps for the app to read: its plans (a list of what it is to do, or a plan written out),
@@ -31,6 +32,7 @@
 use crate::attach;
 use crate::next::{self, Change, Picked};
 use crate::order::Order;
+use crate::sign_in;
 use crate::wire::{self, Heard};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
@@ -40,8 +42,9 @@ const VERSION: u64 = 1;
 /// The most characters reported of what the agent said as its turn ended, and of one line.
 const SAID_MOST_CHARS: usize = 1200;
 const LINE_MOST_CHARS: usize = 200;
-/// The notice by which an agent takes back a request it made, which agents send for a request
-/// for leave that something else settled (JSON-RPC's own, not the protocol's).
+/// The notice by which a request is taken back, which agents send for a request for leave that
+/// something else settled, and the bridge for a sign-in the person stopped (JSON-RPC's own, not
+/// the protocol's).
 pub const WITHDRAWN: &str = "$/cancel_request";
 /// What failed when an agent says nothing of what did.
 const FAILED: &str = "The agent failed.";
@@ -57,6 +60,9 @@ const ADDS_AT: &str = "/agentCapabilities/sessionCapabilities/additionalDirector
 const SIGNS_OUT_AT: &str = "/agentCapabilities/auth/logout";
 /// What a session asks while the person is to pick a way of signing in.
 const SIGN_IN: &str = "Sign in";
+/// The person's answers to an agent that sends them to a page: they went there, or will not.
+pub const WENT: &str = "accept";
+pub const WILL_NOT_GO: &str = "decline";
 /// The request that has the agent go back to a place it named, and the update it names one by.
 const GO_BACK: &str = "session/rewind";
 const PLACE: &str = "cursor_update";
@@ -110,6 +116,8 @@ enum Wants {
     Leave,
     /// Answers to its questions.
     Answers,
+    /// Going to a page on the web.
+    Page,
 }
 
 /// An agent the agent started, as it last said how it stands.
@@ -171,6 +179,9 @@ struct Way {
     /// It is a key the person sets where the agent starts (the protocol's `env_var`, and Codex's
     /// `KEY`), and not a sign-in to press.
     by_key: bool,
+    /// It can be finished on any device, by a page and a code (`BY_CODE`). Any other opens a
+    /// browser on the computer the agent runs on, and is finished there.
+    anywhere: bool,
 }
 
 /// What a sign-in is for.
@@ -343,14 +354,15 @@ impl Client {
         };
         let hello = json!({
             "protocolVersion": VERSION,
-            // Questions are taken as a form; an address to go to is not. The agents an agent
-            // starts are shown, each in a session of its own. The places a conversation can
-            // go back to are taken, and it is asked to (`back`). A way of signing in that is
-            // the agent's own program to run is taken, and run (`Out::SignIn`): Claude's
-            // adapter lists its ways to no app that does not say so.
+            // Questions are taken as a form, and a page to send the person to is shown: Codex's
+            // adapter lists the sign-in that can be finished on a phone (`BY_CODE`) to no app
+            // that does not say so. The agents an agent starts are shown, each in a session of
+            // its own. The places a conversation can go back to are taken, and it is asked to
+            // (`back`). A way of signing in that is the agent's own program to run is taken, and
+            // run (`Out::SignIn`): Claude's adapter lists its ways to no app that does not say so.
             "clientCapabilities": {
                 "auth": { "terminal": true },
-                "elicitation": { "form": {} },
+                "elicitation": { "form": {}, "url": {} },
                 "subagents": {},
                 "plan": {},
                 "session": {
@@ -506,6 +518,9 @@ impl Client {
             // Those are the bridge's to do (`run`, `desk`, `voice`).
             Order::Say { .. } | Order::Done { .. } | Order::Call { .. } | Order::HangUp(_) => {
                 Vec::new()
+            }
+            Order::Answer { request, option } if self.sends_to_page(request) => {
+                self.answer(request, Wants::Page, went(option.as_deref()))
             }
             Order::Answer { request, option } => {
                 self.answer(request, Wants::Leave, outcome(option.as_deref()))
@@ -834,7 +849,14 @@ impl Client {
         let ways: Vec<Value> = self
             .ways
             .iter()
-            .map(|way| json!({ "id": way.id, "name": way.name, "about": way.about }))
+            .map(|way| {
+                json!({
+                    "id": way.id,
+                    "name": way.name,
+                    "about": way.about,
+                    "anywhere": way.anywhere,
+                })
+            })
             .collect();
         vec![
             Out::Note(json!({ "sign-in": { "ways": ways } })),
@@ -945,15 +967,21 @@ impl Client {
     /// The agent answered the sign-in, or its program that signs the person in ended
     /// (`by_program`). Signed in to, the conversation is opened as it was being opened, goes
     /// on where the person signed out, or is said in again what it would not take. Refused, the person picks again
-    /// where they picked; a way that was the bridge's to try has failed the conversation.
+    /// where they picked, and so they do when they stopped it (`stop`); a way that was the
+    /// bridge's to try has failed the conversation.
     fn signed_in(&mut self, answer: Result<&Value, &Value>, by_program: bool) -> Vec<Out> {
         let was_for = self.signs_in.take();
+        let stopped = answer.err().is_some_and(wire::is_cancelled);
+        let said = json!({ "message": sign_in::STOPPED });
+        let answer = answer.map_err(|error| if stopped { &said } else { error });
         match (answer, was_for) {
             (Ok(_), Some(SignsIn::Again)) => vec![Out::Report("activity=idle".to_owned())],
             (Ok(_), Some(SignsIn::ToSay)) => self.say_again(by_program),
             (Ok(_), Some(SignsIn::ToOpen(way))) => vec![self.open(way)],
             (Ok(_), None) => vec![self.open(Asked::New)],
-            (Err(error), Some(SignsIn::ToOpen(_))) if self.ways.len() < 2 && !self.prepares => {
+            (Err(error), Some(SignsIn::ToOpen(_)))
+                if self.ways.len() < 2 && !self.prepares && !stopped =>
+            {
                 self.fail(error)
             }
             (Err(error), None) => self.fail(error),
@@ -1321,13 +1349,26 @@ impl Client {
         let (wants, what) = match method {
             "session/request_permission" => (Wants::Leave, params.pointer("/toolCall/title")),
             QUESTIONS if params.get("mode").and_then(Value::as_str) == Some("url") => {
-                return vec![Out::Send(wire::not_taken(id))];
+                (Wants::Page, params.get("message"))
             }
             QUESTIONS => (Wants::Answers, params.get("message")),
             _ => return vec![Out::Send(wire::refusal(id))],
         };
         if self.is_of_one_left(params) {
             return vec![Out::Deliver(wire::result(id, unanswered(wants)))];
+        }
+        let mut outs = Vec::new();
+        if wants == Wants::Page {
+            let Some(page) = page(params) else {
+                return vec![Out::Send(wire::not_taken(id))];
+            };
+            outs.push(Out::Note(json!({ "page": page })));
+            // They picked the sign-in that sends them there, so they are not asked again whether
+            // they go: the agent waits until they have signed in, or stop it.
+            if self.is_for_sign_in(params) {
+                outs.push(Out::Send(wire::result(id, went(Some(WENT)))));
+                return outs;
+            }
         }
         let of = params.get("sessionId").and_then(Value::as_str);
         let of = of
@@ -1337,12 +1378,24 @@ impl Client {
         let what = on_a_line(what.and_then(Value::as_str).unwrap_or(""));
         let asks = match wants {
             Wants::Leave => format!("allow={what};"),
-            Wants::Answers => format!("question={what}"),
+            Wants::Answers | Wants::Page => format!("question={what}"),
         };
-        vec![
-            Out::Report(asks),
-            Out::Report("activity=needs-you".to_owned()),
-        ]
+        outs.push(Out::Report(asks));
+        outs.push(Out::Report("activity=needs-you".to_owned()));
+        outs
+    }
+
+    /// Whether what the agent asks with `params` is part of a sign-in it was asked for, which it
+    /// names by the number of that request (`requestId`), as no conversation is open for it.
+    fn is_for_sign_in(&self, params: &Value) -> bool {
+        let of = params.get("requestId").and_then(wire::number);
+        of.is_some_and(|of| self.waiting.get(&of) == Some(&Asked::SignIn))
+    }
+
+    /// Whether the agent's `request`, which the person has not answered, sends them to a page.
+    fn sends_to_page(&self, request: &Value) -> bool {
+        let page = |ask: &(Value, Wants, Option<String>)| ask.0 == *request && ask.1 == Wants::Page;
+        self.asks.iter().any(page)
     }
 
     // MARK: What the app orders
@@ -1541,6 +1594,16 @@ impl Client {
         if self.program {
             return vec![Out::EndSignIn];
         }
+        // One the agent does itself is taken back: an agent that takes that answers the request
+        // as stopped (`signed_in`), and any other goes on waiting for the person.
+        let signs_in = self
+            .waiting
+            .iter()
+            .find(|(_, asked)| **asked == Asked::SignIn);
+        if let Some((number, _)) = signs_in {
+            let params = json!({ "requestId": number });
+            return vec![Out::Send(wire::notice(WITHDRAWN, params))];
+        }
         let Some(session) = self.session.clone().filter(|_| self.busy()) else {
             return Vec::new();
         };
@@ -1607,7 +1670,30 @@ fn unanswered(wants: Wants) -> Value {
     match wants {
         Wants::Leave => outcome(None),
         Wants::Answers => json!({ "action": "cancel" }),
+        Wants::Page => went(None),
     }
+}
+
+/// The answer to an agent that sends the person to a page: whether they went, by the choice
+/// picked, or none.
+fn went(option: Option<&str>) -> Value {
+    let action = match option {
+        Some(WENT) => "accept",
+        Some(_) => "decline",
+        None => "cancel",
+    };
+    json!({ "action": action })
+}
+
+/// The page the agent sends the person to with `params`, as the log notes it for the app to show:
+/// its address, and what the agent says of it, such as a code to type there. `None` for an
+/// address the app would not open: only the web's, over an encrypted line.
+fn page(params: &Value) -> Option<Value> {
+    let said = |name: &str| params.get(name).and_then(Value::as_str);
+    let url = said("url")?;
+    let plain = |letter: char| !letter.is_whitespace() && !letter.is_control();
+    let safe = url.starts_with("https://") && url.chars().all(plain);
+    safe.then(|| json!({ "url": url, "about": said("message").unwrap_or("").trim() }))
 }
 
 /// What sets the agent's option `option` to `value`: one of the values it lists, or on or off,
@@ -1680,6 +1766,10 @@ const NAMES_PROGRAM: &str = "/_meta/terminal-auth";
 /// What a way of signing in has in its `_meta` when it is a key of the person's: Codex's adapter
 /// (2.18.0) lists it before the ChatGPT account, and takes the key from its environment.
 const KEY: &str = "/_meta/api-key";
+/// The way of signing in to Codex that is a page and a code to type there, by its id: it can be
+/// finished on any device. Its adapter (2.18.0) says so in its words alone, and lists it only to an
+/// app that shows a page (`elicitation.url`).
+const BY_CODE: &str = "chat-gpt-device-code";
 
 /// The ways of signing in to an agent that says what it `can` do, in its order. One with no
 /// name goes by its id. One that is its own program to run (`"type":"terminal"`, or
@@ -1701,6 +1791,7 @@ fn ways_of_signing_in(can: &Value) -> Vec<Way> {
                 }),
             },
             by_key: said("type") == Some("env_var") || way.pointer(KEY).is_some(),
+            anywhere: id == BY_CODE,
         })
     };
     ways.into_iter().flatten().filter_map(way).collect()
