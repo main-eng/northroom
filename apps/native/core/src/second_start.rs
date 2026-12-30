@@ -452,15 +452,15 @@ mod tests {
         assert_eq!(hangs.take(), [], "what went back is not opened twice");
         drop(hangs);
 
-        // One that closes keeps the door until it has kept its tabs.
-        let closes = place().listen(LONG, nobody).expect("listening");
+        // One that closes keeps the door until it has kept its tabs. Windows has a door held a
+        // moment after it closes, some of the time, so each here starts as the app does.
+        let closes = listens(place().start(&a_file(StartedBy::Person), nobody));
         closes.refuse();
         assert!(!place().hand_over(&a_file(StartedBy::Person), LONG));
         assert!(place().listen(LONG, nobody).is_err());
         drop(closes);
 
-        // Windows has the door held a moment after it closes, some of the time. Each start must
-        // listen all the same: later ones would open windows of their own.
+        // Each start must listen all the same: later ones would open windows of their own.
         let mut open = listens(place().start(&a_file(StartedBy::Person), nobody));
         for _ in 0..10 {
             let asked = Arc::clone(&open.asked);
