@@ -63,9 +63,9 @@ loads() { windows_run "$dumpbin" /nologo /dependents "$(cygpath -w "$1")" | tr -
 is_foreign() {
   case "$(echo "$1" | tr '[:upper:]' '[:lower:]')" in
     vcruntime*|msvcp*) return 0 ;;
-    # Vulkan's comes with a graphics driver. The scribe names it as one it asks for by itself, and
-    # only where it is (crates/northroom-scribe/build.rs), which is checked below.
-    vulkan-1.dll) return 1 ;;
+    # A graphics driver brings Vulkan's, so it may be here and not on the computer the app runs on.
+    # The scribe looks for it by itself and starts without it (`northroom_scribe::vulkan`).
+    vulkan-1.dll) return 0 ;;
     api-ms-win-*|ext-ms-win-*) return 1 ;;
   esac
   [ ! -f "${SYSTEMROOT:-/c/Windows}/System32/$1" ]
@@ -81,11 +81,6 @@ if [ -n "$foreign" ]; then
   echo "$foreign" >&2
   exit 1
 fi
-
-# Without this the scribe would not start on a computer that has no graphics driver.
-windows_run "$dumpbin" /nologo /dependents "$(cygpath -w "$app/northroom-scribe.exe")" | tr -d '\r' |
-  sed -n '/delay load dependencies/,$p' | grep -qi 'vulkan-1\.dll' ||
-  { echo "northroom-scribe.exe does not look for vulkan-1.dll by itself" >&2; exit 1; }
 
 # Windows opens a console window beside a program that isn't marked as one of windows.
 for program in Northroom northroom-host; do
