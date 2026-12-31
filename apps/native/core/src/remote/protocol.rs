@@ -8,6 +8,7 @@ use crate::remote::alike::Alike;
 use crate::remote::blocks::{Landed, Shown, Step};
 use crate::remote::change::{Field, Why};
 use crate::remote::colours::{Colours, Grounds};
+use crate::remote::diagrams::{Paper, Sketch};
 use crate::remote::pages::Drawn;
 use crate::remote::screen::Screen;
 use crate::remote::set::Set;
@@ -498,6 +499,15 @@ pub enum Ask {
         height: f64,
         grounds: Grounds,
     },
+    /// The Mermaid diagram `source`, wherever the device read it, drawn on what the device draws it
+    /// on in its light and dark looks (`remote::diagrams`). Answered with `diagram` or
+    /// `no-diagram`, by `token`. Only for a computer whose `can` lists `diagrams`.
+    Diagram {
+        token: String,
+        source: String,
+        light: Paper,
+        dark: Paper,
+    },
     /// Whether `file` is a 3D model, and its still (`model_still`). Answered with `model`, or
     /// `no-model`. Only for a computer whose `can` lists `models`.
     Model {
@@ -629,8 +639,8 @@ impl From<Given> for GivenFields {
 /// `compose` is last: a computer with no bridge takes all but it.
 pub const CAN: &[&str] = &[
     "end", "start-in", "write", "change", "notify", "history", "decide", "message", "upload", LIVE,
-    "resolve", "answer", "blocks", "source", "colours", "charts", "models", "log", "order", LANES,
-    FOLDERS, "hear", CHANGES, "call", SET, OUTPUT, "compose",
+    "resolve", "answer", "blocks", "source", "colours", "charts", "diagrams", "models", "log",
+    "order", LANES, FOLDERS, "hear", CHANGES, "call", SET, OUTPUT, "compose",
 ];
 
 /// That a computer says when a page a device has open changed (`Tell::BlocksChanged`), so the
@@ -1366,6 +1376,17 @@ pub enum Tell {
         file: String,
         sheet: usize,
         chart: usize,
+    },
+    /// The diagram asked for as `token`, drawn in both of the device's looks.
+    Diagram {
+        token: String,
+        light: Sketch,
+        dark: Sketch,
+    },
+    /// The diagram asked for as `token` cannot be drawn, and why, in one line.
+    NoDiagram {
+        token: String,
+        why: String,
     },
     /// `file` is a 3D model: its still, a PNG as base64, once drawn; while it is being drawn
     /// `drawing` is true, and the device asks again; with neither, it cannot be drawn.

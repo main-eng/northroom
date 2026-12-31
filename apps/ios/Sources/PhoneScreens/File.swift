@@ -192,7 +192,7 @@ extension Item {
 
 /// How a kind of file is shown.
 private enum Showing {
-    case picture, film, page, web, text, unknown
+    case picture, film, page, web, diagram, text, unknown
 
     /// The kinds the system's web view draws: a drawing in SVG, and a live HTML page.
     private static let webExtensions: Set<String> = ["svg", "html", "htm"]
@@ -204,6 +204,7 @@ private enum Showing {
         let fileExtension = (item.fileExtension ?? "").lowercased()
         switch item.kind {
         case _ where Showing.webExtensions.contains(fileExtension): self = .web
+        case _ where Mermaid.extensions.contains(fileExtension): self = .diagram
         case "image": self = .picture
         case "video", "audio": self = .film
         case "page": self = .page
@@ -223,6 +224,7 @@ private struct FileView: View {
         case .picture: Picture(url: url)
         case .film: Film(url: url)
         case .web: WebPage(url: url)
+        case .diagram: DiagramFile(item: item, url: url)
         case .page: PageFile(item: item, url: url)
         case .text: TextFile(item: item, url: url).id(url)
         case .unknown:
@@ -367,6 +369,8 @@ enum PageBlock: Equatable {
     case numbered(String, String, depth: Int)
     case quote(String)
     case code(String)
+    /// A Mermaid diagram's source, its fence closed: one still being written is code.
+    case diagram(String)
     case rule
     case paragraph(String)
     /// A table: its rows of cells, the first row its headings.
@@ -378,6 +382,7 @@ enum PageBlock: Equatable {
         var blocks: [PageBlock] = []
         var paragraph: [String] = []
         var code: [String]?
+        var language = ""
         var table: [[String]] = []
         func endParagraph() {
             if !paragraph.isEmpty { blocks.append(.paragraph(paragraph.joined(separator: " "))) }
@@ -394,7 +399,10 @@ enum PageBlock: Equatable {
                 }
             } else if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
                 endParagraph()
-                if let fenced = code { blocks.append(.code(fenced.joined(separator: "\n"))) }
+                if let fenced = code?.joined(separator: "\n") {
+                    blocks.append(Mermaid.names(language) ? .diagram(fenced) : .code(fenced))
+                }
+                language = line.trimmingCharacters(in: CharacterSet(charactersIn: " \t`"))
                 code = code == nil ? [] : nil
             } else if code != nil {
                 code?.append(line)
@@ -492,6 +500,7 @@ enum PageBlock: Equatable {
         case .quote(let text):
             Text(PageBlock.inline(text)).foregroundStyle(.secondary).padding(.leading, 12)
         case .code(let text): CodeBlockText(text: text)
+        case .diagram(let source): DiagramBlock(source: source) { CodeBlockText(text: source) }
         case .rule: Divider()
         case .paragraph(let text): Text(PageBlock.inline(text))
         case .table(let rows): PageBlock.grid(rows)

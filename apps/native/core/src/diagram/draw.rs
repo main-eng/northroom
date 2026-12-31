@@ -17,6 +17,12 @@ const WORDS_SIZE: f64 = 14.0;
 /// A weight Merman names that is no number.
 const BOLD: &str = "bold";
 
+/// How a flowchart is laid out for a narrow screen, as Mermaid's own settings say it: at 282 points,
+/// the room a phone's conversation has, the words of three flowcharts agents wrote were 6, 10 and 5
+/// points with Mermaid's spacing, and are 8, 14 and 7 with this.
+const NARROW: &str =
+    r#"{"flowchart":{"nodeSpacing":16,"rankSpacing":28,"padding":8,"wrappingWidth":96}}"#;
+
 /// Merman made ready to draw in one set of colours.
 pub(super) struct Drawer {
     colours: Colours,
@@ -36,8 +42,11 @@ impl Drawer {
         // The theme is the app's: a diagram that names one of Mermaid's keeps its shapes, not
         // its colours.
         let selection = ThemeSelection::compiled(theme).with_precedence(ThemePrecedence::Host);
+        let layout = if colours.narrow { NARROW } else { "{}" };
+        let layout = serde_json::from_str(layout).map_err(|why| why.to_string())?;
         let renderer = Renderer::builder()
             .with_native_theme(selection)
+            .with_site_config(merman::MermaidConfig::from_value(layout))
             .with_line_width_measurer(|text, style| {
                 let face = (style.font_family.as_deref(), style.font_weight.as_deref());
                 Some(measured(text, style.font_size, face))
@@ -98,7 +107,7 @@ fn hex([red, green, blue]: [u8; 3]) -> String {
 }
 
 /// `from` moved `share` of the way to `to`.
-fn mixed(from: [u8; 3], to: [u8; 3], share: f64) -> [u8; 3] {
+pub(super) fn mixed(from: [u8; 3], to: [u8; 3], share: f64) -> [u8; 3] {
     std::array::from_fn(|at| {
         let (from, to) = (f64::from(from[at]), f64::from(to[at]));
         (from + (to - from) * share).round().clamp(0.0, 255.0) as u8
@@ -128,7 +137,9 @@ fn document(colours: &Colours) -> String {
         muted,
         data,
         faces: _,
+        narrow,
     } = *colours;
+    let density = if narrow { "compact" } else { "balanced" };
     let appearance = match look {
         crate::highlight::Look::Dark => "dark",
         crate::highlight::Look::Light => "light",
@@ -166,7 +177,7 @@ fn document(colours: &Colours) -> String {
     "label_weight": 400
   }},
   "form": {{
-    "density": "balanced",
+    "density": "{density}",
     "radius": 6,
     "container_radius": 10,
     "stroke_width": 1,

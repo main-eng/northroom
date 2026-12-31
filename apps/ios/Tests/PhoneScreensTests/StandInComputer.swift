@@ -157,6 +157,10 @@ actor StandInComputer {
         }
     }
 
+    /// What it draws for every flowchart.
+    static let sketches = Sketches(
+        light: Sketch(svg: "<svg/>", width: 80, height: 120), dark: Sketch(svg: "<svg/>", width: 80, height: 120))
+
     private var history: [String: Any] {
         [
             "type": "history", "session": "s1", "conversation": "c1", "from": 0, "total": 0,
@@ -187,7 +191,7 @@ actor StandInComputer {
         case "pair", "hello":
             let shell = ["id": "s1", "name": "zsh", "folder": "Work", "doing": "", "agent": "", "activity": "idle"]
             let agent = shell.merging(["bridge": "c1", "agent": "codex"]) { $1 }
-            let can = ["write", "change"] + (voice == nil ? [] : ["history", "hear", "call"]) + (device == nil ? [] : ["set"])
+            let can = ["write", "change", "diagrams"] + (voice == nil ? [] : ["history", "hear", "call"]) + (device == nil ? [] : ["set"])
             return [
                 ["type": "welcome", "host": "Stand-in", "can": can],
                 ["type": "sessions", "sessions": [voice == nil ? shell : agent]],
@@ -240,6 +244,13 @@ actor StandInComputer {
             guard file?.name.hasSuffix(".pdf") == true else { return [["type": "no-pages", "file": id]] }
             return [["type": "pages", "file": id, "width": 600, "height": 800, "count": 1]]
         case "table": return [["type": "no-table", "file": id]]
+        case "diagram":
+            let token = ask["token"] ?? ""
+            guard (ask["source"] as? String)?.hasPrefix("flowchart") == true else {
+                return [["type": "no-diagram", "token": token, "why": "Not a diagram"]]
+            }
+            let sketch: [String: Any] = ["svg": "<svg/>", "width": 80, "height": 120]
+            return [["type": "diagram", "token": token, "light": sketch, "dark": sketch]]
         default: return []
         }
     }

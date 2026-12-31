@@ -37,6 +37,7 @@ fn looks() -> Option<Looks> {
             crate::sheets::chart::data_colour(index, crate::theme::Mode::Dark, ground)
         }),
         faces: 0,
+        narrow: false,
     };
     Some(Looks {
         palette: Palette {

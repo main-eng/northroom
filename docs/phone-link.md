@@ -163,6 +163,7 @@ linked, the computer answers with its own, and either says it again when its own
 | `{"type":"close-blocks","file":"<id>"}` | The page left the screen. |
 | `{"type":"source","file":"<id>"}` | Ask whether a file is text with a view of its own, to show as its source (see Changing a file). Answered with `source` or `no-source`. Only for a computer whose `can` lists `source`. |
 | `{"type":"chart","file":"<id>","sheet":0,"chart":1,"width":480,"height":288,"grounds":{…}}` | Ask what a chart of a sheet draws laid out this size, its data on these grounds (see Charts). Answered with `chart` or `no-chart`. Only for a computer whose `can` lists `charts`. |
+| `{"type":"diagram","token":"<token>","source":"flowchart TD…","light":{"ground":"#ffffff","ink":"#000000"},"dark":{…}}` | Ask for a Mermaid diagram drawn from its source (see Diagrams). Answered with `diagram` or `no-diagram`, by `token`. Only for a computer whose `can` lists `diagrams`. |
 | `{"type":"model","file":"<id>"}` | Ask whether a file is a 3D model, and for its still (see Models). Answered with `model` or `no-model`. This and the one below are only for a computer whose `can` lists `models`. |
 | `{"type":"scene","file":"<id>","from":0,"length":1048576}` | Read a 3D model made ready to draw, a piece at a time (see Models). Answered with `scene` or `no-scene`. |
 | `{"type":"art","name":"<name>","from":0,"length":524288}` | Read a file of the theme that `look` names, a piece at a time (see Themes). Answered with `art` or `no-art`. |
@@ -216,6 +217,8 @@ read, is answered with `refused` and the link closes.
 | `{"type":"colours","file":"<id>","units":812,"light":{…},"dark":{…}}`                                                                       | The file's text in its colours, as it was `units` UTF-16 units long when it was read (see Code in its colours).                                                                                                                                                                                                                                                                                                                                   |
 | `{"type":"chart","file":"<id>","sheet":0,"chart":1,"width":480,"height":288,"marks":[…]}`                                                   | What the chart draws laid out this size, back to front (see Charts).                                                                                                                                                                                                                                                                                                                                                                              |
 | `{"type":"no-chart","file":"<id>","sheet":0,"chart":1}`                                                                                     | The sheet has no such chart.                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `{"type":"diagram","token":"<token>","light":{"svg":"<svg…","width":265,"height":230},"dark":{…}}`                                          | The diagram drawn in both looks: its SVG, and the size it is drawn at in points (see Diagrams).                                                                                                                                                                                                                                                                                                                                                   |
+| `{"type":"no-diagram","token":"<token>","why":"Diagram parse error…"}`                                                                      | The diagram cannot be drawn, and why, in one line.                                                                                                                                                                                                                                                                                                                                                                                                |
 | `{"type":"model","file":"<id>","still":"<base64 PNG>"}`                                                                                     | The file is a 3D model and this is its still; with `"drawing":true` in place of `still` it is being drawn, so ask again; with neither it cannot be drawn.                                                                                                                                                                                                                                                                                         |
 | `{"type":"no-model","file":"<id>"}`                                                                                                         | The file is no 3D model.                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `{"type":"scene","file":"<id>","from":0,"size":1638692,"data":"…"}`                                                                         | Bytes of the model made ready to draw from `from`, as base64, at most 1 MiB a message, and the whole's `size`.                                                                                                                                                                                                                                                                                                                                    |
@@ -385,6 +388,21 @@ each chart stands in `charts`:
   A mark is in one of the device's own colours (`ink`: `ground`, `rule`, `text` or `muted`), or
   in a data colour for each look. Words are one line in a box `height` tall at `top`, whose
   baseline is that of text `size` large centred in it, measured in Inter.
+
+## Diagrams
+
+A computer whose `can` lists `diagrams` draws Mermaid diagrams for a device, which reads no
+Mermaid. The device asks by a diagram's `source`, wherever it read it: a closed code block that
+names `mermaid` in what an agent said or in a page, or a `.mmd` file. It shows the source until
+the drawing comes, when none does, and while the block's fence is still open.
+
+- `light` and `dark` each say the `ground` the device draws the diagram on and the `ink` of its
+  words, `#rrggbb`; the computer makes the other colours of the two. Both looks come in one answer.
+- The drawing is laid out for a phone's width: boxes closer and words wrapped sooner than on the
+  computer. A device draws it whole, no larger than its size, and larger when it is pressed.
+- The SVG holds words an agent wrote. A device runs no script in it, loads nothing it names and
+  follows no link in it.
+- One of over 256 KB of source, or 1 MiB drawn, is answered with `no-diagram`.
 
 ## Models
 

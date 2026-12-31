@@ -1494,6 +1494,7 @@ mod tests {
                 muted: [0x9A, 0x9A, 0xA0],
                 data: [ground; 8],
                 faces: 0,
+                narrow: false,
             },
         };
         let source = "flowchart LR\n  Said --> Drawn";

@@ -11,6 +11,7 @@ use crate::remote::change::{run_named, CellAt, Change, Field, Why};
 use crate::remote::charts::Drawn as ChartDrawn;
 use crate::remote::colours::{self, Budget, Colours, Grounds};
 use crate::remote::devices::{key_hex, parse_key_hex, Devices, Key, Notify};
+use crate::remote::diagrams::{self, Paper};
 use crate::remote::done::Done;
 use crate::remote::folders::{Found, ViewSink};
 use crate::remote::live::{Fetch, Live};
@@ -1132,6 +1133,14 @@ fn charted(file: String, at: ChartAt, grounds: &Grounds, desk: &dyn Desk) -> Tel
     }
 }
 
+/// The diagram `source` drawn in both of a device's looks, or why it cannot be.
+fn sketched(token: String, source: &str, light: &Paper, dark: &Paper) -> Tell {
+    match diagrams::sketches(source, light, dark) {
+        Ok([light, dark]) => Tell::Diagram { token, light, dark },
+        Err(why) => Tell::NoDiagram { token, why },
+    }
+}
+
 fn refused(link: u64, why: Refusal) -> Vec<Out> {
     turned_away(link, Tell::Refused { why, when: None })
 }
@@ -1977,6 +1986,12 @@ impl Service {
                 };
                 vec![Out::Tell(link, charted(file, at, &grounds, desk))]
             }
+            Ask::Diagram {
+                token,
+                source,
+                light,
+                dark,
+            } => vec![Out::Tell(link, sketched(token, &source, &light, &dark))],
             Ask::Model { file } => vec![Out::Tell(link, modelled(file, desk))],
             Ask::Scene { file, from, length } => {
                 vec![Out::Tell(link, scene_piece(file, from, length, desk))]

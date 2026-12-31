@@ -16,7 +16,7 @@ mod drawings;
 pub use drawings::{done, drawn, drawn_now, picture, redraw_with, settle};
 
 use crate::highlight::Look;
-use crate::theme::{oklch_to_srgb8, Mode, Theme, Token};
+use crate::theme::{contrast_ratio, oklch_to_srgb8, srgb8_to_oklch, Mode, Theme, Token};
 use crate::Relock;
 use std::sync::Arc;
 
@@ -26,6 +26,12 @@ const MERMAID: &str = "mermaid";
 pub(crate) const EXTENSIONS: [&str; 2] = ["mmd", "mermaid"];
 /// The most of a diagram's source drawn; a longer one shows its source.
 pub const SOURCE_MOST_BYTES: usize = 256 * 1024;
+/// How far a box on a device's ground is moved from the ground, away from the words' colour.
+const LIFTED: f64 = 0.35;
+/// How far quieter words and lines are moved from the words' colour to the ground, at most, and
+/// the contrast they keep there.
+const QUIET: f64 = 0.4;
+const QUIET_CONTRAST: f64 = 4.5;
 /// The most letters of the reason a diagram was not drawn that its block shows.
 const WHY_MOST_CHARS: usize = 160;
 
@@ -102,6 +108,9 @@ pub struct Colours {
     pub data: [[u8; 3]; 8],
     /// The faces its words were measured in (`typeface::epoch`).
     pub faces: u64,
+    /// It is laid out for a screen as narrow as a phone's: its boxes stand closer and their words
+    /// wrap sooner, so it is drawn larger there.
+    pub narrow: bool,
 }
 
 impl Colours {
@@ -123,6 +132,37 @@ impl Colours {
                 crate::sheets::chart::data_colour(index, theme.mode, ground)
             }),
             faces: crate::text::typeface::epoch(),
+            narrow: false,
+        }
+    }
+
+    /// The colours of a diagram on a device's own `ground` with its words in `ink`
+    /// (`remote::diagrams`), as the theme's stand to each other here: its boxes a step from the
+    /// ground, away from the words, and its lines between the two, still read at 4.5:1 where the
+    /// words are.
+    pub fn on(ground: [u8; 3], ink: [u8; 3]) -> Self {
+        let lightness = |rgb| srgb8_to_oklch(rgb).l;
+        let (look, mode, away) = if lightness(ground) < lightness(ink) {
+            (Look::Dark, Mode::Dark, [0; 3])
+        } else {
+            (Look::Light, Mode::Light, [255; 3])
+        };
+        let on_ground = |rgb| contrast_ratio(srgb8_to_oklch(rgb), srgb8_to_oklch(ground));
+        let muted = (0..=8)
+            .map(|step| draw::mixed(ink, ground, QUIET * f64::from(8 - step) / 8.0))
+            .find(|muted| on_ground(*muted) >= QUIET_CONTRAST)
+            .unwrap_or(ink);
+        Self {
+            look,
+            ground,
+            surface: draw::mixed(ground, away, LIFTED),
+            ink,
+            muted,
+            data: std::array::from_fn(|index| {
+                crate::sheets::chart::data_colour(index, mode, ground)
+            }),
+            faces: crate::text::typeface::epoch(),
+            narrow: true,
         }
     }
 }

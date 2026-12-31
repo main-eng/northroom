@@ -14,6 +14,7 @@ fn dark() -> Colours {
             crate::sheets::chart::data_colour(index, Mode::Dark, ground)
         }),
         faces: 0,
+        narrow: false,
     }
 }
 
@@ -29,6 +30,7 @@ fn light() -> Colours {
             crate::sheets::chart::data_colour(index, Mode::Light, ground)
         }),
         faces: 0,
+        narrow: false,
     }
 }
 
@@ -52,6 +54,31 @@ fn a_fence_names_mermaid_by_its_first_word_and_a_file_by_its_extension() {
     let file = |name: &str| is_diagram_file(std::path::Path::new(name));
     assert!(file("flow.mmd") && file("Flow.MERMAID"));
     assert!(!file("flow.md") && !file("mmd"));
+}
+
+#[test]
+fn a_devices_ground_and_words_give_a_diagram_its_other_colours() {
+    let ratio = |a, b| {
+        crate::theme::contrast_ratio(
+            crate::theme::srgb8_to_oklch(a),
+            crate::theme::srgb8_to_oklch(b),
+        )
+    };
+    let night = Colours::on([0x2c, 0x2c, 0x2e], [0xff; 3]);
+    assert_eq!(night.look, Look::Dark);
+    assert!(
+        night.surface < night.ground,
+        "a box is darker than its ground"
+    );
+    let day = Colours::on([0xf2, 0xf2, 0xf7], [0; 3]);
+    assert_eq!(day.look, Look::Light);
+    assert!(day.surface > day.ground, "a box is lighter than its ground");
+    // Words that only just read keep their quieter ones readable.
+    let faint = Colours::on([0xff; 3], [0x70, 0x70, 0x70]);
+    for colours in [night, day, faint] {
+        assert!(ratio(colours.muted, colours.ground) >= QUIET_CONTRAST);
+        assert!(ratio(colours.ink, colours.surface) >= QUIET_CONTRAST);
+    }
 }
 
 #[test]
@@ -100,6 +127,27 @@ fn a_flowchart_is_drawn_off_the_thread_that_asks_in_the_themes_colours() {
     };
     assert_ne!(lit.key, drawing.key);
     assert!(lit.svg.to_uppercase().contains("#1C1C1E"));
+}
+
+#[test]
+fn a_diagram_for_a_narrow_screen_is_laid_out_narrower_with_the_same_words() {
+    let source =
+        "flowchart LR\n  Ask[Ask for the drawing] --> Made[Made here] --> Shown[Shown there]\n";
+    let narrow = Colours {
+        narrow: true,
+        ..dark()
+    };
+    let (Drawn::Whole(wide), Drawn::Whole(drawn)) = (made(source, dark()), made(source, narrow))
+    else {
+        panic!("not drawn");
+    };
+    assert!(
+        drawn.width < wide.width * 0.8,
+        "{} of {}",
+        drawn.width,
+        wide.width
+    );
+    assert!(drawn.svg.contains("Shown") && drawn.svg.contains("drawing"));
 }
 
 #[test]

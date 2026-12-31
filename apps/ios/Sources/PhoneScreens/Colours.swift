@@ -73,6 +73,22 @@ enum Ground: ShapeStyle {
             dark: looks.dark.dress.flatMap(stood) ?? system.dark)
     }
 
+    /// The ground and the text's colour on it in each of the device's looks, for a diagram: both
+    /// the theme's, or both the system's.
+    func papers(in looks: Looks?) -> (light: Paper, dark: Paper) {
+        func paper(_ look: Look?, else system: Paper) -> Paper {
+            guard let dress = look?.dress, let ground = stood(in: dress), let under = RGBA(ground),
+                let ink = dress.colors["foreground"].flatMap(RGBA.init)
+            else { return system }
+            return Paper(ground: ground, ink: ink.over(under).hex)
+        }
+        let system = systems
+        return (
+            paper(looks?.light, else: Paper(ground: system.light, ink: "#000000")),
+            paper(looks?.dark, else: Paper(ground: system.dark, ink: "#ffffff"))
+        )
+    }
+
     /// The colour it comes to in `dress`: its share of the text's colour over the glass.
     private func stood(in dress: Dress) -> String? {
         if self == .chart { return dress.colors["ground"].flatMap(RGBA.init)?.hex }

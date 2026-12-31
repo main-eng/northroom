@@ -2612,6 +2612,7 @@ mod tests {
                 crate::sheets::chart::data_colour(index, crate::theme::Mode::Light, ground)
             }),
             faces: 0,
+            narrow: false,
         }
     }
 

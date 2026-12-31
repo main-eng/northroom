@@ -1434,7 +1434,7 @@ fn a_welcome_says_which_newer_messages_this_computer_takes() {
     let told = String::from_utf8(welcome().encoded()).unwrap();
     assert!(told.starts_with(r#"{"type":"welcome","host":"Mac","version":""#));
     assert!(
-        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","charts","models","log","order","lanes","folders","hear","blocks-changed","call","set","output","compose"]}"#)
+        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","charts","diagrams","models","log","order","lanes","folders","hear","blocks-changed","call","set","output","compose"]}"#)
     );
 }
 
@@ -1976,6 +1976,33 @@ fn a_chart_a_model_and_a_file_s_colours_are_asked_for_and_a_desk_without_them_sa
             }
         )]
     );
+}
+
+#[test]
+fn a_diagram_is_drawn_from_its_source_for_a_paired_device_alone() {
+    let mut fixture = fixture(&[]);
+    let ask = |source: &str| {
+        format!(
+            r##"{{"type":"diagram","token":"d1","source":"{source}","light":{{"ground":"#ffffff","ink":"#000000"}},"dark":{{"ground":"#000000","ink":"#ffffff"}}}}"##
+        )
+    };
+    let drawn = |out: &[Out]| matches!(out, [Out::Tell(1, Tell::Diagram { .. })]);
+    assert!(!drawn(&fixture.ask(1, &ask("flowchart TD\\n A --> B"))));
+    fixture.paired(1);
+    let out = fixture.ask(1, &ask("flowchart TD\\n A --> B"));
+    assert!(drawn(&out), "{out:?}");
+    let [Out::Tell(1, tell)] = out.as_slice() else {
+        panic!("expected one message: {out:?}");
+    };
+    let told = String::from_utf8(tell.encoded()).unwrap();
+    assert!(
+        told.starts_with(r#"{"type":"diagram","token":"d1","light":{"svg":"<svg"#),
+        "{told}"
+    );
+    assert!(matches!(
+        fixture.ask(1, &ask("no diagram at all")).as_slice(),
+        [Out::Tell(1, Tell::NoDiagram { token, why })] if token == "d1" && !why.is_empty()
+    ));
 }
 
 #[test]

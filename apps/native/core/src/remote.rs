@@ -19,6 +19,7 @@ pub mod charts;
 pub mod code;
 pub mod colours;
 pub mod devices;
+pub mod diagrams;
 pub mod done;
 pub mod dress;
 pub mod folders;

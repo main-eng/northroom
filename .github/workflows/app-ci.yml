@@ -215,6 +215,40 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo clippy --locked -j 4 --workspace --all-targets -- -D warnings
 
+  # The phone app: its package's tests, then the app built for a simulator, which alone reads the
+  # code that only a phone runs. Its signed build is made by hand (apps/ios/README.md).
+  phone:
+    name: Phone
+    runs-on: macos-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/ios
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # What the compiler or a test says is wrong is told on the commit, beside the log.
+      - name: Test the package
+        run: |
+          set -o pipefail
+          swift test 2>&1 | tee "$RUNNER_TEMP/test.log" || {
+            grep -E "error:|recorded an issue" "$RUNNER_TEMP/test.log" | sort -u | head -8 | sed 's/^/::error::/'
+            exit 1
+          }
+
+      - name: Build the app for a simulator
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          xcodebuild build -project Northroom.xcodeproj -scheme Northroom \
+            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee "$RUNNER_TEMP/build.log" | tail -40 || {
+            grep -E "error:" "$RUNNER_TEMP/build.log" | sort -u | head -8 | sed 's/^/::error::/'
+            exit 1
+          }
+
   # Every test, once on each system, in a debug build: only one checks overflow and, on a Mac, the
   # types of each Objective-C message (REVIEW.md). One command, so nothing is compiled twice, and
   # it goes on past a failure, so one run tells all that is wrong. The release build is checked by

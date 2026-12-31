@@ -141,15 +141,9 @@ private struct BlockRow: View {
             }
             .fixedSize(horizontal: false, vertical: true)
             .padding(.vertical, 1)
-        case .code, .html:
-            WordsField(
-                page: page, file: file, spot: .words(block.id), words: block.words, look: .code,
-                editable: true, colours: block.colours, colouredAs: block.colouredAs
-            )
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .background(Ground.pageCode, in: RoundedRectangle(cornerRadius: 6))
-            .padding(.vertical, 6)
+        case .code where Mermaid.names(block.language):
+            DiagramBlock(source: block.text ?? "") { source }.padding(.vertical, 6)
+        case .code, .html: source.padding(.vertical, 6)
         case .divider:
             Divider().padding(.vertical, 10)
         case .table:
@@ -163,6 +157,17 @@ private struct BlockRow: View {
                 .foregroundStyle(.secondary)
                 .padding(.vertical, 6)
         }
+    }
+
+    /// A code or HTML block's source, typed as it is written.
+    private var source: some View {
+        WordsField(
+            page: page, file: file, spot: .words(block.id), words: block.words, look: .code,
+            editable: true, colours: block.colours, colouredAs: block.colouredAs
+        )
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(Ground.pageCode, in: RoundedRectangle(cornerRadius: 6))
     }
 
     private func words(_ look: WordsLook) -> some View {

@@ -212,6 +212,10 @@ public final class Phone {
     public internal(set) var colouredFiles: [String: ColouredFile] = [:]
     /// What each chart on screen draws, at the size it was last asked for (`Charts`).
     public internal(set) var charts: [ChartKey: ChartDrawing] = [:]
+    /// The diagrams shown here, as far as they have come (`Diagrams`).
+    public internal(set) var diagrams: [DiagramKey: Diagram] = [:]
+    /// Those of them that were asked for, the newest last.
+    @ObservationIgnored var diagramsAsked: [DiagramKey] = []
     /// Whether each file open here is a 3D model, and its still (`Model`).
     public internal(set) var modelled: [String: Modelled] = [:]
     /// How many times each model's still was asked for while it was being drawn.
@@ -497,6 +501,7 @@ public final class Phone {
         let waiting = receipts
         receipts.removeAll()
         for reply in waiting.values { reply.finish(nil) }
+        forgetAskedDiagrams()
         // No answer comes on another link for what a live page asked on this one.
         for hold in liveViews.values { hold.view?.linkEnded() }
         listening?.cancel()
@@ -810,6 +815,8 @@ public final class Phone {
                 ChartDrawing(width: width, height: height, marks: marks))
         case .noChart(let file, let sheet, let chart):
             tookChart(ChartKey(file: file, sheet: sheet, chart: chart), nil)
+        case .diagram(let token, let sketches): tookDiagram(token, .drawn(sketches))
+        case .noDiagram(let token, let why): tookDiagram(token, .refused(why))
         case .model(let file, let still, let drawing):
             tookModel(file, still: still, drawing: drawing)
         case .noModel(let file): modelled[file] = .notModel

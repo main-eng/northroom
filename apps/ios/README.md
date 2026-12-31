@@ -136,6 +136,8 @@ keeps a 3D model made ready to draw, to read its shader and parts.
 swift test
 ```
 
+App CI runs these on each push, and builds the app for a simulator.
+
 The UI tests need a running Northroom showing Connect Device…. Without the link they are skipped.
 Use a fresh pairing link and an isolated workspace for each test. `MobileBridgeTests` also needs
 `TEST_RUNNER_NR_STAND_IN=1`, the local Claude test double from the native provider check, and a

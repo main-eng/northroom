@@ -104,6 +104,9 @@ public enum Ask: Equatable, Sendable {
     /// points, its data on `grounds`. Only of a computer whose `can` lists `charts`.
     case chart(
         file: String, sheet: Int, chart: Int, width: Double, height: Double, grounds: Grounds)
+    /// Asks for the Mermaid diagram `source` drawn on what this device draws it on in its light and
+    /// dark looks. Only of a computer whose `can` lists `diagrams`.
+    case diagram(token: String, source: String, light: Paper, dark: Paper)
     /// Asks whether `file` is a 3D model, and for its still. Only of a computer whose `can`
     /// lists `models`.
     case model(file: String)
@@ -248,6 +251,11 @@ public enum Ask: Equatable, Sendable {
                 "type": "chart", "file": file, "sheet": sheet, "chart": chart,
                 "width": Int(width.rounded()), "height": Int(height.rounded()),
                 "grounds": grounds.fields,
+            ]
+        case .diagram(let token, let source, let light, let dark):
+            fields = [
+                "type": "diagram", "token": token, "source": source, "light": light.fields,
+                "dark": dark.fields,
             ]
         case .model(let file): fields = ["type": "model", "file": file]
         case .scene(let file, let from, let length):
@@ -1076,6 +1084,10 @@ public enum Tell: Equatable, Sendable {
     case chart(file: String, sheet: Int, chart: Int, width: Double, height: Double, [ChartMark])
     /// The sheet has no such chart.
     case noChart(file: String, sheet: Int, chart: Int)
+    /// The diagram asked for as `token`, drawn.
+    case diagram(token: String, Sketches)
+    /// The diagram asked for as `token` cannot be drawn, and why, in one line.
+    case noDiagram(token: String, why: String)
     /// `file` is a 3D model: its still, a PNG, once drawn; `drawing` while it is drawn; with
     /// neither, it cannot be drawn.
     case model(file: String, still: Data?, drawing: Bool)
@@ -1183,6 +1195,11 @@ public enum Tell: Equatable, Sendable {
                     file: charted.file, sheet: charted.sheet, chart: charted.chart,
                     width: charted.width ?? 0, height: charted.height ?? 0, charted.marks ?? [])
                 : .noChart(file: charted.file, sheet: charted.sheet, chart: charted.chart)
+            return
+        }
+        if kind == "diagram" || kind == "no-diagram" {
+            guard let drawn = try? JSONDecoder().decode(DiagramWire.self, from: data) else { return nil }
+            self = drawn.tell
             return
         }
         if kind == "set" {

@@ -58,7 +58,7 @@ impl Grounds {
 }
 
 /// `#rrggbb` as its three channels.
-fn rgb(hex: &str) -> Option<[u8; 3]> {
+pub(super) fn rgb(hex: &str) -> Option<[u8; 3]> {
     let digits = hex.strip_prefix('#')?;
     if digits.len() != 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;

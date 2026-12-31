@@ -56,6 +56,13 @@ the same look (ADR-0001, the owner's rule).
 - ADR-0001 lists what a system still lacks from before this rule. Take things off that list. Put
   nothing on it without the owner's yes.
 
+## The phone too
+
+A change people see, or a new feature, most likely belongs on the phone as well (the owner's rule,
+2026-12-31: diagrams were drawn on the computer for twelve days while the phone showed their code).
+Before it is done, go through Mac, Windows, Linux and iPhone and say of each that it works there,
+or why it does not belong there. A gap written down under Open is still to be closed.
+
 ## The phone's views
 
 The phone draws and changes each kind of file in views of its own, in Swift (`apps/ios`,
