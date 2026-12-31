@@ -94,7 +94,27 @@ impl Order {
     /// that keys which reached the terminal before it (a phone's, which mean nothing to the
     /// bridge) are a line of their own, passed over, and not the start of this one.
     pub fn line(&self) -> String {
-        let said = match self {
+        let said = self.said();
+        // A console takes what is written to it for keys pressed: what no keyboard has goes by
+        // its number.
+        let said = match cfg!(windows) {
+            true => in_ascii(&said.to_string()),
+            false => inert(&said.to_string()),
+        };
+        format!("{LINE_END}{said}{LINE_END}")
+    }
+
+    /// What kind of order it is, for a program's own output: what is in one may be a code the
+    /// person signs in with.
+    pub fn kind(&self) -> String {
+        let said = self.said();
+        let kind = said.as_object().and_then(|said| said.keys().next());
+        kind.cloned().unwrap_or_default()
+    }
+
+    /// The order as the one thing its line holds: its kind, and what is in it.
+    fn said(&self) -> Value {
+        match self {
             Self::Say { text, files } => json!({ "say": { "text": text, "files": files } }),
             Self::Answer { request, option } => {
                 json!({ "answer": { "request": request, "option": option } })
@@ -116,14 +136,7 @@ impl Order {
             Self::Done { request, done } => {
                 json!({ "done": { "request": request, "done": done } })
             }
-        };
-        // A console takes what is written to it for keys pressed: what no keyboard has goes by
-        // its number.
-        let said = match cfg!(windows) {
-            true => in_ascii(&said.to_string()),
-            false => inert(&said.to_string()),
-        };
-        format!("{LINE_END}{said}{LINE_END}")
+        }
     }
 
     /// The order `line` says. `None` for a line that says none: anything else that reaches the
@@ -283,6 +296,18 @@ mod tests {
             assert!(cfg!(unix) || line.is_ascii(), "{line}");
             assert_eq!(Order::read(&line), Some(order));
         }
+    }
+
+    #[test]
+    fn an_order_s_kind_says_nothing_of_what_is_in_it() {
+        let code = Order::Reply {
+            request: json!(7),
+            content: Some(json!({ "code": "AB-12" })),
+        };
+        assert_eq!(
+            (code.kind(), Order::Stop.kind()),
+            ("reply".into(), "stop".into())
+        );
     }
 
     #[test]

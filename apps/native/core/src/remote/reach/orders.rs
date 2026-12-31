@@ -112,7 +112,7 @@ impl Given {
             What::Order { order, .. } => match order {
                 Order::Say { text, .. } => Some(text),
                 other => {
-                    eprintln!("computers\tan order was refused: {}", other.line().trim());
+                    eprintln!("computers\tan order was refused: {}", other.kind());
                     return None;
                 }
             },

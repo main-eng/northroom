@@ -1451,10 +1451,12 @@ impl Client {
         let before = self.asks.len();
         self.asks
             .retain(|(asked, _, _)| Some(asked) != params.get("requestId"));
-        if self.asks.len() == before || !self.asks.is_empty() || !self.busy() {
+        if self.asks.len() == before || !self.asks.is_empty() {
             return Vec::new();
         }
-        vec![Out::Report("activity=working".to_owned())]
+        // Between turns, the last one is over and may not have been looked at.
+        let is = if self.busy() { "working" } else { "finished" };
+        vec![Out::Report(format!("activity={is}"))]
     }
 
     /// The agent asks for leave, or asks questions: the person is to answer. Anything else it
@@ -1530,8 +1532,11 @@ impl Client {
         };
         self.asks.remove(at);
         let mut outs = vec![Out::Send(wire::result(request, answer))];
-        if self.asks.is_empty() && self.busy() {
-            outs.push(Out::Report("activity=working".to_owned()));
+        if self.asks.is_empty() {
+            // Between turns the agent asks too, for a tool's sign-in say: nothing else would say
+            // that the person is no longer needed. They are here, so nothing is news to them.
+            let is = if self.busy() { "working" } else { "idle" };
+            outs.push(Out::Report(format!("activity={is}")));
         }
         outs
     }

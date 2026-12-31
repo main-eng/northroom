@@ -533,6 +533,23 @@ fn a_page_the_agent_sends_the_person_to_is_shown_and_it_is_told_whether_they_wen
     }
 }
 
+/// A tool's server asks for a sign-in once the turn that wanted it is over (`/mcp reconnect` in
+/// Claude). The session went on needing the person until their next words, and the phone takes
+/// none while it does (2026-12-31, found in review).
+#[test]
+fn a_page_asked_for_between_turns_needs_the_person_no_longer_than_it_is_asked() {
+    let mut client = open();
+    client.heard(&sends_to(61, "https://mail.example/sign-in"));
+    let went = Order::Answer {
+        request: json!(61),
+        option: Some(WENT.to_owned()),
+    };
+    assert_eq!(reports(&client.told(&went)), ["activity=idle"]);
+    client.heard(&sends_to(62, "https://mail.example/sign-in"));
+    let taken_back = wire::notice(WITHDRAWN, json!({ "requestId": 62 }));
+    assert_eq!(reports(&client.heard(&taken_back)), ["activity=finished"]);
+}
+
 #[test]
 fn what_the_agent_calls_the_conversation_names_the_session() {
     let mut client = open();
