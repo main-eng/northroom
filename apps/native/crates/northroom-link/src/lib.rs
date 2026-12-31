@@ -12,6 +12,9 @@
 //! end talks through a program it starts (`Client::through`), and the accepting end listens at
 //! a socket of its own computer (`local`). The messages are the same; who is at the other end
 //! is then that connection's to prove.
+//!
+//! Whoever runs the computer may forbid all of it (`rules`): each way a link begins takes a
+//! `Permit`, which only the rules give.
 
 mod client;
 mod host;
@@ -22,6 +25,7 @@ pub mod local;
 mod network;
 pub mod notice;
 mod pipe;
+pub mod rules;
 mod wire;
 
 pub use client::{Client, Heard, Sending};
@@ -29,6 +33,7 @@ pub use host::{Event, Host};
 pub use lanes::{Lane, Waiting};
 pub use network::Networks;
 
+use crate::rules::Permit;
 use iroh::endpoint::{presets, BindOpts, Builder};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, RelayUrl, SecretKey};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -125,7 +130,12 @@ fn port_of(key: &Key) -> u16 {
 /// A device's end of every link it makes or accepts. No address is published or looked up
 /// anywhere: a device is dialled by an `Address` it was handed. One that accepts listens at its
 /// own port (`port_of`), or at any where another program has that one.
-async fn endpoint(secret: &Secret, relays: &Relays, accepts: bool) -> Result<Endpoint, Error> {
+async fn endpoint(
+    _: &Permit,
+    secret: &Secret,
+    relays: &Relays,
+    accepts: bool,
+) -> Result<Endpoint, Error> {
     if accepts {
         let port = port_of(&secret.public());
         // Some computers have no IPv6. One that has it is to be reached by it, at another port

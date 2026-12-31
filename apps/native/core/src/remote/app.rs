@@ -19,8 +19,9 @@ use crate::strings::{format, key, text};
 use crate::terminal::launch::Elsewhere;
 use crate::terminal::{Palette, Terminal, ViewSize};
 use crate::Relock;
+use northroom_link::rules::Closed;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 static LINK: Mutex<Option<Link>> = Mutex::new(None);
@@ -481,6 +482,66 @@ pub fn forget(key: &Key) -> Result<(), String> {
 /// reconnect, and the ones out to the computers this one paired with.
 #[no_mangle]
 pub extern "C" fn nr_phone_link_start() {
+    let mut closed = CLOSED.relock();
+    // Followed before they are read, so no change falls between the two.
+    match crate::rules::follow(rules_changed) {
+        Ok(following) => *RULES.relock() = Some(following),
+        Err(why) => eprintln!("rules\ta change to them is not heard: {why}"),
+    }
+    *closed = crate::rules::permit().err();
+    log_rules(closed.as_ref());
+    open_links();
+}
+
+/// Why the rules of this computer forbid links, as those here last heard it.
+static CLOSED: Mutex<Option<Closed>> = Mutex::new(None);
+/// Hears of changes to the rules for as long as this program runs.
+static RULES: Mutex<Option<crate::rules::Following>> = Mutex::new(None);
+/// What a program that is there only to be reached does once nothing may reach it.
+static ONCE_CLOSED: OnceLock<fn()> = OnceLock::new();
+
+/// The rules of this computer may have changed. When they did, every link ends, and those they
+/// allow now are made again: what is paired stays paired meanwhile.
+fn rules_changed() {
+    let mut was = CLOSED.relock();
+    let closed = crate::rules::permit().err();
+    if *was == closed {
+        return;
+    }
+    was.clone_from(&closed);
+    log_rules(closed.as_ref());
+    // Let go of outside its lock: that waits for the devices to be told.
+    let ended = LINK.relock().take();
+    drop(ended);
+    open_links();
+    if let Some(reach) = reach_if_open() {
+        reach.rules_changed();
+    }
+    crate::remote::stay::rules_changed();
+    crate::notify_changed();
+    if let Some(leave) = ONCE_CLOSED.get().filter(|_| closed.is_some()) {
+        leave();
+    }
+}
+
+/// Writes down what the rules forbid, and what they say that this version does not know.
+fn log_rules(closed: Option<&Closed>) {
+    let unknown = northroom_link::rules::unknown();
+    if closed.is_none() && unknown.is_empty() {
+        return;
+    }
+    let says = closed.map(ToString::to_string).unwrap_or_default();
+    eprintln!("rules\t{says} not known here: {unknown:?}");
+    crate::diagnostics::write_with(
+        crate::diagnostics::Level::Warn,
+        "this computer has rules",
+        &serde_json::json!({ "closed": says, "not_known": unknown }),
+    );
+}
+
+/// Opens the links to and from what is paired with this computer, those that are not open and
+/// that its rules allow.
+fn open_links() {
     if Reach::keeps_any(&crate::paths::get().support) {
         reach();
     }
@@ -500,12 +561,17 @@ pub extern "C" fn nr_phone_link_start() {
 
 /// Starts the link for the host with no window (`remote::host`): it listens at this
 /// computer's own socket, and devices dial it by key when any is paired. False when neither can
-/// be, which leaves the host nothing to serve through. Windows has no such socket.
-pub(crate) fn start_for_host() -> bool {
+/// be, which leaves the host nothing to serve through. Windows has no such socket. Once the rules
+/// of this computer forbid all of it, `leave` is called.
+pub(crate) fn start_for_host(leave: fn()) -> bool {
+    let _ = ONCE_CLOSED.set(leave);
     nr_phone_link_start();
+    let allowed = CLOSED.relock().is_none();
     let link = LINK.relock();
-    link.as_ref()
-        .is_some_and(|link| cfg!(windows) || link.listens_here())
+    allowed
+        && link
+            .as_ref()
+            .is_some_and(|link| cfg!(windows) || link.listens_here())
 }
 
 /// Ends the host's links, and with them its socket.

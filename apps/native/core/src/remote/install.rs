@@ -6,6 +6,7 @@
 //! a sign-in that needs a password or a code typed fails, and its words are shown.
 
 use crate::remote::host::{COPY_FOLDER, MISSING, MISSING_STATUS, PROGRAM, VERSION};
+use northroom_link::rules::{self, Permit};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -57,7 +58,7 @@ impl Ssh {
 
     /// The command that runs `line` on `target`, with no terminal there and no question asked
     /// here, and that notices within a minute when the other computer has gone quiet.
-    pub fn command(&self, target: &str, line: &str) -> Command {
+    pub fn command(&self, _: &Permit, target: &str, line: &str) -> Command {
         let mut command = Command::new(&self.program);
         command
             .args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15"])
@@ -78,8 +79,9 @@ impl Ssh {
     /// Runs `line` on `target`, feeding it `input`, and returns what it printed. An error is
     /// its last words on its error output.
     pub fn run(&self, target: &str, line: &str, input: &[u8]) -> Result<String, String> {
+        let permit = rules::permit().map_err(|closed| closed.to_string())?;
         let mut child = self
-            .command(target, line)
+            .command(&permit, target, line)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

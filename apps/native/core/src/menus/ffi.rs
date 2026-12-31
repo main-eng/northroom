@@ -250,9 +250,11 @@ fn bar_state<'a>(
     update_label: &'a str,
     phones: &'a [crate::remote::app::Paired],
 ) -> menus::BarState<'a> {
-    let reached = crate::remote::app::is_connected_to() && crate::remote::stay::can();
+    let links = crate::rules::allow_links();
+    let reached = links && crate::remote::app::is_connected_to() && crate::remote::stay::can();
     menus::BarState {
         phones,
+        links,
         stays: reached.then(crate::remote::stay::is_on),
         update_label,
         update_enabled: crate::update::ffi::menu_enabled(),
@@ -428,11 +430,9 @@ fn run_bar(command: BarCommand) -> Effect {
         BarCommand::EditShortcuts => edit_shortcuts(),
         BarCommand::ChooseDrive => Effect::ChooseDrive,
         BarCommand::ConnectPhone => connect_phone(),
-        BarCommand::ConnectMachine => {
-            ask(Ask::AddMachine, menus::connect_machine_prompt(language()))
-        }
+        BarCommand::ConnectMachine => connect_machine(),
         BarCommand::ForgetPhone(key) => ask_to_forget_phone(key),
-        BarCommand::ToggleStay => toggle_stay(),
+        BarCommand::ToggleStay => closed().unwrap_or_else(toggle_stay),
         BarCommand::ToggleSidebar => {
             crate::window::ffi::toggle_sidebar();
             Effect::Changed
@@ -1377,6 +1377,8 @@ enum Ask {
     Quit,
     /// A phone's pairing code is on screen; either answer takes it off.
     Pair,
+    /// Nothing: it only tells.
+    Told,
     /// Pair with the computer that showed this link once confirmed.
     Join(String),
     /// Forget the paired phone with this key once confirmed.
@@ -1641,7 +1643,7 @@ fn do_asked(ask: Ask, name: &str) -> Effect {
         }
         Ask::StartCommand(choice) => approve_and_start(&choice),
         Ask::AddAgent => add_agent(name),
-        Ask::AddMachine => add_machine(name),
+        Ask::AddMachine => closed().unwrap_or_else(|| add_machine(name)),
         Ask::ForgetPhone(key) => match crate::remote::app::forget(&key) {
             Ok(()) => changed(None),
             Err(why) => {
@@ -1650,12 +1652,12 @@ fn do_asked(ask: Ask, name: &str) -> Effect {
                 Effect::Toast(title, why)
             }
         },
-        Ask::Join(link) => {
+        Ask::Join(link) => closed().unwrap_or_else(|| {
             crate::remote::app::pair_with(&link);
             changed(None)
-        }
+        }),
         Ask::Quit => Effect::Quit,
-        Ask::Unlock(_) | Ask::Pair => changed(None),
+        Ask::Unlock(_) | Ask::Pair | Ask::Told => changed(None),
     }
 }
 
@@ -1688,6 +1690,9 @@ pub extern "C" fn nr_prompt_unlock() -> NrMenuEffect {
 /// Shows a phone the pairing link as a QR code (`menus::pair_prompt`), or says why the link
 /// could not start.
 fn connect_phone() -> Effect {
+    if let Some(closed) = closed() {
+        return closed;
+    }
     let shown = crate::remote::app::invite().and_then(|link| {
         let code = crate::remote::code::modules(&link).ok_or_else(String::new)?;
         Ok((link, code))
@@ -1699,6 +1704,18 @@ fn connect_phone() -> Effect {
         }
         Err(why) => Effect::Toast(menus::pair_failed(language()), why),
     }
+}
+
+/// Asks which machine to reach through SSH (`menus::connect_machine_prompt`).
+fn connect_machine() -> Effect {
+    closed().unwrap_or_else(|| ask(Ask::AddMachine, menus::connect_machine_prompt(language())))
+}
+
+/// What takes the place of a link's dialog, or follows it when the rules came while it was open:
+/// those of this computer forbid links.
+fn closed() -> Option<Effect> {
+    let closed = crate::rules::permit().err()?;
+    Some(ask(Ask::Told, menus::closed_prompt(&closed, language())))
 }
 
 /// The pairing link the dialog last showed as a code.
@@ -1806,8 +1823,7 @@ pub(crate) fn prompt_pairing() -> bool {
 
 /// Opens Connect Over SSH's dialog for a check's `machine` step. Whether it is ready to show.
 pub(crate) fn prompt_machine() -> bool {
-    let asked = ask(Ask::AddMachine, menus::connect_machine_prompt(language()));
-    matches!(asked, Effect::Prompt)
+    matches!(connect_machine(), Effect::Prompt)
 }
 
 /// Quits, or confirms first while sessions are working or waiting (`menus::quit_prompt`).

@@ -40,6 +40,7 @@ format (ADR-0003), no account (ADR-0008) and no backend (ADR-0006).
 | 3D models, their stills and the opened model          | Core `model/` on the GPU, with the shell's `screens/model.rs`                                                                                     |
 | Updates                                               | GitHub releases, checked and verified in core `update/`                                                                                           |
 | A paired phone's link (ADR-0016)                      | Core `remote/` with `crates/northroom-link`                                                                                                       |
+| What a company forbids (ADR-0037)                     | `crates/northroom-link/src/rules.rs`, with core `rules.rs`; the page for IT is `docs/company-rules.md`                                            |
 | A session's shell while the app is away               | `crates/northroom-keeper` (ADR-0017)                                                                                                              |
 | A session's agent, run over the Agent Client Protocol | `crates/northroom-bridge`, with core `sessions/bridge.rs` (ADR-0021)                                                                              |
 | What is said, written down (ADR-0022)                 | `crates/northroom-scribe`, with core `dictation/` and the shell's `kit/microphone.rs`                                                             |

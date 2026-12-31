@@ -3,6 +3,7 @@
 //! which is the one way to reach a phone whose app is not running. The relay and the maker see
 //! which device is told and when, never what.
 
+use crate::rules::Permit;
 use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305, NONCE_LEN};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use std::time::Duration;
@@ -79,7 +80,7 @@ async fn send(url: &str, body: Vec<u8>) -> Result<u16, reqwest::Error> {
 
 /// Posts `body`, a JSON message, to the relay at `url` and waits for its answer. Call it off
 /// any thread that must not wait.
-pub fn post(url: &str, body: Vec<u8>) -> Posted {
+pub fn post(_: Permit, url: &str, body: Vec<u8>) -> Posted {
     // The process's TLS provider, set once; iroh's links set the same one.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let runtime = match tokio::runtime::Builder::new_current_thread()

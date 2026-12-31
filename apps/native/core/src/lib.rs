@@ -47,6 +47,7 @@ pub mod pdf;
 pub(crate) mod places;
 pub mod preview;
 pub mod remote;
+pub mod rules;
 pub mod scene;
 pub mod script;
 pub mod scroll;

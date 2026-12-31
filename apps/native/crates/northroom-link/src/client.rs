@@ -3,6 +3,7 @@
 
 use crate::lanes::Lane;
 use crate::line::Line;
+use crate::rules::Permit;
 use crate::{dialled, endpoint, error, runtime, wire, Address, Error, Relays, Secret, PROTOCOL};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::Endpoint;
@@ -48,12 +49,18 @@ pub struct Client {
 
 impl Client {
     /// Dials the host at `address` as the device with `secret`.
-    pub fn connect(secret: Secret, relays: Relays, address: Address) -> Result<Self, Error> {
-        Self::connect_unless(secret, relays, address, || false)
+    pub fn connect(
+        permit: Permit,
+        secret: Secret,
+        relays: Relays,
+        address: Address,
+    ) -> Result<Self, Error> {
+        Self::connect_unless(permit, secret, relays, address, || false)
     }
 
     /// As `connect`, but gives up as soon as the try is `in_vain`, which it asks now and then.
     pub fn connect_unless(
+        permit: Permit,
         secret: Secret,
         relays: Relays,
         address: Address,
@@ -65,7 +72,11 @@ impl Client {
         let (started, start) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("northroom-link-client".to_owned())
-            .spawn(move || run(&secret, &relays, &address, &sent, received, &started))
+            .spawn(move || {
+                run(
+                    &permit, &secret, &relays, &address, &sent, received, &started,
+                );
+            })
             .map_err(error)?;
         loop {
             match start.recv_timeout(ASKED_EVERY) {
@@ -135,6 +146,7 @@ impl Drop for Client {
 }
 
 fn run(
+    permit: &Permit,
     secret: &Secret,
     relays: &Relays,
     address: &Address,
@@ -151,7 +163,7 @@ fn run(
     };
     runtime.block_on(async {
         let opened = tokio::select! {
-            opened = open(secret, relays, address) => opened,
+            opened = open(permit, secret, relays, address) => opened,
             () = line.ended() => return,
         };
         match opened {
@@ -170,11 +182,12 @@ fn run(
 type Streams = (SendStream, RecvStream);
 
 async fn open(
+    permit: &Permit,
     secret: &Secret,
     relays: &Relays,
     address: &Address,
 ) -> Result<(Endpoint, Connection, Streams), Error> {
-    let endpoint = endpoint(secret, relays, false).await?;
+    let endpoint = endpoint(permit, secret, relays, false).await?;
     let dial = async {
         let connection = endpoint
             .connect(dialled(address)?, PROTOCOL)

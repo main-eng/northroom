@@ -1563,7 +1563,8 @@ impl Link {
         }
         let relayed = relays != Relays::None;
         let secret = Secret::from_bytes(&self.secret);
-        let host = Host::start(secret, relays, self.events.clone())?;
+        let permit = crate::rules::permit()?;
+        let host = Host::start(permit, secret, relays, self.events.clone())?;
         // Another thread may have started one meanwhile: that one stays, and this one stops.
         if self.carriers.host.set(host).is_ok() {
             self.relayed.store(relayed, Ordering::Relaxed);
@@ -1750,7 +1751,10 @@ impl Link {
 /// for a socket, or another Northroom already listens there.
 #[cfg(unix)]
 fn listen_here(socket: &Path, events: &Sender<Event>) -> Option<northroom_link::local::Local> {
-    match northroom_link::local::Local::start(socket, events.clone()) {
+    let started = crate::rules::permit().map_err(northroom_link::Error::from);
+    let started = started
+        .and_then(|permit| northroom_link::local::Local::start(permit, socket, events.clone()));
+    match started {
         Ok(local) => Some(local),
         Err(failed) => {
             eprintln!("phone link\tthis computer's own socket is not listened at: {failed}");
@@ -1822,7 +1826,10 @@ fn post(service: &Mutex<Service>, notice: &Notice) {
     let Some(body) = notice.posted(seal) else {
         return;
     };
-    match post(&relay(), body) {
+    let Ok(permit) = crate::rules::permit() else {
+        return;
+    };
+    match post(permit, &relay(), body) {
         Posted::Taken => {}
         Posted::Gone => service.relock().forget_token(&notice.to.token),
         Posted::Failed(why) => eprintln!("phone link\ta notice was not sent: {why}"),
@@ -1885,7 +1892,7 @@ fn serve(
                 continue;
             }
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Disconnected) => break,
         }
         told = Instant::now();
         send(carriers, fetchers, changes(service, desk));
@@ -1895,6 +1902,8 @@ fn serve(
         looked = Instant::now();
         hand_on(posting.as_ref(), notices(service, desk));
     }
+    // The app may run on: a terminal a device watched gets its own size back.
+    service.relock().all_closed(desk);
 }
 
 /// Has `service` know where this computer is reached now, when `event` is a device that comes in: it

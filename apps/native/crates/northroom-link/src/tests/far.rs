@@ -146,19 +146,20 @@ fn joined(road: Road, by_key: bool) -> Client {
         answering(happened, move |link, lane, bytes| {
             host.send(link, lane, bytes)
         });
-        return Client::connect(Secret::generate(), Relays::None, address).expect("connects");
+        return Client::connect(leave(), Secret::generate(), Relays::None, address)
+            .expect("connects");
     }
     let name = format!("nr-far-{:?}.sock", std::thread::current().id());
     let socket = std::env::temp_dir().join(name.replace(['(', ')'], ""));
     let _ = std::fs::remove_file(socket.with_extension("far"));
     let (events, happened) = channel();
-    let local = local::Local::start(&socket, events).expect("the socket listens");
+    let local = local::Local::start(leave(), &socket, events).expect("the socket listens");
     answering(happened, move |link, lane, bytes| {
         local.send(link, lane, bytes)
     });
     let mut program = std::process::Command::new("nc");
     program.arg("-U").arg(lay_pipe(road, &socket));
-    Client::through(program).expect("the program starts")
+    Client::through(leave(), program).expect("the program starts")
 }
 
 const KEY: u8 = b'k';

@@ -5,6 +5,7 @@
 
 use crate::client::Client;
 use crate::line::{Line, LAST_WORDS};
+use crate::rules::Permit;
 use crate::{error, wire, Error};
 use std::io::{BufReader, Read};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
@@ -18,7 +19,7 @@ const SAID_MOST_BYTES: usize = 4096;
 impl Client {
     /// Opens a link through the program `command` starts. The link is open once the program
     /// runs; when the program can't reach the other end it closes, and `said` has why.
-    pub fn through(mut command: Command) -> Result<Self, Error> {
+    pub fn through(_: Permit, mut command: Command) -> Result<Self, Error> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

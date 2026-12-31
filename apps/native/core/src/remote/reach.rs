@@ -69,6 +69,8 @@ const RETRY_FIRST: Duration = Duration::from_millis(250);
 #[cfg(test)]
 const RETRY_FIRST: Duration = Duration::from_millis(5);
 const RETRY_MOST: Duration = Duration::from_secs(30);
+/// How long rules that forbid links are taken to stand when no change to them is heard.
+const RULES_KEPT: Duration = Duration::from_secs(60 * 60);
 /// The most of what an agent there opened that waits until it is known where the drive is.
 const OPENED_EARLY_MOST: usize = 8;
 /// A link's thread looks up every `HEARD_EVERY`. One that did not for this long was asleep, with
@@ -1116,6 +1118,8 @@ struct Inner {
     keeps: Mutex<()>,
     events: Arc<Events>,
     closed: AtomicBool,
+    /// The rules forbid links (`rules_changed`): the ones that are open end.
+    barred: AtomicBool,
     bell: Arc<Bell>,
     _networks: Networks,
     ssh: Ssh,
@@ -1184,12 +1188,20 @@ impl Reach {
             keeps: Mutex::new(()),
             events: Arc::new(events),
             closed: AtomicBool::new(false),
+            barred: AtomicBool::new(false),
             ssh,
         });
         for computer in computers {
             inner.reach(Linked::new(&inner, computer, None));
         }
         Self { inner }
+    }
+
+    /// The rules of this computer changed (`crate::rules`): its links end, or are made again.
+    pub fn rules_changed(&self) {
+        let barred = !crate::rules::allow_links();
+        self.inner.barred.store(barred, Ordering::Relaxed);
+        self.inner.bell.ring();
     }
 
     /// Whether `folder` keeps any computer, without opening the links.
@@ -1711,6 +1723,28 @@ impl Inner {
         self.closed.load(Ordering::Relaxed) || linked.forgotten.load(Ordering::Relaxed)
     }
 
+    fn barred(&self) -> bool {
+        self.barred.load(Ordering::Relaxed)
+    }
+
+    /// Whether a link that seems open is over all the same: the rules forbid it by now, or this
+    /// computer slept.
+    fn barred_or_slept(&self, awake: &mut Awake) -> bool {
+        self.barred() || awake.slept(SystemTime::now())
+    }
+
+    /// Whether the rules forbid a link to `linked`'s computer now, which then stands out of reach
+    /// and says so.
+    fn forbidden(&self, linked: &Linked) -> bool {
+        let Err(closed) = crate::rules::permit() else {
+            return false;
+        };
+        let (title, _) = crate::rules::words(&closed, crate::ffi::interface_language());
+        *linked.why.relock() = title.to_owned();
+        self.stands(linked, Standing::OutOfReach);
+        true
+    }
+
     /// Reaches `linked`'s computer again and again until it is forgotten or refuses.
     fn serve(self: &Arc<Self>, linked: &Arc<Linked>) {
         let mut wait = RETRY_FIRST;
@@ -1720,6 +1754,12 @@ impl Inner {
         while !self.over(linked) {
             // Counted from before the try: the networks may change while it fails.
             let rung = self.bell.rung();
+            if self.forbidden(linked) {
+                // Rung once the rules change. Why it is out of reach is asked anew then.
+                self.bell.wait(rung, RULES_KEPT);
+                linked.why.relock().clear();
+                continue;
+            }
             self.stands(linked, Standing::Connecting);
             let (ended, welcomed, said) = self.connect(linked);
             linked.link_went();
@@ -1782,14 +1822,16 @@ impl Inner {
     /// Opens the link to `linked`'s `computer`: through SSH for a machine reached that way, else
     /// dialled by its key.
     fn dial(&self, linked: &Linked, computer: &Computer) -> Option<Client> {
+        let permit = crate::rules::permit().ok()?;
         if let Some(target) = &computer.ssh {
-            let command = self.ssh.command(target, &install::connect_line());
-            return Client::through(command).ok();
+            let command = self.ssh.command(&permit, target, &install::connect_line());
+            return Client::through(permit, command).ok();
         }
         let secret = Secret::from_bytes(&self.secret);
         let tried = Tried::now(&self.bell);
-        let in_vain = || self.over(linked) || tried.is_in_vain(&self.bell);
-        Client::connect_unless(secret, computer.relays(), computer.address()?, in_vain).ok()
+        let in_vain = || self.over(linked) || self.barred() || tried.is_in_vain(&self.bell);
+        let (relays, address) = (computer.relays(), computer.address()?);
+        Client::connect_unless(permit, secret, relays, address, in_vain).ok()
     }
 
     /// Dials the computer and talks with it until the link ends. Also whether it welcomed this
@@ -1821,7 +1863,7 @@ impl Inner {
         let tried = Tried::now(&self.bell);
         loop {
             let heard = client.hear(HEARD_EVERY);
-            if awake.slept(SystemTime::now()) {
+            if self.barred_or_slept(&mut awake) {
                 // Dialled again at once, not after a wait.
                 self.bell.ring();
                 return (Ended::Lost, welcomed, String::new());

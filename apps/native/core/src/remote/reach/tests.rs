@@ -91,6 +91,42 @@ fn palette() -> Palette {
 }
 
 #[test]
+fn a_link_ends_once_the_rules_forbid_it_and_is_made_again_once_they_do_not() {
+    let (there, here) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let desk = OneTerminal::default();
+    let named = "Desktop".to_owned();
+    let link = Link::start(there.path(), Relays::None, named, desk.clone()).unwrap();
+    let reach = Reach::open(here.path(), "Laptop".to_owned(), quiet());
+    assert!(reach.pair(&local(&link.invite().unwrap())));
+    let seen = connected(&reach);
+    let terminal = reach.show(&seen.key, "s1", view(), palette()).unwrap();
+
+    // What `rules_changed` does once a rule forbids links.
+    let bar = |barred| {
+        reach.inner.barred.store(barred, Ordering::Relaxed);
+        reach.inner.bell.ring();
+    };
+    bar(true);
+    let is_linked = || link.devices_seen().iter().any(|(_, connected)| *connected);
+    found("the other computer sees it end", || {
+        (!is_linked()).then_some(())
+    });
+    let still = found("and so does this one", || {
+        let still = reach.computers().remove(0);
+        (still.standing != Standing::Connected).then_some(still)
+    });
+    assert_eq!((still.name.as_str(), still.key), ("Desktop", seen.key));
+    assert_eq!(link.devices().len(), 1, "it stays paired");
+
+    bar(false);
+    connected(&reach);
+    desk.writes(b", and back");
+    found("the terminal goes on", || {
+        terminal.transcript().contains("and back").then_some(())
+    });
+}
+
+#[test]
 fn a_computer_pairs_with_another_shows_its_session_and_is_kept_until_forgotten() {
     let (there, here) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let desk = OneTerminal::default();

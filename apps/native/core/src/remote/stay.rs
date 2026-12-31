@@ -226,13 +226,23 @@ pub fn is_on() -> bool {
 /// The app opened, and serves this computer's devices itself.
 pub fn app_opened() {
     if let Some(told) = Told::here().filter(Told::is_there) {
-        keep_awake();
+        rules_changed();
         // One that ended is started again by nothing else. One that is there stays the only one.
         if cfg!(windows) {
             if let Err(why) = start(&told) {
                 eprintln!("stay\t{why}");
             }
         }
+    }
+}
+
+/// Keeps this computer from going to sleep only while its rules let it be reached. The switch stays
+/// as it is: it is the person's, and holds again once the rules do.
+pub fn rules_changed() {
+    if is_on() && crate::rules::allow_links() {
+        keep_awake();
+    } else {
+        let_sleep();
     }
 }
 

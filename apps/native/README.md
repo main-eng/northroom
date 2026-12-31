@@ -92,6 +92,8 @@ filesystem. The test has no clock-based pass threshold.
   path to the executable, defaulting to a snapshot of the current build.
 - `NR_SSH=<program>` is run in place of `ssh`, with the same arguments, to reach a machine
   (Connect Over SSH…, or a check's `machine` step).
+- `NR_RULES=<folder>` is where a check puts the `rules.json` a company would (ADR-0037). It holds as
+  well as the system's own, so it can only forbid more.
 - `NR_KEEPERS=<folder>` gives a check's sessions keepers, listening in that folder. Keep its
   path short, and end the sessions when the check is done: they outlive the app.
 - `NR_MICROPHONE_HEARS=<file>` is heard in place of the microphone, at the pace it was said,

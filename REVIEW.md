@@ -273,6 +273,8 @@ The Mac a review runs on never runs this code.
   (1.21.0: ending a program could leave one it had just started).
 - A date or size kept of a file before the last thing that changes it: copying a resource fork moves
   the date (1.19.0: the phone's second save was thrown away).
+- A way to reach another device that begins without a `northroom_link::rules::Permit`, or keeps one
+  for later: a company's rule has to hold for it too (ADR-0037).
 - A program started in a folder from someone else finds that folder's own first: by an empty part of
   the `PATH`, by npm's `node_modules/.bin`, by Windows' search (1.19.0: a cloned folder's `node`).
 - A limit against files made to do harm that ordinary files reach, or that leaves things out in place

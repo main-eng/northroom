@@ -359,13 +359,15 @@ fn wait_to_be_told() {
 }
 
 /// Waits until the app is not open and no other host serves: for their locks, which the system
-/// lets go as they end. Returns what serves then. It is the program there is by then: the app may
-/// have been updated meanwhile.
+/// lets go as they end; and until the rules of this computer let it be reached. Returns what serves
+/// then. It is the program there is by then: the app may have been updated meanwhile.
 fn next_to_serve(support: &Path) -> std::io::Result<Vec<String>> {
     for lock in [OPEN, SERVES.file] {
         // Let go at once: only the wait is wanted.
         drop(locked(&support.join(lock))?);
     }
+    // A host that nothing may reach would leave at once, and the system start it over and over.
+    crate::rules::wait_for_links();
     crate::remote::stay::host("serve").map_err(std::io::Error::other)
 }
 
@@ -487,8 +489,29 @@ mod told {
     }
 }
 
-/// Serves this computer's sessions until told to stop.
+/// Has this host stop, as if it was told to.
+fn leave() {
+    #[cfg(unix)]
+    STOPPING.store(true, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(windows)]
+    tell_to_stop(std::process::id().cast_signed());
+}
+
+/// Whether the rules of this computer let it be reached; when not, says so to whoever asked, which
+/// is another computer over SSH or the log.
+fn may_be_reached() -> bool {
+    let closed = crate::rules::permit().err();
+    if let Some(closed) = &closed {
+        eprintln!("{}: {closed}", crate::remote::run::computer_name());
+    }
+    closed.is_none()
+}
+
+/// Serves this computer's sessions until told to stop, or until its rules let nothing reach them.
 fn serve(drive: Option<&Path>) -> ExitCode {
+    if !may_be_reached() {
+        return ExitCode::FAILURE;
+    }
     #[cfg(windows)]
     let told = Told::here();
     crate::start();
@@ -524,7 +547,7 @@ fn serve(drive: Option<&Path>) -> ExitCode {
         return ExitCode::FAILURE;
     }
     crate::ffi::open_look_for_host();
-    if !crate::remote::app::start_for_host() {
+    if !crate::remote::app::start_for_host(leave) {
         eprintln!("nothing can reach this computer's sessions");
         return ExitCode::FAILURE;
     }
@@ -678,6 +701,9 @@ fn connect(_: Option<&str>) -> ExitCode {
 #[cfg(unix)]
 fn connect(wants: Option<&str>) -> ExitCode {
     use std::net::Shutdown;
+    if !may_be_reached() {
+        return ExitCode::FAILURE;
+    }
     let paths = crate::paths::get();
     if let Some(wants) = wants {
         if is_installed_copy() && older(VERSION, wants) {

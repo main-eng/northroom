@@ -4,12 +4,17 @@ use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(10);
 
+/// Leave to link, on a computer whose rules forbid nothing.
+fn leave() -> Permit {
+    rules::permit().expect("this computer's rules allow links")
+}
+
 /// A host with no relay and the address a device on the same machine dials it at.
 fn local_host() -> (Host, Receiver<Event>, Address, Key) {
     let secret = Secret::generate();
     let key = secret.public();
     let (events, happened) = channel();
-    let host = Host::start(secret, Relays::None, events).expect("the host starts");
+    let host = Host::start(leave(), secret, Relays::None, events).expect("the host starts");
     let mut address = host.address();
     // The host listens on every interface; dial it on this machine.
     address.direct = address
@@ -35,7 +40,8 @@ fn messages_cross_both_ways_and_the_host_learns_who_dialled() {
     assert_eq!(address.key, host_key);
     let phone = Secret::generate();
     let phone_key = phone.public();
-    let client = Client::connect(phone, Relays::None, address).expect("the phone connects");
+    let client =
+        Client::connect(leave(), phone, Relays::None, address).expect("the phone connects");
 
     client.send(Lane::Live, b"hello".to_vec());
     let Event::Opened { link, peer } = happened.recv_timeout(WAIT).expect("opened") else {
@@ -64,7 +70,7 @@ fn a_host_that_starts_again_is_where_it_was() {
     let secret = Secret::generate();
     let start = || {
         let (events, _) = channel();
-        Host::start(secret.clone(), Relays::None, events).expect("the host starts")
+        Host::start(leave(), secret.clone(), Relays::None, events).expect("the host starts")
     };
     let ports = |host: &Host| -> Vec<u16> {
         let sockets = host.endpoint.bound_sockets();
@@ -83,8 +89,8 @@ fn a_host_that_starts_again_is_where_it_was() {
 #[test]
 fn a_closed_link_ends_for_the_device() {
     let (host, happened, address, _) = local_host();
-    let client =
-        Client::connect(Secret::generate(), Relays::None, address).expect("the phone connects");
+    let client = Client::connect(leave(), Secret::generate(), Relays::None, address)
+        .expect("the phone connects");
     client.send(Lane::Live, b"let me in".to_vec());
     let Event::Opened { link, .. } = happened.recv_timeout(WAIT).expect("opened") else {
         panic!("the first event is the link opening");
@@ -98,8 +104,8 @@ fn a_closed_link_ends_for_the_device() {
 #[test]
 fn a_large_message_arrives_whole() {
     let (host, happened, address, _) = local_host();
-    let client =
-        Client::connect(Secret::generate(), Relays::None, address).expect("the phone connects");
+    let client = Client::connect(leave(), Secret::generate(), Relays::None, address)
+        .expect("the phone connects");
     let large: Vec<u8> = (0..1_000_000u32).map(|n| n as u8).collect();
     client.send(Lane::Live, large.clone());
     let Event::Opened { link, .. } = happened.recv_timeout(WAIT).expect("opened") else {
@@ -116,6 +122,7 @@ fn a_large_message_arrives_whole() {
 fn a_relay_address_must_be_a_url() {
     let (events, _happened) = channel();
     let failed = Host::start(
+        leave(),
         Secret::generate(),
         Relays::At("not a url".to_owned()),
         events,
@@ -130,12 +137,12 @@ fn a_link_through_a_program_reaches_this_computer_s_own_socket() {
     std::fs::create_dir_all(&folder).expect("a folder");
     let socket = folder.join("host.sock");
     let (events, happened) = channel();
-    let local = local::Local::start(&socket, events).expect("the socket listens");
+    let local = local::Local::start(leave(), &socket, events).expect("the socket listens");
     // `nc -U` joins its input and output to the socket, as the host's own program does for a
     // connection the person made.
     let mut joined = std::process::Command::new("nc");
     joined.arg("-U").arg(&socket);
-    let client = Client::through(joined).expect("the program starts");
+    let client = Client::through(leave(), joined).expect("the program starts");
 
     client.send(Lane::Live, b"hello".to_vec());
     let Event::OpenedHere { link } = happened.recv_timeout(WAIT).expect("opened") else {
@@ -171,7 +178,7 @@ fn a_program_that_cannot_reach_the_other_end_says_why() {
     // Its output ends first, and the link must not be heard to close before it said why.
     let says = "exec >&-; sleep 0.2; echo 'no route to the host' >&2; exit 255";
     failing.args(["-c", says]);
-    let client = Client::through(failing).expect("the program starts");
+    let client = Client::through(leave(), failing).expect("the program starts");
     assert_eq!(client.hear(WAIT), Heard::Closed);
     assert_eq!(client.said(), "no route to the host");
 }
@@ -180,7 +187,7 @@ fn a_program_that_cannot_reach_the_other_end_says_why() {
 fn dropping_a_link_through_a_program_ends_the_program() {
     let mut waiting = std::process::Command::new("cat");
     waiting.stdin(std::process::Stdio::piped());
-    let client = Client::through(waiting).expect("the program starts");
+    let client = Client::through(leave(), waiting).expect("the program starts");
     let sending = client.sending();
     sending.send(Lane::Live, b"echoed".to_vec());
     assert_eq!(client.receive(WAIT), Some(b"echoed".to_vec()));
@@ -195,7 +202,7 @@ fn agreed_with(
     groups: Option<Vec<&'static dyn rustls::crypto::SupportedKxGroup>>,
 ) -> Option<rustls::NamedGroup> {
     runtime().expect("a runtime").block_on(async {
-        let host = endpoint(&Secret::generate(), &Relays::None, true)
+        let host = endpoint(&leave(), &Secret::generate(), &Relays::None, true)
             .await
             .expect("the host binds");
         let mut address = address_of(&host);
@@ -241,7 +248,8 @@ fn a_device_from_before_post_quantum_still_connects() {
 /// A device and a host's end of its link, with what the host heard.
 fn linked() -> (Client, Host, Receiver<Event>, u64) {
     let (host, happened, address, _) = local_host();
-    let client = Client::connect(Secret::generate(), Relays::None, address).expect("connects");
+    let client =
+        Client::connect(leave(), Secret::generate(), Relays::None, address).expect("connects");
     client.send(Lane::Live, b"hello".to_vec());
     let Event::Opened { link, .. } = happened.recv_timeout(WAIT).expect("opened") else {
         panic!("the first event is the link opening");
@@ -328,10 +336,10 @@ fn each_lane_keeps_its_order_on_a_link_by_key() {
 fn each_lane_keeps_its_order_through_a_program() {
     let socket = std::env::temp_dir().join(format!("nr-lanes-{}.sock", std::process::id()));
     let (events, happened) = channel();
-    let local = local::Local::start(&socket, events).expect("the socket listens");
+    let local = local::Local::start(leave(), &socket, events).expect("the socket listens");
     let mut joined = std::process::Command::new("nc");
     joined.arg("-U").arg(&socket);
-    let client = Client::through(joined).expect("the program starts");
+    let client = Client::through(leave(), joined).expect("the program starts");
     let Ok(Event::OpenedHere { link }) = happened.recv_timeout(WAIT) else {
         panic!("the first event is the link opening");
     };

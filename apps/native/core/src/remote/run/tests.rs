@@ -21,6 +21,8 @@ pub(crate) struct OneTerminal {
     pub(crate) typed: Arc<Mutex<Vec<String>>>,
     /// The sizes it was fitted to, as "session columns x lines".
     pub(crate) fitted: Arc<Mutex<Vec<String>>>,
+    /// The sessions that got their own size back.
+    pub(crate) freed: Arc<Mutex<Vec<String>>>,
     /// The sessions it was asked to end.
     pub(crate) ended: Arc<Mutex<Vec<String>>>,
     /// The folders it was asked to start a session in; empty for the top of its drive.
@@ -147,6 +149,8 @@ impl Desk for OneTerminal {
             self.fitted
                 .relock()
                 .push(format!("{session} {}x{}", grid.columns, grid.lines));
+        } else {
+            self.freed.relock().push(session.to_owned());
         }
     }
 
@@ -425,7 +429,8 @@ fn phone(invite: &Invite, secret: Secret) -> Client {
         relay: None,
         direct,
     };
-    Client::connect(secret, Relays::None, address).expect("the phone connects")
+    let permit = crate::rules::permit().expect("this computer's rules allow links");
+    Client::connect(permit, secret, Relays::None, address).expect("the phone connects")
 }
 
 fn told(client: &Client) -> serde_json::Value {
@@ -501,6 +506,30 @@ fn paired_phone(link: &Link) -> Client {
     assert_eq!(told(&client)["type"], "welcome");
     assert_eq!(told(&client)["type"], "sessions");
     client
+}
+
+/// The rules of a computer can end its link while the app runs on (`remote::app::rules_changed`).
+#[test]
+fn a_terminal_a_phone_watched_has_its_own_size_once_the_whole_link_ends() {
+    let folder = tempfile::tempdir().unwrap();
+    let desk = OneTerminal::default();
+    let link = Link::start(folder.path(), Relays::None, "Mac".to_owned(), desk.clone()).unwrap();
+    let client = paired_phone(&link);
+    let watch = r#"{"type":"watch","session":"s1","columns":48,"lines":30}"#;
+    ask(&client, watch);
+    while told(&client)["type"] != "screen" {}
+    assert_eq!(*desk.fitted.relock(), ["s1 48x30"]);
+    drop(link);
+    let ended = Instant::now();
+    while desk.freed.relock().is_empty() {
+        assert!(
+            ended.elapsed() < WAIT,
+            "the terminal keeps the phone's size"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(*desk.freed.relock(), ["s1"]);
+    while client.receive(WAIT).is_some() {}
 }
 
 /// The phone shows the computer's Home, so it asks for no folder's files, and is told how Home is

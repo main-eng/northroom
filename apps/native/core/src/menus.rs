@@ -429,6 +429,8 @@ pub struct BarState<'a> {
     pub locates: bool,
     /// What is paired with this computer, for the item that forgets one.
     pub phones: &'a [crate::remote::app::Paired],
+    /// The rules of this computer let it link with others (`crate::rules`).
+    pub links: bool,
     /// Whether this computer stays reachable while the app is closed; `None` with nothing paired
     /// that would reach it, or no way to.
     pub stays: Option<bool>,
@@ -657,10 +659,15 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                 Entry::item(SHORTCUTS_ENTRY, say(key::MENU_KEYBOARD_SHORTCUTS)),
                 Entry::item("change-drive", say(key::MENU_CHANGE_DRIVE_FOLDER))
                     .enabled(state.drive_changeable),
+                // Stays when the rules forbid links, to say that they do (`closed_prompt`).
                 Entry::item("connect-phone", say(key::MENU_CONNECT_PHONE)),
-                Entry::item("connect-machine", say(key::MENU_CONNECT_MACHINE)),
             ]
             .into_iter()
+            .chain(
+                state
+                    .links
+                    .then(|| Entry::item("connect-machine", say(key::MENU_CONNECT_MACHINE))),
+            )
             .chain(
                 state
                     .stays
@@ -1335,6 +1342,21 @@ pub fn pair_prompt(code: Vec<Vec<bool>>, language: &str) -> Prompt {
         destructive: false,
         secret: false,
         code: Some(code),
+    }
+}
+
+/// What takes the place of the dialogs that link this computer with another when its rules forbid
+/// that: who turned it off, or what is wrong with the rules. It asks nothing.
+pub fn closed_prompt(closed: &northroom_link::rules::Closed, language: &str) -> Prompt {
+    let (title, message) = crate::rules::words(closed, language);
+    Prompt {
+        title: title.to_owned(),
+        message: Some(message),
+        value: None,
+        buttons: None,
+        destructive: false,
+        secret: false,
+        code: None,
     }
 }
 
@@ -2033,6 +2055,7 @@ mod tests {
         web: None,
         locates: true,
         phones: &[],
+        links: true,
         stays: None,
         files: NO_FILES,
         sends: text::Sends {
@@ -2206,6 +2229,23 @@ mod tests {
         );
         assert_eq!(bar_command("forget-phone:not-a-key"), None);
         assert!(separators_are_tidy(&menu));
+    }
+
+    #[test]
+    fn what_the_rules_forbid_is_not_offered_and_one_item_is_left_to_say_so() {
+        let titled = |links| {
+            let mut titles = titles(&menu_bar(BarState { links, ..STATE }).remove(0));
+            titles.retain(|title| title.starts_with("Connect"));
+            titles
+        };
+        assert_eq!(titled(true), ["Connect Device…", "Connect Over SSH…"]);
+        assert_eq!(titled(false), ["Connect Device…"]);
+        let told = closed_prompt(&northroom_link::rules::Closed::ByRule, "en");
+        assert_eq!(told.title, "Turned off by your company");
+        assert!(
+            told.buttons.is_none() && told.value.is_none(),
+            "it asks nothing"
+        );
     }
 
     #[test]

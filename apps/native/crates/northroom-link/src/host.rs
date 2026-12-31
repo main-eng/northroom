@@ -3,6 +3,7 @@
 
 use crate::lanes::{Head, Lane, Waiting};
 use crate::line::{Line, Lines};
+use crate::rules::Permit;
 use crate::{address_of, endpoint, error, runtime, wire, Address, Error, Key, Relays, Secret};
 use iroh::endpoint::{Connection, Incoming};
 use iroh::Endpoint;
@@ -43,13 +44,22 @@ pub struct Host {
 
 impl Host {
     /// Starts accepting links as the device with `secret`, reporting them to `events`.
-    pub fn start(secret: Secret, relays: Relays, events: Sender<Event>) -> Result<Self, Error> {
+    pub fn start(
+        permit: Permit,
+        secret: Secret,
+        relays: Relays,
+        events: Sender<Event>,
+    ) -> Result<Self, Error> {
         let (lines, stop) = (Lines::default(), Arc::new(Notify::new()));
         let (serving, stopped) = (lines.clone(), Arc::clone(&stop));
         let (started, start) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("northroom-link-host".to_owned())
-            .spawn(move || run(&secret, &relays, &events, &serving, &stopped, &started))
+            .spawn(move || {
+                run(
+                    &permit, &secret, &relays, &events, &serving, &stopped, &started,
+                );
+            })
             .map_err(error)?;
         let endpoint = start.recv().map_err(error)??;
         Ok(Self {
@@ -101,6 +111,7 @@ impl Drop for Host {
 /// The host's thread: binds, hands the endpoint back through `started`, then serves until told
 /// to stop.
 fn run(
+    permit: &Permit,
     secret: &Secret,
     relays: &Relays,
     events: &Sender<Event>,
@@ -116,7 +127,7 @@ fn run(
         }
     };
     runtime.block_on(async {
-        match endpoint(secret, relays, true).await {
+        match endpoint(permit, secret, relays, true).await {
             Ok(endpoint) => {
                 let _ = started.send(Ok(endpoint.clone()));
                 tokio::select! {

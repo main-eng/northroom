@@ -6,6 +6,7 @@
 
 use crate::lanes::{Lane, Waiting};
 use crate::line::{Lines, LAST_WORDS};
+use crate::rules::Permit;
 use crate::{error, wire, Error, Event};
 use std::collections::HashMap;
 use std::io::BufReader;
@@ -44,7 +45,7 @@ pub struct Local {
 impl Local {
     /// Listens at `path`, reporting links to `events` as a host does. A socket left there by a
     /// program that is gone is replaced; one a running program still listens at is an error.
-    pub fn start(path: &Path, events: Sender<Event>) -> Result<Self, Error> {
+    pub fn start(_: Permit, path: &Path, events: Sender<Event>) -> Result<Self, Error> {
         if path.as_os_str().len() > MOST_PATH_BYTES {
             return Err(Error("the socket's path is too long".to_owned()));
         }

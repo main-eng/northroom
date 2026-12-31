@@ -1563,6 +1563,14 @@ impl Service {
         }
     }
 
+    /// Every link ended, with what carried them (`closed`).
+    pub fn all_closed(&mut self, desk: &dyn Desk) {
+        let links: Vec<u64> = self.links.keys().copied().collect();
+        for link in links {
+            self.closed(link, desk);
+        }
+    }
+
     /// The device with `key` is connected, or was until now.
     fn saw(&mut self, key: &Key) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
