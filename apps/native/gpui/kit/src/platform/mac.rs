@@ -303,13 +303,14 @@ pub fn video_still(path: &str, seconds: f64, pixels: u32) -> Option<Pixels> {
     }
 }
 
-/// The next frame of a film played as pictures (`crate::lists::clips`) in the window's colour
-/// space, with the seconds into the film it is shown at; `None` at the film's end or when the
-/// frame can't be read.
+/// The frame due `now` seconds into a film played as pictures (`crate::lists::clips`), in the
+/// window's colour space, with the seconds into the film it is shown at; `None` at the film's end
+/// or when the frame can't be read.
 pub fn film_frame(
     pictures: &mut northroom_core::sessions::conversation::ffi::Pictures,
+    now: f64,
 ) -> Option<(Pixels, f64)> {
-    let (still, seconds) = pictures.next_picture().ok()??;
+    let (still, seconds) = pictures.next_picture(now).ok()??;
     let image = still.into_raw();
     let made = pixels_of(image);
     // SAFETY: `into_raw` handed over the one reference to the image.

@@ -22,6 +22,8 @@ pub mod nr;
 pub mod platform;
 pub mod scene;
 pub mod signs;
+#[cfg(not(target_os = "macos"))]
+pub mod sound;
 pub mod svg_picture;
 pub mod text;
 pub mod theme;

@@ -110,9 +110,10 @@ impl Pictures {
         Ok(Self { reader, turn })
     }
 
-    /// The next frame and the seconds into the film it is shown at; `None` at the end.
-    pub fn next_picture(&mut self) -> MediaResult<Option<(Still, f64)>> {
-        let Some(frame) = self.reader.next_frame()? else {
+    /// The next frame for a film that has played for `now` seconds (`VideoSource::next_due`), and
+    /// the seconds into the film it is shown at; `None` at the end.
+    pub fn next_picture(&mut self, now: f64) -> MediaResult<Option<(Still, f64)>> {
+        let Some(frame) = self.reader.next_due(now)? else {
             return Ok(None);
         };
         let picture = match &self.turn {

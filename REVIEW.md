@@ -107,6 +107,15 @@ The Mac a review runs on never runs this code.
 - Windows' read-only mark on a folder says that it has an icon of its own, not that nothing can be
   written there: Documents, Desktop and Downloads have it on every PC (1.22.0: none of them could be
   the drive).
+- A device opened or a program started on the window's thread. A wireless headset takes a second or
+  two to open, and Windows looks through a program it has not run before for half a second; a tap
+  made meanwhile counts as a press that was held (2026-12-30: the microphone's first press did
+  nothing). Each is done on a thread of its own (`kit::sound::Running`, `dictation::scribe::run`).
+- Work made for one picture, used for each frame of a film. Time it on a film, at the size it is
+  drawn (2026-12-30: `media::Pictures`, 200 ms a frame where a film has 33).
+- Something that starts when it is drawn, asks for a redraw and then ends by itself: the redraw starts
+  it again, without end (2026-12-30: a film of one frame took a processor core and more, in
+  `kit::lists::clips`). It stays until it is no longer drawn.
 - A call to Windows' shell on the window's thread (Explorer, the Recycle Bin). While it works it
   gives the window its messages, and GPUI, in the middle of the press that asked, ends the app. Ask
   on a thread of its own (`platform::windows::with_the_shell`), or once the event is over, as a drag

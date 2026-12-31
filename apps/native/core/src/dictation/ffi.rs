@@ -3,7 +3,7 @@
 //!
 //! The scribe is started when a microphone is pressed, so its model loads while the person
 //! speaks, and is let go a while after it last had something to do: loaded, it holds about
-//! 1.6 GB of memory.
+//! 0.3 GB of memory beside the model's file.
 //!
 //! While the person speaks, the recorder says what it has each time more comes
 //! (`dictation_recorded`), on its own thread: that is what cuts a piece for the scribe to
@@ -76,10 +76,12 @@ impl Kept {
 
 /// The scribe's program, when it is where the app's own is.
 fn program() -> Option<PathBuf> {
-    let program = std::env::current_exe()
-        .ok()?
-        .parent()?
-        .join(northroom_scribe::PROGRAM);
+    let name = format!(
+        "{}{}",
+        northroom_scribe::PROGRAM,
+        std::env::consts::EXE_SUFFIX
+    );
+    let program = std::env::current_exe().ok()?.parent()?.join(name);
     program.is_file().then_some(program)
 }
 
@@ -165,7 +167,11 @@ pub(super) fn pressed_in(shared: &Arc<Mutex<Kept>>, number: u64, now: f64) {
     let mut kept = shared.relock();
     let whole = kept.is_whole();
     if kept.rules.pressed(number, now, whole) {
-        start(shared, &mut kept);
+        if northroom_scribe::runs_here() {
+            start(shared, &mut kept);
+        } else {
+            kept.rules.refused(number, Unrecorded::Unfit);
+        }
     }
     kept.used = Instant::now();
 }

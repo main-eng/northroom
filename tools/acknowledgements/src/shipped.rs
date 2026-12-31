@@ -55,9 +55,9 @@ impl Platform {
     /// inside iroh's Swift package.
     pub fn programs(self) -> &'static [Program] {
         match self {
-            Platform::Mac => &[SHELL, KEEPER, BRIDGE, HOST, SCRIBE],
-            Platform::Linux => &[SHELL, KEEPER, BRIDGE, HOST],
-            Platform::Windows => &[SHELL, BRIDGE],
+            Platform::Mac | Platform::Linux | Platform::Windows => {
+                &[SHELL, KEEPER, BRIDGE, HOST, SCRIBE]
+            }
             Platform::Phone => &[IROH_FFI],
         }
     }
@@ -103,7 +103,7 @@ const HOST: Program = Program {
     package: "northroom-host",
     features: &[],
 };
-/// The scribe with its speech engine (transcribe.cpp, ggml), which only the Mac ships.
+/// The scribe with its speech engine (transcribe.cpp, ggml).
 const SCRIBE: Program = Program {
     workspace: Workspace::Here("apps/native/crates/northroom-scribe"),
     package: "northroom-scribe",
@@ -350,7 +350,26 @@ pub const WORKS: &[Work] = &[
         licence: "CC-BY-4.0",
         text: "apps/native/core/assets/licenses/Parakeet.txt",
         covers: &[],
-        on: &[Platform::Mac],
+        on: DESKTOP,
+    },
+    // The scribe's engine is compiled with both, off a Mac (`scripts/with-speech-engine.sh`).
+    Work {
+        name: "Vulkan-Headers",
+        version: "1.4.370",
+        address: "https://github.com/KhronosGroup/Vulkan-Headers",
+        licence: "MIT",
+        text: "apps/native/core/assets/licenses/Vulkan.txt",
+        covers: &[],
+        on: &[Platform::Linux, Platform::Windows],
+    },
+    Work {
+        name: "SPIRV-Headers",
+        version: "1.4.370",
+        address: "https://github.com/KhronosGroup/SPIRV-Headers",
+        licence: "MIT-Khronos-old",
+        text: "apps/native/core/assets/licenses/SPIRV.txt",
+        covers: &[],
+        on: &[Platform::Linux, Platform::Windows],
     },
     Work {
         name: "shiki",

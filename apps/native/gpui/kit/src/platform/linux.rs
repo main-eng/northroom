@@ -1,16 +1,19 @@
-//! Linux platform services: window capture from the X server, the desktop trash (`trash`) and
-//! revealing files (`reveal`), plus the shared non-macOS pieces in `portable.rs`. There are no
-//! Finder tags or file index; the core works without them.
+//! Linux platform services: window capture from the X server, the desktop trash (`trash`),
+//! revealing files (`reveal`), sound (`sound`) and the voice (`speech`), plus the shared
+//! non-macOS pieces in `portable.rs`. There are no Finder tags or file index; the core works
+//! without them.
 //!
 //! There is no `share` (Linux has no share sheet) and no `write_files`: GPUI's Linux clipboard
 //! is text only, so copied files go on it as paths, one per line (`clipboard.rs`).
 
 use std::path::{Path, PathBuf};
 
-pub use super::portable::{
-    Pixels, added_items, has_voice, image_thumbnail, sample_colour, speaks, start_speaking,
-    stop_speaking,
-};
+pub mod sound;
+mod speech;
+
+pub use speech::{has_voice, speaks, start_speaking, stop_speaking};
+
+pub use super::portable::{Pixels, added_items, image_thumbnail, sample_colour};
 
 /// File system callbacks passed to the core (`nr_drive_start`): kind names (`portable.rs`) and
 /// the desktop trash.
@@ -149,6 +152,21 @@ pub fn video_still(path: &str, seconds: f64, pixels: u32) -> Option<Pixels> {
         height: still.height,
         bgra: still.bgra,
     })
+}
+
+/// The frame due `now` seconds into a film played as pictures (`crate::lists::clips`), with the
+/// seconds into the film it is shown at; `None` at the film's end or when the frame can't be read.
+pub fn film_frame(
+    pictures: &mut northroom_core::sessions::conversation::ffi::Pictures,
+    now: f64,
+) -> Option<(Pixels, f64)> {
+    let (still, seconds) = pictures.next_picture(now).ok()??;
+    let picture = Pixels {
+        width: still.width,
+        height: still.height,
+        bgra: still.bgra,
+    };
+    Some((picture, seconds))
 }
 
 /// No system thumbnails on Linux, so such files keep their glyph.

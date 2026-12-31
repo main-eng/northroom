@@ -20,8 +20,8 @@ fn partly(folder: &Path, file: &File) -> PathBuf {
 
 /// Has every file of the model in `folder`, downloading those that are missing from
 /// `address`. `fetching` is told the bytes got of all there are to have, a few times a
-/// second, only while something is downloaded.
-pub fn fetch(folder: &Path, fetching: impl FnMut(u64, u64)) -> Result<(), String> {
+/// second, only while something is downloaded, and answers whether to go on.
+pub fn fetch(folder: &Path, fetching: impl FnMut(u64, u64) -> bool) -> Result<(), String> {
     fetch_from(ADDRESS, &FILES, folder, fetching)
 }
 
@@ -29,7 +29,7 @@ fn fetch_from(
     address: &str,
     files: &[File],
     folder: &Path,
-    mut fetching: impl FnMut(u64, u64),
+    mut fetching: impl FnMut(u64, u64) -> bool,
 ) -> Result<(), String> {
     if files.iter().all(|file| is_there(folder, file)) {
         return Ok(());
@@ -44,7 +44,7 @@ fn fetch_from(
         if !is_there(folder, file) {
             let part = partly(folder, file);
             download(&format!("{address}/{}", file.name), &part, |so_far| {
-                fetching(got + so_far.min(file.bytes), of);
+                fetching(got + so_far.min(file.bytes), of)
             })?;
             if let Err(wrong) = checked(&part, file) {
                 // What came is not the file: it is not kept to be taken up again.
@@ -60,8 +60,8 @@ fn fetch_from(
 }
 
 /// Downloads `address` to `part` with `curl`, going on from what an earlier try left there,
-/// and tells `so_far` the file's size as it grows.
-fn download(address: &str, part: &Path, mut so_far: impl FnMut(u64)) -> Result<(), String> {
+/// and tells `so_far` the file's size as it grows, until that answers to stop.
+fn download(address: &str, part: &Path, so_far: impl FnMut(u64) -> bool) -> Result<(), String> {
     let mut curl = Command::new("curl");
     curl.args(["--fail", "--silent", "--show-error", "--location"]);
     // A network that went away is not waited on for ever: the download is given up once
@@ -69,12 +69,22 @@ fn download(address: &str, part: &Path, mut so_far: impl FnMut(u64)) -> Result<(
     curl.args(["--connect-timeout", "30"]);
     curl.args(["--speed-time", "60", "--speed-limit", "1000"]);
     curl.args(["--proto", "=https", "--continue-at", "-", "--output"]);
-    let mut running = curl
+    let curl = curl
         .arg(part)
         .arg(address)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    watched(curl, part, so_far)
+}
+
+/// Runs `curl`, which downloads to `part`, until it ends or `so_far` answers to stop.
+fn watched(
+    curl: &mut Command,
+    part: &Path,
+    mut so_far: impl FnMut(u64) -> bool,
+) -> Result<(), String> {
+    let mut running = curl
         .spawn()
         .map_err(|error| format!("curl could not be run ({error})"))?;
     let ended = loop {
@@ -83,7 +93,12 @@ fn download(address: &str, part: &Path, mut so_far: impl FnMut(u64)) -> Result<(
             Ok(None) => {}
             Err(error) => return Err(format!("curl could not be waited for ({error})")),
         }
-        so_far(fs::metadata(part).map_or(0, |found| found.len()));
+        if !so_far(fs::metadata(part).map_or(0, |found| found.len())) {
+            // The app is gone. What came is kept, and the next try goes on from there.
+            let _ = running.kill();
+            let _ = running.wait();
+            return Err("the app is gone".to_owned());
+        }
         std::thread::sleep(Duration::from_millis(250));
     };
     if ended.success() {
@@ -148,7 +163,8 @@ mod tests {
         let mut told = 0;
         // No address is asked: this one could not be.
         fetch_from("http://example.com", &[ABC], folder.path(), |_, _| {
-            told += 1
+            told += 1;
+            true
         })
         .expect("there");
         assert_eq!(told, 0);
@@ -159,8 +175,40 @@ mod tests {
         let folder = tempfile::tempdir().expect("a folder");
         fs::write(folder.path().join(ABC.name), "ab").expect("written");
         assert!(!is_there(folder.path(), &ABC));
-        let refused = fetch_from("http://example.com", &[ABC], folder.path(), |_, _| {});
+        let refused = fetch_from("http://example.com", &[ABC], folder.path(), |_, _| true);
         assert!(refused.expect_err("refused").contains("not an https"));
+    }
+
+    /// A program that would run for a minute, as a download on a slow network does.
+    fn slow() -> Command {
+        let mut slow = if cfg!(windows) {
+            let mut ping = Command::new("ping");
+            ping.args(["-n", "60", "127.0.0.1"]);
+            ping
+        } else {
+            let mut sleep = Command::new("sleep");
+            sleep.arg("60");
+            sleep
+        };
+        slow.stdout(Stdio::null()).stderr(Stdio::piped());
+        slow
+    }
+
+    #[test]
+    fn a_download_is_given_up_when_the_app_is_gone() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let part = partly(folder.path(), &ABC);
+        fs::write(&part, "ab").expect("written");
+        let began = std::time::Instant::now();
+        let mut asked = Vec::new();
+        let ended = watched(&mut slow(), &part, |so_far| {
+            asked.push(so_far);
+            asked.len() < 3
+        });
+        assert_eq!(ended, Err("the app is gone".to_owned()));
+        assert_eq!(asked, [2, 2, 2]);
+        assert!(began.elapsed() < Duration::from_secs(20));
+        assert!(part.is_file(), "what came is kept");
     }
 
     #[test]

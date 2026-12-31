@@ -185,6 +185,7 @@
   "dictation_fetching": "Getting the voice model, {got} of {of} MB",
   "dictation_listening": "Listening",
   "dictation_missing": "No microphone found",
+  "dictation_unfit": "This computer’s processor can’t run dictation",
   "drive_archive_name": "Archive",
   "drive_copy_into_itself": "“{name}” can’t be copied into itself",
   "drive_file_gone": "This file is no longer available. Reopen its folder",

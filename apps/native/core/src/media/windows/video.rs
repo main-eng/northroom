@@ -35,7 +35,7 @@ const DEEP_OUTPUTS: [GUID; 2] = [MFVideoFormat_P010, MFVideoFormat_P016];
 
 impl VideoReader {
     /// How the stream's pictures are turned for display.
-    pub(super) fn turn(&self) -> Turn {
+    pub(in crate::media) fn turn(&self) -> Turn {
         self.turn
     }
 

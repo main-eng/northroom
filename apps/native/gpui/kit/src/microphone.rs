@@ -2,11 +2,13 @@
 //! it, and what it hears while a person speaks, as one channel at 16,000 samples a second,
 //! with how loud they are for the bars that show it.
 //!
-//! On a Mac it is an audio queue on the default input (Audio Toolbox), which gives the sound
-//! at that rate whatever the microphone's own is. The system asks the person once, in the
-//! words of the app's `NSMicrophoneUsageDescription`; an app with no such words is ended by
-//! the system for asking, so a build that is not the bundle (one run from a terminal) has no
-//! microphone at all. Other platforms have none yet.
+//! It is the default input, which gives the sound at that rate whatever the microphone's own
+//! is: an audio queue on a Mac (Audio Toolbox), and the system's sound elsewhere (`sound`).
+//! A Mac asks the person once, in the words of the app's `NSMicrophoneUsageDescription`; an
+//! app with no such words is ended by the system for asking, so there a build that is not the
+//! bundle (one run from a terminal) has no microphone at all. Windows asks nothing and has a
+//! setting that keeps programs from the microphone, found out by opening it. Linux has
+//! neither.
 //!
 //! Each time more is heard the core is told what is held (`dictation_recorded`), from the
 //! microphone's own thread: it has the scribe write down a piece meanwhile, which is then let
@@ -16,10 +18,10 @@
 //! A check hears a file in place of the microphone (`NR_MICROPHONE_HEARS`, raw samples as
 //! 32-bit floats at that rate), played at the pace it was said, and asks the system nothing.
 
-use northroom_core::dictation::BARS;
 use northroom_core::dictation::ffi::{Recorded, dictation_loudness, dictation_recorded};
+use northroom_core::dictation::{BARS, Unrecorded};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Samples a second, in one channel.
@@ -114,16 +116,14 @@ impl Heard {
     }
 
     /// How loud the person is for each of the bars: the middle one now, and those either
-    /// side of it a moment before.
-    fn loud(&self) -> [f32; BARS] {
+    /// side of it a moment before. `None` until anything was heard.
+    fn loud(&self) -> Option<[f32; BARS]> {
+        let newest = self.loud.len().checked_sub(1)?;
         let middle = BARS / 2;
-        std::array::from_fn(|bar| {
+        Some(std::array::from_fn(|bar| {
             let ago = bar.abs_diff(middle) * BARS_APART;
-            self.loud
-                .len()
-                .checked_sub(1 + ago)
-                .map_or(0.0, |at| self.loud[at])
-        })
+            newest.checked_sub(ago).map_or(0.0, |at| self.loud[at])
+        }))
     }
 }
 
@@ -137,42 +137,82 @@ fn locked(shared: &Shared) -> std::sync::MutexGuard<'_, Heard> {
 pub struct Recording {
     heard: Shared,
     source: Source,
+    /// Why there is no microphone to hear, once that is known.
+    refused: Arc<OnceLock<Unrecorded>>,
 }
 
 enum Source {
+    /// None could be started.
+    None,
     /// A check's file, played by a thread until this is set.
     File(Arc<AtomicBool>),
     #[cfg(target_os = "macos")]
     Queue(mac::Queue),
+    /// The system's sound, which stops by itself as this goes.
+    #[cfg(not(target_os = "macos"))]
+    Device { _running: crate::sound::Running },
 }
 
 impl Recording {
     /// Starts recording what is said for the message box of terminal `number`: the core is
-    /// told what is held each time more is heard. `None` when there is no microphone to hear.
-    pub fn start(number: u64) -> Option<Recording> {
+    /// told what is held each time more is heard. `refused` says when there is no microphone
+    /// to hear; the window is asked to draw again as that is found out (`wake`).
+    pub fn start(number: u64) -> Recording {
         let judge: Judge =
             Box::new(move |recorded, loud| dictation_recorded(number, recorded, loud));
         Self::judged_by(Some(judge))
     }
 
     /// Starts recording, with `judge` to say what becomes of what is held.
-    fn judged_by(judge: Option<Judge>) -> Option<Recording> {
+    fn judged_by(judge: Option<Judge>) -> Recording {
         let heard = Shared::new(Mutex::new(Heard {
             judge,
             ..Heard::default()
         }));
+        let refused = Arc::new(OnceLock::new());
         let source = match std::env::var_os(HEARS) {
-            Some(file) => Source::File(play(std::fs::read(file).ok()?, heard.clone())),
-            #[cfg(target_os = "macos")]
-            None => Source::Queue(mac::Queue::start(heard.clone())?),
-            #[cfg(not(target_os = "macos"))]
-            None => return None,
+            Some(file) => std::fs::read(file)
+                .ok()
+                .map(|said| Source::File(play(said, heard.clone()))),
+            None => Self::of_the_microphone(heard.clone(), refused.clone()),
         };
-        Some(Recording { heard, source })
+        let source = source.unwrap_or_else(|| {
+            let _ = refused.set(Unrecorded::Missing);
+            Source::None
+        });
+        Recording {
+            heard,
+            source,
+            refused,
+        }
     }
 
-    /// How loud the person is now, for each of the bars, from 0 to 1.
-    pub fn loud(&self) -> [f32; BARS] {
+    #[cfg(target_os = "macos")]
+    fn of_the_microphone(heard: Shared, _: Arc<OnceLock<Unrecorded>>) -> Option<Source> {
+        mac::Queue::start(heard).map(Source::Queue)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn of_the_microphone(heard: Shared, refused: Arc<OnceLock<Unrecorded>>) -> Option<Source> {
+        use crate::platform::sound::Microphone;
+        let take = move |stretch: &[f32]| locked(&heard).hear(stretch) == Next::Refill;
+        let tell = move |why| {
+            let _ = refused.set(why);
+            crate::wake::wake();
+        };
+        crate::sound::listen::<Microphone>(RATE, STRETCH, take, tell)
+            .map(|_running| Source::Device { _running })
+    }
+
+    /// Why nothing is heard, when there is no microphone to hear or the person does not let the
+    /// app use it. A wireless one takes a second or two to be found missing.
+    pub fn refused(&self) -> Option<Unrecorded> {
+        self.refused.get().copied()
+    }
+
+    /// How loud the person is now, for each of the bars, from 0 to 1. `None` while the
+    /// microphone is being opened.
+    pub fn loud(&self) -> Option<[f32; BARS]> {
         locked(&self.heard).loud()
     }
 
@@ -188,9 +228,12 @@ impl Recording {
 impl Drop for Recording {
     fn drop(&mut self) {
         match &mut self.source {
+            Source::None => {}
             Source::File(stopped) => stopped.store(true, Ordering::SeqCst),
             #[cfg(target_os = "macos")]
             Source::Queue(queue) => queue.stop(),
+            #[cfg(not(target_os = "macos"))]
+            Source::Device { .. } => {}
         }
     }
 }
@@ -219,7 +262,7 @@ fn play(bytes: Vec<u8>, heard: Shared) -> Arc<AtomicBool> {
 }
 
 /// Whether this build can record at all: on a Mac, only as the bundle, whose words the
-/// system asks the person with; anywhere, when a check gives a file to hear.
+/// system asks the person with, unless a check gives a file to hear.
 pub fn records() -> bool {
     if std::env::var_os(HEARS).is_some() {
         return true;
@@ -227,10 +270,11 @@ pub fn records() -> bool {
     #[cfg(target_os = "macos")]
     return mac::can_ask();
     #[cfg(not(target_os = "macos"))]
-    false
+    true
 }
 
-/// Whether the person lets the app use the microphone. A check's file needs no leave.
+/// Whether the person lets the app use the microphone, where that can be told without opening
+/// it: on a Mac. A check's file needs no leave.
 pub fn leave() -> Leave {
     if std::env::var_os(HEARS).is_some() {
         return Leave::Given;
@@ -238,7 +282,7 @@ pub fn leave() -> Leave {
     #[cfg(target_os = "macos")]
     return mac::leave();
     #[cfg(not(target_os = "macos"))]
-    Leave::Refused
+    Leave::Given
 }
 
 /// Has the system ask the person, once, whether the app may use the microphone. `answered`
@@ -250,9 +294,13 @@ pub fn ask(answered: fn()) {
     let _ = answered;
 }
 
-/// The address of the system's settings for which apps may use the microphone.
-pub const SETTINGS: &str =
-    "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
+/// The address of the system's settings for which apps may use the microphone. Linux has no
+/// such setting, and never keeps the app from it.
+pub const SETTINGS: &str = if cfg!(target_os = "macos") {
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+} else {
+    "ms-settings:privacy-microphone"
+};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -520,21 +568,22 @@ mod tests {
     #[test]
     fn what_is_heard_is_kept_and_the_bars_follow_how_loud_it_is() {
         let mut heard = Heard::default();
-        assert_eq!(heard.loud(), [0.0; BARS]);
+        assert_eq!(heard.loud(), None, "it hears nothing yet");
         heard.take(&stretch(0.5));
         assert_eq!(heard.samples.len(), STRETCH);
         // The newest loudness is the middle bar's; the others have not had it yet.
-        let loud = heard.loud();
+        let loud = heard.loud().expect("heard");
         assert!(loud[2] > 0.9, "{loud:?}");
         assert_eq!((loud[0], loud[1], loud[3], loud[4]), (0.0, 0.0, 0.0, 0.0));
         // Two stretches on it has reached the bars either side, and four on, the outer two.
         heard.take(&stretch(0.5));
         heard.take(&stretch(0.5));
-        let loud = heard.loud();
+        let loud = heard.loud().expect("heard");
         assert!(loud[1] > 0.9 && loud[3] > 0.9 && loud[0] == 0.0, "{loud:?}");
         heard.take(&stretch(0.5));
         heard.take(&stretch(0.5));
-        assert!(heard.loud().iter().all(|bar| *bar > 0.9));
+        let loud = heard.loud().expect("heard");
+        assert!(loud.iter().all(|bar| *bar > 0.9));
         assert_eq!(heard.samples.len(), STRETCH * 5);
         // Nothing given takes nothing in.
         heard.take(&[]);
@@ -578,14 +627,15 @@ mod tests {
     fn a_bar_falls_a_little_at_a_time_in_silence() {
         let mut heard = Heard::default();
         heard.take(&stretch(0.5));
-        let spoke = heard.loud()[2];
+        let middle = |heard: &Heard| heard.loud().expect("heard")[BARS / 2];
+        let spoke = middle(&heard);
         heard.take(&stretch(0.0));
-        let after = heard.loud()[2];
+        let after = middle(&heard);
         assert!((after - spoke * FALLS_TO).abs() < 1e-6, "{spoke} {after}");
         for _ in 0..60 {
             heard.take(&stretch(0.0));
         }
-        assert!(heard.loud()[2] < 0.001);
+        assert!(middle(&heard) < 0.001);
         // Only what the bars need of the loudness is kept, however long it goes on.
         assert_eq!(heard.loud.len(), BARS * BARS_APART);
     }
@@ -646,8 +696,9 @@ mod tests {
             );
             return;
         }
-        let recording = Recording::judged_by(None).expect("a microphone");
+        let recording = Recording::judged_by(None);
         std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(recording.refused(), None);
         let heard = recording.finish();
         // About a second of sound, at the rate the scribe hears.
         let second = RATE as usize;

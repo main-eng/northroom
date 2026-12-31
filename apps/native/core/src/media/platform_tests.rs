@@ -9,7 +9,7 @@
 //!
 //! `NR_FFMPEG` points at another `ffmpeg`. The folder keeps the files between runs.
 
-use super::{probe, still, AudioFormat, AudioReader, VideoReader, VideoSource};
+use super::{probe, still, AudioFormat, AudioReader, Pictures, VideoReader, VideoSource};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -227,6 +227,24 @@ fn a_still_is_ffmpegs_frame_shrunk_and_turned() {
         "turned the wrong way: {}",
         mean_difference(&ours.bgra, &theirs)
     );
+}
+
+#[test]
+#[ignore = "makes its files with the FFmpeg command line"]
+fn a_film_read_as_pictures_gives_each_frame_in_turn_and_again() {
+    let path = h264();
+    let mut pictures = Pictures::open(&path, 64).expect("pictures");
+    let mut times = Vec::new();
+    while let Some((picture, seconds)) = pictures.next_picture(0.0).expect("a frame") {
+        assert_eq!((picture.width, picture.height), (64, 36));
+        times.push(seconds);
+    }
+    assert_eq!(times.len(), 60, "{times:?}");
+    assert!(times.windows(2).all(|pair| pair[0] < pair[1]), "{times:?}");
+    pictures.rewind().expect("rewound");
+    let first = pictures.next_picture(0.0).expect("a frame").expect("one");
+    assert!(first.1 < 0.01, "{}", first.1);
+    assert_eq!(first.0, still(&path, 0.0, 64).expect("still"));
 }
 
 #[test]

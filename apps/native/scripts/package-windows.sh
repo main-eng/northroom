@@ -9,6 +9,7 @@
 #   northroom-keeper.exe          holds a session's shell open while the app is away (ADR-0017)
 #   northroom-host.exe            Northroom with no window, for a computer that stays reachable
 #                                 while the app is closed (ADR-0032)
+#   northroom-scribe.exe          writes down what is said to a message box (ADR-0022)
 #   Resources/SceneHost/          the page host's pinned GSAP, three.js and fonts
 #                                 (gpui/webhost/resources)
 #   Resources/Acknowledgments.txt  the licence of every package and work the app is built
@@ -35,7 +36,7 @@ out=${1:?usage: package-windows.sh <output folder>}
 . "$here/scripts/windows/tools.sh"
 build="$here/target/release"
 resources="$here/gpui/webhost/resources"
-beside="northroom-bridge northroom-keeper northroom-host"
+beside="northroom-bridge northroom-keeper northroom-host northroom-scribe"
 for program in northroom-gpui $beside; do
   [ -f "$build/$program.exe" ] || { echo "no $build/$program.exe: run scripts/build.sh first" >&2; exit 2; }
 done
@@ -62,6 +63,9 @@ loads() { windows_run "$dumpbin" /nologo /dependents "$(cygpath -w "$1")" | tr -
 is_foreign() {
   case "$(echo "$1" | tr '[:upper:]' '[:lower:]')" in
     vcruntime*|msvcp*) return 0 ;;
+    # Vulkan's comes with a graphics driver. The scribe names it as one it asks for by itself, and
+    # only where it is (crates/northroom-scribe/build.rs), which is checked below.
+    vulkan-1.dll) return 1 ;;
     api-ms-win-*|ext-ms-win-*) return 1 ;;
   esac
   [ ! -f "${SYSTEMROOT:-/c/Windows}/System32/$1" ]
@@ -77,6 +81,11 @@ if [ -n "$foreign" ]; then
   echo "$foreign" >&2
   exit 1
 fi
+
+# Without this the scribe would not start on a computer that has no graphics driver.
+windows_run "$dumpbin" /nologo /dependents "$(cygpath -w "$app/northroom-scribe.exe")" | tr -d '\r' |
+  sed -n '/delay load dependencies/,$p' | grep -qi 'vulkan-1\.dll' ||
+  { echo "northroom-scribe.exe does not look for vulkan-1.dll by itself" >&2; exit 1; }
 
 # Windows opens a console window beside a program that isn't marked as one of windows.
 for program in Northroom northroom-host; do

@@ -364,6 +364,14 @@ impl SampleConverter {
 
     /// Linear light in BT.709 primaries, where 1.0 is SDR reference white.
     pub fn working(&self, luma: f64, cb: f64, cr: f64) -> [f64; 3] {
+        let light = self
+            .signal(luma, cb, cr)
+            .map(|value| self.transfer.to_linear(value) * self.white_scale);
+        self.in_working_primaries(light)
+    }
+
+    /// The red, green and blue the samples hold, still on the colour's own curve.
+    fn signal(&self, luma: f64, cb: f64, cr: f64) -> [f64; 3] {
         let luma = (luma - self.luma.0) * self.luma.1;
         let (cb, cr) = (
             (cb - self.chroma.0) * self.chroma.1,
@@ -374,10 +382,121 @@ impl SampleConverter {
         let blue = luma + 2.0 * (1.0 - blue_weight) * cb;
         let green =
             (luma - red_weight * red - blue_weight * blue) / (1.0 - red_weight - blue_weight);
-        let light =
-            [red, green, blue].map(|value| self.transfer.to_linear(value) * self.white_scale);
+        [red, green, blue]
+    }
+
+    fn in_working_primaries(&self, light: [f64; 3]) -> [f64; 3] {
         std::array::from_fn(|row| (0..3).map(|k| self.primaries[row][k] * light[k]).sum())
     }
+}
+
+/// `SampleConverter` as sRGB bytes, with its curves read from tables: a film drawn as pictures
+/// has millions of pixels a second, and a curve worked out for each takes longer than the film.
+pub struct PixelConverter {
+    /// The signals of three samples of zero, and what each sample adds to them.
+    signals: ([f32; 3], [[f32; 3]; 3]),
+    shows: Shows,
+}
+
+/// What is between a colour's signals and its sRGB bytes.
+enum Shows {
+    /// Its curve alone, where it has sRGB's own primaries: the byte of a signal from
+    /// `SIGNAL_FROM`, `SIGNAL_STEPS` to each 1.0.
+    Curve(Vec<u8>),
+    /// Primaries of its own, which mix the three as light.
+    Primaries {
+        /// The light of each such signal, read on a straight line between two.
+        light: Vec<f32>,
+        primaries: [[f32; 3]; 3],
+        /// The byte of light by its square root, which spreads the dark tones as sRGB does.
+        encoded: Vec<u8>,
+    },
+}
+
+/// The signals a stored colour can hold: past black and white, since luma and chroma are stored
+/// apart and need not make a colour there is.
+const SIGNAL_FROM: f32 = -1.25;
+const SIGNAL_TO: f32 = 2.25;
+const SIGNAL_STEPS: f32 = 1024.0;
+const LIGHT_STEPS: f32 = 4095.0;
+
+impl PixelConverter {
+    pub fn new(color: &ColorDescription, bit_depth: u32) -> Self {
+        let samples = SampleConverter::new(color, bit_depth);
+        let zero = samples.signal(0.0, 0.0, 0.0);
+        let ones = [
+            samples.signal(1.0, 0.0, 0.0),
+            samples.signal(0.0, 1.0, 0.0),
+            samples.signal(0.0, 0.0, 1.0),
+        ];
+        let adds = std::array::from_fn(|channel| {
+            ones.map(|signals| (signals[channel] - zero[channel]) as f32)
+        });
+        Self {
+            signals: (zero.map(|signal| signal as f32), adds),
+            shows: Shows::new(&samples, color.primaries),
+        }
+    }
+
+    /// Red, green and blue, each within one step of the exact answer.
+    #[inline]
+    pub fn srgb(&self, luma: f32, cb: f32, cr: f32) -> [u8; 3] {
+        let (zero, adds) = &self.signals;
+        let adds = products(adds, [luma, cb, cr]);
+        let steps = std::array::from_fn(|channel| {
+            let signal = (zero[channel] + adds[channel]).clamp(SIGNAL_FROM, SIGNAL_TO);
+            (signal - SIGNAL_FROM) * SIGNAL_STEPS
+        });
+        self.shows.srgb(steps)
+    }
+}
+
+impl Shows {
+    fn new(samples: &SampleConverter, primaries: Primaries) -> Self {
+        let steps = ((SIGNAL_TO - SIGNAL_FROM) * SIGNAL_STEPS) as usize;
+        let light = (0..=steps + 1)
+            .map(|step| step as f64 / f64::from(SIGNAL_STEPS) + f64::from(SIGNAL_FROM))
+            .map(|signal| samples.transfer.to_linear(signal) * samples.white_scale);
+        let byte = |light: f64| (linear_to_srgb(light.clamp(0.0, 1.0)) * 255.0).round() as u8;
+        if primaries == Primaries::Bt709 {
+            return Self::Curve(light.map(byte).collect());
+        }
+        Self::Primaries {
+            light: light.map(|light| light as f32).collect(),
+            primaries: samples.primaries.map(|row| row.map(|part| part as f32)),
+            encoded: (0..=LIGHT_STEPS as usize)
+                .map(|step| byte((step as f64 / f64::from(LIGHT_STEPS)).powi(2)))
+                .collect(),
+        }
+    }
+
+    /// The bytes of three signals, each given as its place among the steps.
+    #[inline]
+    fn srgb(&self, steps: [f32; 3]) -> [u8; 3] {
+        match self {
+            Self::Curve(bytes) => steps.map(|step| bytes[(step + 0.5) as usize]),
+            Self::Primaries {
+                light,
+                primaries,
+                encoded,
+            } => {
+                let light = steps.map(|step| {
+                    let below = step as usize;
+                    let (from, to) = (light[below], light[below + 1]);
+                    from + (to - from) * (step - below as f32)
+                });
+                products(primaries, light).map(|light| {
+                    let root = light.clamp(0.0, 1.0).sqrt();
+                    encoded[(root * LIGHT_STEPS + 0.5) as usize]
+                })
+            }
+        }
+    }
+}
+
+#[inline]
+fn products(rows: &[[f32; 3]; 3], by: [f32; 3]) -> [f32; 3] {
+    rows.map(|row| row[0] * by[0] + row[1] * by[1] + row[2] * by[2])
 }
 
 impl Transfer {
@@ -388,7 +507,8 @@ impl Transfer {
             Self::Bt709 => value.signum() * value.abs().powf(1.961),
             Self::Srgb => value.signum() * srgb_to_linear(value.abs()),
             Self::Pq => {
-                let power = value.max(0.0).powf(1.0 / 78.843_75);
+                // The curve ends at 1.0, and past 2.0 it has no answer.
+                let power = value.clamp(0.0, 1.0).powf(1.0 / 78.843_75);
                 let ratio = (power - 0.835_937_5).max(0.0) / (18.851_562_5 - 18.6875 * power);
                 ratio.powf(1.0 / 0.159_301_757_812_5)
             }
@@ -521,6 +641,39 @@ mod tests {
         // Offsets, luma weights and the curve are shared.
         for slot in [0, 2, 4, 5, 8] {
             assert_eq!(input[slot], output[slot], "slot {slot}");
+        }
+    }
+
+    #[test]
+    fn the_tables_give_each_pixel_the_curves_do() {
+        let transfers = [Transfer::Bt709, Transfer::Srgb, Transfer::Pq, Transfer::Hlg];
+        let primaries = [Primaries::Bt709, Primaries::Bt2020, Primaries::DisplayP3];
+        for transfer in transfers {
+            for primaries in primaries {
+                let color = ColorDescription {
+                    transfer,
+                    primaries,
+                    ..OutputColor::Sdr.description()
+                };
+                let (exact, tables) = (
+                    SampleConverter::new(&color, 8),
+                    PixelConverter::new(&color, 8),
+                );
+                for sample in 0..64_u32.pow(3) {
+                    let [luma, cb, cr] = [sample / 4096, sample / 64 % 64, sample % 64]
+                        .map(|step| f64::from(step) / 63.0);
+                    let wanted = exact
+                        .working(luma, cb, cr)
+                        .map(|light| linear_to_srgb(light.clamp(0.0, 1.0)) * 255.0);
+                    let given = tables.srgb(luma as f32, cb as f32, cr as f32);
+                    let near =
+                        |channel: usize| (wanted[channel] - f64::from(given[channel])).abs() <= 1.0;
+                    assert!(
+                        (0..3).all(near),
+                        "{transfer:?} {primaries:?} {luma} {cb} {cr}: {given:?}, not {wanted:?}"
+                    );
+                }
+            }
         }
     }
 

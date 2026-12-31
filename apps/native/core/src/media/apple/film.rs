@@ -420,7 +420,7 @@ mod tests {
         // Played back as pictures, every frame comes, in order.
         let mut pictures = Pictures::open(&path.to_string_lossy(), 64).expect("pictures");
         let mut times = Vec::new();
-        while let Some((_, seconds)) = pictures.next_picture().expect("a frame") {
+        while let Some((_, seconds)) = pictures.next_picture(0.0).expect("a frame") {
             times.push(seconds);
         }
         assert_eq!(times.len(), 15, "{times:?}");
@@ -428,7 +428,7 @@ mod tests {
         // And from the start again.
         pictures.rewind().expect("rewound");
         let (_, first) = pictures
-            .next_picture()
+            .next_picture(0.0)
             .expect("a frame")
             .expect("the first");
         assert!(first < 0.05, "{first}");

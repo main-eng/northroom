@@ -30,8 +30,7 @@ pub use super::options::Which;
 pub use super::sending::{Sending, Sends};
 
 /// A film drawn in a conversation (`board::card::Mark::FilmAt`), played as pictures on a
-/// thread of the shell's own, as many at once as are drawn; on a Mac.
-#[cfg(target_os = "macos")]
+/// thread of the shell's own, as many at once as are drawn.
 pub use crate::media::Pictures;
 
 /// One part of a conversation in view: its marks, drawn in order from the part's top left
@@ -361,8 +360,9 @@ pub struct Dictating {
     /// The microphone and where it is drawn, while it is: struck through while it cannot
     /// hear, which the box says why of only while it is empty.
     pub glyph: Option<(Glyph, NrRect)>,
-    /// The bars drawn in its place while the person is heard, as tall as they are loud, and
-    /// while what they said is written down, when they are low and `faint`.
+    /// The bars drawn in its place while the person is heard, as tall as they are loud. They
+    /// are low and `faint` while the microphone is being opened, and while what was said is
+    /// written down.
     pub bars: Option<[NrRect; BARS]>,
     pub faint: bool,
     /// The line along the box's bottom that says how much of the speech model has come.
@@ -380,12 +380,13 @@ pub struct Dictating {
 
 /// The microphone of terminal `number`'s message box in a view `width` × `height` whose box
 /// holds `lines`, while the person is as `loud` as the bars' five numbers say, each
-/// from 0 to 1. `None` when the app does not dictate, and the box has no microphone.
+/// from 0 to 1; it is `None` until the microphone hears. Gives `None` when the app does not
+/// dictate, and the box has no microphone.
 pub fn conversation_dictation(
     number: u64,
     (width, height): (f64, f64),
     lines: Lines,
-    loud: [f32; BARS],
+    loud: Option<[f32; BARS]>,
 ) -> Option<Dictating> {
     let message = placed(number, width, height, lines);
     let asks = crate::strings::key::SESSIONS_MESSAGE;
@@ -398,7 +399,7 @@ pub fn conversation_dictation(
 fn dictating(
     number: u64,
     (frame, square): (crate::board::Frame, crate::board::Frame),
-    loud: [f32; BARS],
+    loud: Option<[f32; BARS]>,
     asks: &str,
 ) -> Option<Dictating> {
     let (state, hears, heard) = crate::dictation::ffi::shown(number);
@@ -409,20 +410,28 @@ fn dictating(
     let language = crate::ffi::interface_language();
     let says = |key| crate::strings::text(language, key).to_owned();
     let (bars, faint) = match state {
-        State::Listening { .. } => (Some(dictation::bars(square, loud)), false),
-        State::Working { .. } => (Some(dictation::bars(square, [0.0; BARS])), true),
-        State::Idle | State::Fetching { .. } | State::Blocked | State::Missing | State::Failed => {
-            (None, false)
+        State::Listening { .. } => {
+            let bars = dictation::bars(square, loud.unwrap_or_default());
+            (Some(bars), loud.is_none())
         }
+        State::Working { .. } => (Some(dictation::bars(square, [0.0; BARS])), true),
+        State::Idle
+        | State::Fetching { .. }
+        | State::Blocked
+        | State::Missing
+        | State::Failed
+        | State::Unfit => (None, false),
     };
     let microphone = match state {
-        State::Blocked | State::Missing | State::Failed => Glyph::MicrophoneOff,
+        State::Blocked | State::Missing | State::Failed | State::Unfit => Glyph::MicrophoneOff,
         State::Idle | State::Fetching { .. } | State::Listening { .. } | State::Working { .. } => {
             Glyph::Microphone
         }
     };
     let asks = match state {
         State::Idle => asks.to_owned(),
+        // A wireless headset takes a second or two to open, and what is said until then is lost.
+        State::Listening { .. } if loud.is_none() => asks.to_owned(),
         State::Listening { .. } | State::Working { .. } => {
             says(crate::strings::key::DICTATION_LISTENING)
         }
@@ -437,6 +446,7 @@ fn dictating(
         State::Blocked => says(crate::strings::key::DICTATION_BLOCKED),
         State::Missing => says(crate::strings::key::DICTATION_MISSING),
         State::Failed => says(crate::strings::key::DICTATION_FAILED),
+        State::Unfit => says(crate::strings::key::DICTATION_UNFIT),
     };
     let line = match state {
         State::Fetching { got, of } => Some(rect(dictation::fetched(frame, got, of))),
@@ -445,7 +455,8 @@ fn dictating(
         | State::Working { .. }
         | State::Blocked
         | State::Missing
-        | State::Failed => None,
+        | State::Failed
+        | State::Unfit => None,
     };
     Some(Dictating {
         square: rect(square),
@@ -516,12 +527,8 @@ pub fn begin_sends(sending: &mut Sending, holds: bool) {
 
 /// Whether the person is heard for box `number`, or what they said there is being written down.
 fn is_heard(number: u64) -> bool {
-    match crate::dictation::ffi::state(number) {
-        State::Listening { .. } | State::Working { .. } => true,
-        State::Idle | State::Fetching { .. } | State::Blocked | State::Missing | State::Failed => {
-            false
-        }
-    }
+    let state = crate::dictation::ffi::state(number);
+    matches!(state, State::Listening { .. } | State::Working { .. })
 }
 
 /// The buttons of terminal `number`'s message box in a view `width` × `height`, while the
@@ -883,7 +890,7 @@ impl Drawn {
 /// conversation's; the box says it `asks` for something while nothing is heard.
 pub fn begin_dictation(
     placed: &crate::sessions::begin::Placed,
-    loud: [f32; BARS],
+    loud: Option<[f32; BARS]>,
     asks: &str,
 ) -> Option<Dictating> {
     let at = (placed.frame, placed.microphone?);

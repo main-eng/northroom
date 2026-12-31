@@ -214,7 +214,7 @@ fn read(job: &Job) -> Option<(u32, u32, Vec<u8>)> {
 
 /// Does `read` and drains the autorelease pool after it: readers never exit, and Image I/O,
 /// AVFoundation and Quick Look objects would pile up.
-fn drained<T>(read: impl FnOnce() -> T) -> T {
+pub(super) fn drained<T>(read: impl FnOnce() -> T) -> T {
     #[cfg(target_os = "macos")]
     return objc2::rc::autoreleasepool(|_| read());
     #[cfg(not(target_os = "macos"))]

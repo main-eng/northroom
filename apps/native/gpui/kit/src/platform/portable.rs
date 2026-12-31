@@ -320,22 +320,6 @@ pub fn added_items(_index: usize, _ours: usize) -> Vec<String> {
     Vec::new()
 }
 
-/// Edit ▸ Speech does nothing off macOS.
-pub fn start_speaking(_: &str) {
-    eprintln!("speech\treading aloud is not on this platform yet");
-}
-
-pub fn stop_speaking() {}
-
-/// Nothing is read aloud off macOS: the app has no voice there yet.
-pub fn has_voice() -> bool {
-    false
-}
-
-pub fn speaks() -> bool {
-    false
-}
-
 /// No eyedropper off macOS: logs `colour_picker::EYEDROPPER_NOT_HERE` and never calls `picked`.
 pub fn sample_colour(_picked: impl FnOnce(Option<[f64; 3]>) + 'static) {
     eprintln!(

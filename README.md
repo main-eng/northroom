@@ -86,10 +86,10 @@ as a `.csv` in the session's folder, named after its first heading, and opens it
 
 Install Rust with [rustup](https://rustup.rs). Each program pins its toolchain. You also need:
 
-- **Mac:** the Xcode Command Line Tools.
+- **Mac:** the Xcode Command Line Tools and CMake.
 - **Windows:** Git for Windows (run the scripts in Git Bash) and Visual Studio Build Tools with
   the C++ workload.
-- **Linux:** the packages in `LINUX_PACKAGES` in
+- **Linux:** CMake and the packages in `LINUX_PACKAGES` in
   [`.github/workflows/app-ci.yml`](./.github/workflows/app-ci.yml).
 
 ```bash

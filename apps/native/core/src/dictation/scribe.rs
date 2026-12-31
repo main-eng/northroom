@@ -4,8 +4,15 @@
 use northroom_scribe::wire::{self, Report};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+/// How long a scribe that was let go has to end by itself: one that hangs, in a graphics driver
+/// say, would keep its memory, and on Windows its file from being updated. How often it is
+/// looked at.
+const ENDS_WITHIN: Duration = Duration::from_secs(20);
+const LOOKED_AT: Duration = Duration::from_millis(100);
 
 /// A scribe that runs. Letting go of this closes its input, which ends it once it has
 /// nothing left to do, and its memory goes with it.
@@ -17,32 +24,23 @@ pub struct Scribe {
 
 impl Scribe {
     /// Starts the scribe at `program`, keeping its model under `keeps_in`. `reported` is
-    /// told each report as it comes, on a thread of the scribe's, and `None` when it ended.
+    /// told each report as it comes, on a thread of the scribe's, and `None` when it ended or
+    /// could not be started. The thread starts it: Windows looks through a program it has not
+    /// run before for half a second first, and a window that waits for that takes the press
+    /// that began it for one that was held.
     pub fn start(
         program: &Path,
         keeps_in: &Path,
         reported: impl Fn(Option<Report>) + Send + 'static,
     ) -> std::io::Result<Self> {
-        let mut scribe = Command::new(program)
-            .arg(northroom_scribe::KEEPS_IN)
-            .arg(keeps_in)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let (input, output) = match (scribe.stdin.take(), scribe.stdout.take()) {
-            (Some(input), Some(output)) => (input, output),
-            _ => return Err(std::io::Error::other("the scribe has no input or output")),
-        };
-        let (orders, given) = channel::<Vec<u8>>();
+        let (orders, given) = channel();
+        let (program, keeps_in) = (program.to_owned(), keeps_in.to_owned());
         std::thread::Builder::new()
-            .name("scribe orders".to_owned())
-            .spawn(move || write_orders(input, &given))?;
-        std::thread::Builder::new()
-            .name("scribe reports".to_owned())
+            .name("scribe".to_owned())
             .spawn(move || {
-                pass_on_reports(output, &reported);
-                let _ = scribe.wait();
+                if let Err(error) = run(&program, &keeps_in, given, &reported) {
+                    eprintln!("the scribe could not be started: {error}");
+                }
                 reported(None);
             })?;
         Ok(Self { orders })
@@ -52,6 +50,50 @@ impl Scribe {
     pub fn hear(&self, samples: &[f32]) {
         let _ = self.orders.send(wire::hear(samples));
     }
+}
+
+/// Runs the scribe at `program` until it ends, with what it is `given` written to it.
+fn run(
+    program: &Path,
+    keeps_in: &Path,
+    given: Receiver<Vec<u8>>,
+    reported: &impl Fn(Option<Report>),
+) -> std::io::Result<()> {
+    let mut scribe = Command::new(program);
+    // The program that downloads its model shares the console it is given, so none shows.
+    #[cfg(windows)]
+    crate::hide_console(&mut scribe);
+    let mut scribe = scribe
+        .arg(northroom_scribe::KEEPS_IN)
+        .arg(keeps_in)
+        .envs([northroom_scribe::ENGINE_IS_TOLD])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let (Some(input), Some(output)) = (scribe.stdin.take(), scribe.stdout.take()) else {
+        return Err(std::io::Error::other("the scribe has no input or output"));
+    };
+    std::thread::Builder::new()
+        .name("scribe orders".to_owned())
+        .spawn(move || {
+            write_orders(input, &given);
+            ended(scribe, ENDS_WITHIN);
+        })?;
+    pass_on_reports(output, reported);
+    Ok(())
+}
+
+/// Waits for the `scribe`, whose input is closed, to end, and ends it when it has not `within`
+/// this long.
+fn ended(mut scribe: Child, within: Duration) {
+    let began = Instant::now();
+    while matches!(scribe.try_wait(), Ok(None)) && began.elapsed() < within {
+        std::thread::sleep(LOOKED_AT);
+    }
+    // One that has ended is not there to be killed.
+    let _ = scribe.kill();
+    let _ = scribe.wait();
 }
 
 /// Writes each order `given` to the scribe's `input`, until one can't be: it has ended.
@@ -133,9 +175,25 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_program_that_is_not_there_does_not_start() {
+    fn a_scribe_that_hangs_is_ended_once_it_was_let_go() {
+        let hangs = Command::new("sleep").arg("600").spawn().expect("started");
+        let number = hangs.id().to_string();
+        let began = Instant::now();
+        ended(hangs, Duration::from_millis(200));
+        assert!(began.elapsed() < Duration::from_secs(20));
+        let there = Command::new("kill").args(["-0", &number]).status();
+        assert!(!there.expect("kill runs").success(), "it is gone");
+    }
+
+    #[test]
+    fn a_program_that_is_not_there_is_told_of_as_one_that_ended() {
         let folder = tempfile::tempdir().expect("a folder");
         let missing = folder.path().join("no-scribe");
-        assert!(Scribe::start(&missing, folder.path(), |_| {}).is_err());
+        let (told, reports) = channel();
+        let scribe = Scribe::start(&missing, folder.path(), move |report| {
+            let _ = told.send(report);
+        });
+        assert_eq!(next(&reports), None);
+        drop(scribe);
     }
 }

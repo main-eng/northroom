@@ -191,10 +191,11 @@ jobs:
           installed="$RUNNER_TEMP/installed/Northroom"
           # Per-user install, so no administrator rights.
           MSYS2_ARG_CONV_EXCL='*' "$RUNNER_TEMP/setup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/DIR=$(cygpath -w "$installed")"
-          for file in Northroom.exe northroom-bridge.exe northroom-keeper.exe northroom-host.exe unins000.exe Resources/release.json Resources/SceneHost/vendor; do
+          for file in Northroom.exe northroom-bridge.exe northroom-keeper.exe northroom-host.exe northroom-scribe.exe unins000.exe Resources/release.json Resources/SceneHost/vendor; do
             [ -e "$installed/$file" ] || { echo "::error::the setup installed no $file"; exit 1; }
           done
           cmp acknowledgements/windows.txt "$installed/Resources/Acknowledgments.txt"
+          [[ $("$installed/northroom-scribe.exe" 2>&1) == usage* ]] || { echo "::error::the scribe does not start"; exit 1; }
           cat "$installed/Resources/release.json"
           export TMPDIR="$RUNNER_TEMP"
           sh scripts/starts-check.sh "$installed/Northroom.exe" "$RUNNER_TEMP/starts" || { echo "::error::the installed app drew no window"; exit 1; }
@@ -263,6 +264,7 @@ jobs:
             apps/native/target/release/northroom-bridge.exe
             apps/native/target/release/northroom-keeper.exe
             apps/native/target/release/northroom-host.exe
+            apps/native/target/release/northroom-scribe.exe
           retention-days: 1
           if-no-files-found: error
 
@@ -404,10 +406,11 @@ jobs:
           install -m 755 "$appimage" "$RUNNER_TEMP/installed/Northroom.AppImage"
           # Check the contents separately from running it.
           (cd "$RUNNER_TEMP/installed" && ./Northroom.AppImage --appimage-extract >/dev/null)
-          for file in AppRun northroom.desktop app/northroom app/Resources/release.json app/Resources/SceneHost/vendor; do
+          for file in AppRun northroom.desktop app/northroom app/northroom-scribe app/Resources/release.json app/Resources/SceneHost/vendor; do
             [ -e "$RUNNER_TEMP/installed/squashfs-root/$file" ] || { echo "::error::the AppImage holds no $file"; exit 1; }
           done
           cmp acknowledgements/linux.txt "$RUNNER_TEMP/installed/squashfs-root/app/Resources/Acknowledgments.txt"
+          [[ $("$RUNNER_TEMP/installed/squashfs-root/app/northroom-scribe" 2>&1) == usage* ]] || { echo "::error::the scribe does not start"; exit 1; }
           cat "$RUNNER_TEMP/installed/squashfs-root/app/Resources/release.json"
           # The runner has no FUSE, so the runtime extracts and runs it instead of mounting it.
           export APPIMAGE_EXTRACT_AND_RUN=1
@@ -446,6 +449,7 @@ jobs:
             apps/native/target/release/northroom-keeper
             apps/native/target/release/northroom-bridge
             apps/native/target/release/northroom-host
+            apps/native/target/release/northroom-scribe
           retention-days: 1
           if-no-files-found: error
 

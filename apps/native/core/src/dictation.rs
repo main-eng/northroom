@@ -79,15 +79,19 @@ pub enum State {
     Missing,
     /// The model could not be fetched or loaded.
     Failed,
+    /// The computer's processor can't run the model.
+    Unfit,
 }
 
-/// Why the shell could not record what the person says.
+/// Why what the person says can't be heard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unrecorded {
     /// The person has not let the app use the microphone.
     Blocked,
     /// The computer has no microphone.
     Missing,
+    /// Its processor lacks instructions the scribe is built with (`northroom_scribe::runs_here`).
+    Unfit,
 }
 
 /// What the shell does with the microphone for a box.
@@ -195,7 +199,7 @@ impl Dictation {
                 false
             }
             State::Fetching { .. } | State::Working { .. } => false,
-            State::Idle | State::Blocked | State::Missing | State::Failed => {
+            State::Idle | State::Blocked | State::Missing | State::Failed | State::Unfit => {
                 self.drop_said();
                 self.number = number;
                 self.heard = None;
@@ -387,12 +391,13 @@ impl Dictation {
         self.state = State::Failed;
     }
 
-    /// The shell could not record for box `number`, and `why`.
+    /// Nothing can be heard for box `number`, and `why`.
     pub fn refused(&mut self, number: u64, why: Unrecorded) {
-        if number == self.number && self.is_busy() {
+        if number == self.number && !self.is_at_rest() {
             self.state = match why {
                 Unrecorded::Blocked => State::Blocked,
                 Unrecorded::Missing => State::Missing,
+                Unrecorded::Unfit => State::Unfit,
             };
         }
     }
@@ -866,6 +871,10 @@ mod tests {
         );
         dictation.refused(3, Unrecorded::Missing);
         assert_eq!(dictation.state(3), State::Missing);
+        // A processor that can't run the model is found before the model is fetched for it.
+        assert!(dictation.pressed(3, 30.0, false));
+        dictation.refused(3, Unrecorded::Unfit);
+        assert_eq!(dictation.state(3), State::Unfit);
     }
 
     #[test]

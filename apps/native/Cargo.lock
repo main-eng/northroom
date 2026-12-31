@@ -4541,6 +4541,8 @@ dependencies = [
  "gio",
  "gpui",
  "gpui_platform",
+ "gstreamer",
+ "gstreamer-app",
  "image",
  "libc",
  "northroom-core",
@@ -4554,6 +4556,7 @@ dependencies = [
  "unicode-segmentation",
  "windows 0.62.2",
  "windows-collections 0.3.2",
+ "windows-core 0.62.2",
  "x11rb",
 ]
 

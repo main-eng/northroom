@@ -1,13 +1,14 @@
 //! Media decoding through each platform's own frameworks (ADR-0004). No FFmpeg.
 //!
 //! The contract is the same on every platform: `VideoSource` gives frames in order or at a
-//! time, `AudioDecoding` gives sound at the file's own rate, and `probe` and `still` read a
-//! file's details and a thumbnail frame sized by `picture_size`.
+//! time, `AudioDecoding` gives sound at the file's own rate, `probe` and `still` read a file's
+//! details and a thumbnail frame sized by `picture_size`, and `Pictures` reads a film as such
+//! pictures in order (a clip a conversation plays).
 //!
 //! - `apple`: AVFoundation reads containers and decodes sound, VideoToolbox decodes video.
 //!   Frames stay `CVPixelBuffer`s on their IOSurfaces and reach the GPU without a copy. A film
-//!   is also read as pictures in order (`Pictures`, a clip a conversation plays), and written
-//!   from pictures (`Recording`, a check's film of the window). Neither is on the others yet.
+//!   is also written from pictures (`Recording`, a check's film of the window), which is not on
+//!   the others yet.
 //! - `windows`: Media Foundation's Source Reader.
 //! - `linux`: GStreamer.
 //!
@@ -35,7 +36,7 @@ mod resample;
 
 pub use audio::AudioReader;
 #[cfg(not(target_os = "macos"))]
-pub use planar::Still;
+pub use planar::{Pictures, Still};
 
 #[cfg(target_os = "macos")]
 mod apple;
@@ -240,6 +241,9 @@ pub struct DecodedFrame {
     pub seconds: f64,
 }
 
+/// The most frames in a row a film passes over to keep its pace.
+const PASSED_OVER: usize = 8;
+
 /// A file's main video stream, decoded in presentation order.
 pub trait VideoSource: Sized {
     /// Opens the file's first video stream; errors if there is none or it can't be decoded.
@@ -256,6 +260,27 @@ pub trait VideoSource: Sized {
 
     /// The next frame in presentation order, or `None` at the end.
     fn next_frame(&mut self) -> MediaResult<Option<DecodedFrame>>;
+
+    /// The next frame for a film that has played for `now` seconds, or `None` at the end. One
+    /// that is over by then is passed over, so a film this computer can't draw in time loses
+    /// frames and not its pace. Something still shows however far behind it is: the last frame,
+    /// and one after every `PASSED_OVER`.
+    fn next_due(&mut self, now: f64) -> MediaResult<Option<DecodedFrame>> {
+        let length = 1.0 / self.info().frames_per_second();
+        let Some(mut due) = self.next_frame()? else {
+            return Ok(None);
+        };
+        for _ in 0..PASSED_OVER {
+            if due.seconds + length > now {
+                break;
+            }
+            let Some(next) = self.next_frame()? else {
+                break;
+            };
+            due = next;
+        }
+        Ok(Some(due))
+    }
 
     /// Seeks to the key frame at or before `seconds`; the frames decoded next lead up to it.
     fn seek(&mut self, seconds: f64) -> MediaResult<()>;
@@ -367,6 +392,78 @@ mod shared_tests {
 }
 
 // Contract tests, run against each platform's reader.
+#[cfg(all(test, not(target_os = "macos")))]
+mod due_tests {
+    use super::{DecodedFrame, Frame, MediaResult, VideoInfo, VideoSource, PASSED_OVER};
+    use northroom_media::color::OutputColor;
+    use northroom_media::pixel_buffer::{PixelLayout, PlaneSource};
+
+    /// A film of ten frames a second.
+    struct Reel {
+        info: VideoInfo,
+        frames: std::ops::Range<u32>,
+    }
+
+    impl VideoSource for Reel {
+        fn open(_: &str) -> MediaResult<Self> {
+            Ok(Self {
+                info: VideoInfo {
+                    width: 2,
+                    height: 2,
+                    frame_rate: (10, 1),
+                    duration_seconds: 3.0,
+                    codec_name: "h264".into(),
+                    bit_depth: 8,
+                    color: OutputColor::Sdr.description(),
+                },
+                frames: 0..30,
+            })
+        }
+
+        fn info(&self) -> &VideoInfo {
+            &self.info
+        }
+
+        fn next_frame(&mut self) -> MediaResult<Option<DecodedFrame>> {
+            let plane = || PlaneSource {
+                bytes: &[128; 4],
+                stride: 2,
+            };
+            let layout = PixelLayout::Nv12 { full_range: false };
+            let buffer = Frame::copy_from(layout, 2, 2, plane(), plane())?;
+            Ok(self.frames.next().map(|at| DecodedFrame {
+                buffer,
+                seconds: f64::from(at) / 10.0,
+            }))
+        }
+
+        fn seek(&mut self, _: f64) -> MediaResult<()> {
+            unreachable!("nothing here seeks")
+        }
+    }
+
+    #[test]
+    fn a_film_behind_its_time_loses_frames_and_not_its_pace() {
+        let mut film = Reel::open("").expect("a film");
+        let mut frame_at = |now: f64| {
+            let due = film.next_due(now).expect("a frame");
+            due.map(|frame| (frame.seconds * 10.0).round() as usize)
+        };
+        // In time, or ahead of it: each in turn.
+        assert_eq!(
+            [0.0, 0.0, 0.25].map(&mut frame_at),
+            [Some(0), Some(1), Some(2)]
+        );
+        // Three to seven are over by 0.85 s, and eight still shows.
+        assert_eq!(frame_at(0.85), Some(8));
+        // Far behind, one shows all the same, and so does the last.
+        assert_eq!(frame_at(60.0), Some(9 + PASSED_OVER));
+        assert_eq!(frame_at(60.0), Some(18 + PASSED_OVER));
+        assert_eq!(frame_at(60.0), Some(29));
+        assert_eq!(frame_at(60.0), None);
+    }
+}
+
 #[cfg(test)]
 mod picture_tests {
     use super::{picture_dimensions, picture_size_once};

@@ -82,7 +82,7 @@ impl Microphone {
     pub fn listen(
         &mut self,
         number: u64,
-        asked: impl Fn([f32; BARS]) -> Option<Dictating>,
+        asked: impl Fn(Option<[f32; BARS]>) -> Option<Dictating>,
         cx: &mut App,
     ) -> Option<Option<Heard>> {
         let mut shows = asked(self.loud())?;
@@ -95,16 +95,20 @@ impl Microphone {
         Some(heard)
     }
 
-    fn loud(&self) -> [f32; BARS] {
-        self.recording.as_ref().map_or([0.0; BARS], Recording::loud)
+    fn loud(&self) -> Option<[f32; BARS]> {
+        self.recording.as_ref().and_then(Recording::loud)
     }
 
     /// Does with the microphone what the core says for box `number`: records, gives what it
     /// recorded, or drops it. True when the core was told something.
     fn follow(&mut self, number: u64, hears: Hears, cx: &mut App) -> bool {
+        if hears != Hears::Nothing && self.gives_up(number, cx) {
+            return true;
+        }
         match (hears, self.recording.is_some()) {
             (Hears::Now, false) => self.record(number, cx),
             (Hears::Done, _) => {
+                self.refused = false;
                 let said = self.recording.take().map(Recording::finish);
                 dictation_given(number, said.as_deref().unwrap_or(&[]));
                 true
@@ -122,12 +126,8 @@ impl Microphone {
     fn record(&mut self, number: u64, cx: &mut App) -> bool {
         match microphone::leave() {
             Leave::Given => {
-                self.refused = false;
-                self.recording = Recording::start(number);
-                if self.recording.is_none() {
-                    dictation_refused(number, Unrecorded::Missing);
-                }
-                self.recording.is_none()
+                self.recording = Some(Recording::start(number));
+                self.gives_up(number, cx)
             }
             // The system asks, over the app; the person presses again once they have said.
             Leave::Unasked => {
@@ -135,13 +135,29 @@ impl Microphone {
                 dictation_cancelled(number)
             }
             Leave::Refused => {
-                if std::mem::replace(&mut self.refused, true) {
-                    kit::platform::open_address(microphone::SETTINGS, cx);
-                }
-                dictation_refused(number, Unrecorded::Blocked);
+                self.refuse(number, Unrecorded::Blocked, cx);
                 true
             }
         }
+    }
+
+    /// Lets go of a microphone that did not open, and tells the core why. False for one that is
+    /// open, or that may still open.
+    fn gives_up(&mut self, number: u64, cx: &mut App) -> bool {
+        let Some(why) = self.recording.as_ref().and_then(Recording::refused) else {
+            return false;
+        };
+        self.recording = None;
+        self.refuse(number, why, cx);
+        true
+    }
+
+    fn refuse(&mut self, number: u64, why: Unrecorded, cx: &mut App) {
+        let blocked = why == Unrecorded::Blocked;
+        if std::mem::replace(&mut self.refused, blocked) && blocked {
+            kit::platform::open_address(microphone::SETTINGS, cx);
+        }
+        dictation_refused(number, why);
     }
 
     /// Draws the microphone, or the bars in its place, and the line that says how much of the

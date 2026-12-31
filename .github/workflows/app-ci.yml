@@ -283,10 +283,10 @@ jobs:
         run: xvfb-run -a cargo test --locked -j 4 -p webhost --test clear_page --test used_page
 
       - name: Test the scribe's program
-        # With its speech engine, which builds transcribe.cpp from source with the runner's CMake.
-        # Only on a Mac, the one platform that has a microphone in this shell yet (ADR-0022).
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
-        run: MACOSX_DEPLOYMENT_TARGET=14.0 cargo test --locked -j 4 -p northroom-scribe --features program
+        # With its speech engine, which builds transcribe.cpp from source with the runner's CMake
+        # (ADR-0022).
+        if: ${{ !cancelled() }}
+        run: sh scripts/with-speech-engine.sh cargo test --locked -j 4 -p northroom-scribe --features program
 
       - name: Test the core's media on this platform, and the Recycle Bin
         # Compares the Windows and Linux media backends with FFmpeg on files made on the runner

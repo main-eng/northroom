@@ -27,9 +27,7 @@ fn report(report: &Report) -> bool {
 /// The model in `folder`, fetched where it is not there, with how far that is reported, and
 /// loaded. Else what failed, as the app is told it.
 fn make_ready(folder: &Path) -> Result<Engine, String> {
-    let fetching = |got, of| {
-        report(&Report::Fetching { got, of });
-    };
+    let fetching = |got, of| report(&Report::Fetching { got, of });
     fetch::fetch(folder, fetching).map_err(|why| format!("fetch {why}"))?;
     Engine::load(folder).map_err(|why| format!("model {why}"))
 }

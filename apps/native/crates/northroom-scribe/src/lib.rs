@@ -40,8 +40,29 @@ pub mod engine;
 pub mod fetch;
 #[cfg(feature = "program")]
 pub mod run;
+#[cfg(all(feature = "program", not(target_os = "macos")))]
+pub mod vulkan;
 
 /// The name the scribe's program is started under.
 pub const PROGRAM: &str = "northroom-scribe";
 /// The argument before the folder the scribe keeps the model's files in.
 pub const KEEPS_IN: &str = "--keeps-in";
+
+/// Whether this computer's processor has the instructions the engine is built with
+/// (`scripts/with-speech-engine.sh`). Without them the scribe ends as it begins to load the
+/// model, on a graphics chip too. Intel's and AMD's have had them since 2013 and 2015, but for
+/// Intel's cheapest.
+pub fn runs_here() -> bool {
+    #[cfg(all(target_arch = "x86_64", not(target_os = "macos")))]
+    return is_x86_feature_detected!("avx2")
+        && is_x86_feature_detected!("fma")
+        && is_x86_feature_detected!("f16c")
+        && is_x86_feature_detected!("bmi2");
+    #[cfg(not(all(target_arch = "x86_64", not(target_os = "macos"))))]
+    true
+}
+
+/// What the scribe is started with in its environment, where the engine reads its choices. This
+/// one keeps it from NVIDIA's own way of multiplying matrices, whose programs take the driver
+/// eighteen seconds to compile before the first sentence and make none faster after it.
+pub const ENGINE_IS_TOLD: (&str, &str) = ("GGML_VK_DISABLE_COOPMAT2", "1");

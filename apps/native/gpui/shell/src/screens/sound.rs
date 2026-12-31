@@ -3,8 +3,8 @@
 //! fills with the next interleaved frames. A silent run (`NR_PREVIEW_SILENT`) sends nothing to
 //! the output but still pulls samples on its own clock, so a check can read what would play.
 //!
-//! On a Mac the output is the default output unit (Audio Toolbox). Other platforms have none
-//! yet, and starting one reports that in the core's words.
+//! The output is the system's default: the default output unit on a Mac (Audio Toolbox), and
+//! the kit's elsewhere (`kit::sound`). One that does not start is reported in the core's words.
 
 use northroom_core::preview::sound_output::{NrSoundOutput, nr_sound_output};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +31,8 @@ enum Running {
     /// The platform output, held while it plays and stopped on drop.
     #[cfg(target_os = "macos")]
     Output { _unit: mac::Output },
+    #[cfg(not(target_os = "macos"))]
+    Output { _playing: kit::sound::Running },
 }
 
 impl SoundOutput {
@@ -90,8 +92,15 @@ impl SoundOutput {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            drop(render);
-            said_no("this platform has no sound output in this shell yet");
+            let playing = kit::sound::play::<kit::platform::sound::Speaker>(
+                rule.rate,
+                rule.channels,
+                move |samples| render(samples),
+            );
+            match playing {
+                Some(playing) => self.running = Some(Running::Output { _playing: playing }),
+                None => said_no("no thread could be started for it"),
+            }
         }
     }
 }

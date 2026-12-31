@@ -216,11 +216,18 @@ fn diagram(window: &mut Window, key: &str, frame: Bounds<Pixels>) {
     }
 }
 
+/// The steps a playing film's size goes by, so it does not begin again at each new width of a
+/// window that is being made wider.
+const FILM_STEP: u32 = 256;
+
 /// Draws the film at `path` as it plays, muted and over again (`clips`), at most `pixels` on a
 /// side, covering `frame` with corners rounded by `radius`: its first frame until it plays, and
-/// where it can't.
+/// where it can't. It plays no larger than it is on the screen, since each of its frames is made
+/// anew.
 fn film(window: &mut Window, path: &str, pixels: u32, frame: Bounds<Pixels>, radius: f32) {
-    let playing = clips::frame(path, pixels);
+    let long = f32::from(frame.size.width.max(frame.size.height)) * window.scale_factor();
+    let shown = (long.ceil() as u32).max(1).next_multiple_of(FILM_STEP);
+    let playing = clips::frame(path, pixels.min(shown));
     if let Some(image) = playing.or_else(|| thumbs::film_file(path, pixels)) {
         cover(window, &image, frame, gpui::Corners::all(px(radius)));
     }

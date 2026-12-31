@@ -230,6 +230,8 @@ fn start(attendance: Attendance, listening: Option<Listening>, cx: &mut App) {
         // and trash throwaway terminals, however the app quits.
         nr_tabs_keep();
         nr_terminals_quit();
+        // On Linux a service speaks, which would read an answer to its end without the app.
+        kit::platform::stop_speaking();
         // Last: a start that has waited long enough for the update opens its window meanwhile.
         updates::install_on_quit();
         second_start::close(cx);

@@ -10,6 +10,7 @@
 #                                 (ADR-0021)
 #   app/northroom-host            Northroom with no window, for a machine reached through SSH
 #                                 (ADR-0019)
+#   app/northroom-scribe          writes down what is said to a message box (ADR-0022)
 #   app/Resources/SceneHost/      the page host's pinned GSAP, three.js and fonts
 #   app/Resources/Acknowledgments.txt   the licence of every package and work the app is
 #                                 built from (acknowledgements/linux.txt)
@@ -66,23 +67,31 @@ install -m 755 "$build/northroom-gpui" "$appdir/app/northroom"
 install -m 755 "$build/northroom-keeper" "$appdir/app/northroom-keeper"
 install -m 755 "$build/northroom-bridge" "$appdir/app/northroom-bridge"
 install -m 755 "$build/northroom-host" "$appdir/app/northroom-host"
+install -m 755 "$build/northroom-scribe" "$appdir/app/northroom-scribe"
 cp -R "$resources" "$appdir/app/Resources/SceneHost"
 cp "$here/acknowledgements/linux.txt" "$appdir/app/Resources/Acknowledgments.txt"
 printf '{"version":"%s","identifier":"%s"}\n' "$version" "$identifier" > "$appdir/app/Resources/release.json"
 chmod 755 "$appdir/AppRun"
 
 # Fail on any rpath, which could point at the build machine.
-for program in "$appdir/app/northroom" "$appdir/app/northroom-keeper" "$appdir/app/northroom-bridge" "$appdir/app/northroom-host"; do
+for program in "$appdir/app/northroom" "$appdir/app/northroom-keeper" "$appdir/app/northroom-bridge" "$appdir/app/northroom-host" "$appdir/app/northroom-scribe"; do
   if readelf -d "$program" | grep -E 'RPATH|RUNPATH' >/dev/null; then
     echo "$program names a folder to load libraries from:" >&2
     readelf -d "$program" | grep -E 'RPATH|RUNPATH' >&2
     exit 1
   fi
 done
-# Print the system libraries and the newest glibc symbol the binary needs.
-needed=$(readelf -d "$appdir/app/northroom" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort -u | tr '\n' ' ')
-glibc=$(objdump -T "$appdir/app/northroom" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
-echo "needs: $glibc; $needed"
+# The scribe starts on a computer with no Vulkan (`northroom_scribe::vulkan`).
+if readelf -d "$appdir/app/northroom-scribe" | grep -F libvulkan >/dev/null; then
+  echo "northroom-scribe names libvulkan, and would not start without it" >&2
+  exit 1
+fi
+# Print the system libraries and the newest glibc symbol the app and the scribe need.
+for program in northroom northroom-scribe; do
+  needed=$(readelf -d "$appdir/app/$program" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort -u | tr '\n' ' ')
+  glibc=$(objdump -T "$appdir/app/$program" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+  echo "needs: $program: $glibc; $needed"
+done
 
 name="Northroom-$version-x86_64.AppImage"
 rm -f "$out/$name" "$out/$name.squashfs"
