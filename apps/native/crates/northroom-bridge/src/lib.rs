@@ -62,6 +62,7 @@ pub mod tools;
 mod trust;
 mod tty;
 pub mod voice;
+pub mod words;
 
 pub use programs::{plain, plainly, resolved, whole_path};
 

@@ -34,6 +34,7 @@ use crate::next::{self, Change, Picked};
 use crate::order::Order;
 use crate::sign_in;
 use crate::wire::{self, Heard};
+use crate::words::Words;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -63,6 +64,16 @@ const SIGN_IN: &str = "Sign in";
 /// The person's answers to an agent that sends them to a page: they went there, or will not.
 pub const WENT: &str = "accept";
 pub const WILL_NOT_GO: &str = "decline";
+/// What the app is asked with for the program that signs the person in, before a number: no
+/// agent's request is called that. And the one field of the form it is.
+const PROGRAM_ASKS: &str = "northroom-sign-in-";
+const ANSWER: &str = "answer";
+/// What a program that signs somebody in is told they are: at another computer, by what `ssh`
+/// sets for one who is. Copilot's then shows a page and a code, where it would have the browser
+/// come back to this computer (1.0.129). One it means nothing to does as it always does.
+const FROM_AFAR: (&str, &str) = ("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 22");
+/// How an address the app opens begins: the web's, over an encrypted line.
+const WEB: &str = "https://";
 /// The request that has the agent go back to a place it named, and the update it names one by.
 const GO_BACK: &str = "session/rewind";
 const PLACE: &str = "cursor_update";
@@ -89,8 +100,18 @@ pub enum Out {
     /// Run the agent's own program this way, which signs the person in, and say how it ended
     /// (`Client::ran`).
     SignIn(Runs),
+    /// Type this to the program that is signing the person in. The log keeps none of it: it is as
+    /// good as a password for as long as it is taken.
+    Type(String),
     /// End the program that is signing the person in.
     EndSignIn,
+    /// Say again in a while that this sign-in was begun, by its request's number
+    /// (`Client::look_again`).
+    LookAgain(u64),
+    /// Start the agent again, in place of the one running: what follows is for the new one.
+    StartAgain,
+    /// Keep this in the log as the agent's request: it is asked by its program, for it.
+    Ask(Value),
     /// Keep this of what the agent's next conversation opens with.
     Next(Change),
     /// Keep these commands, which the agent says it takes, for the box its next conversation
@@ -107,6 +128,8 @@ pub struct Runs {
     pub program: Option<String>,
     pub arguments: Vec<String>,
     pub environment: Vec<(String, String)>,
+    /// The person can answer what the program asks (`Out::Type`).
+    pub typed: bool,
 }
 
 /// What a request of the agent's waits on the person for.
@@ -179,9 +202,6 @@ struct Way {
     /// It is a key the person sets where the agent starts (the protocol's `env_var`, and Codex's
     /// `KEY`), and not a sign-in to press.
     by_key: bool,
-    /// It can be finished on any device, by a page and a code (`BY_CODE`). Any other opens a
-    /// browser on the computer the agent runs on, and is finished there.
-    anywhere: bool,
 }
 
 /// What a sign-in is for.
@@ -246,6 +266,10 @@ pub struct Client {
     prepares: bool,
     /// The agent's own program is running to sign the person in.
     program: bool,
+    /// What that program waits for an answer to, by the request the app is asked with.
+    program_asks: Option<Value>,
+    /// The agent that is signing the person in has shown where.
+    shown: bool,
     /// The agent signs the person out when asked.
     signs_out: bool,
     /// Something was said and answered in the conversation that is open, here or before it
@@ -329,6 +353,8 @@ impl Client {
             tried_only_way: false,
             prepares: false,
             program: false,
+            program_asks: None,
+            shown: false,
             signs_out: false,
             holds: false,
             asking: None,
@@ -352,11 +378,17 @@ impl Client {
             said: String::new(),
             failed: false,
         };
+        let first = client.hello();
+        (client, vec![first])
+    }
+
+    /// What the agent is told first: what the bridge is, and what the app shows.
+    fn hello(&mut self) -> Out {
         let hello = json!({
             "protocolVersion": VERSION,
             // Questions are taken as a form, and a page to send the person to is shown: Codex's
-            // adapter lists the sign-in that can be finished on a phone (`BY_CODE`) to no app
-            // that does not say so. The agents an agent starts are shown, each in a session of
+            // adapter lists the sign-in that can be finished on a phone to no app that does not
+            // say so. The agents an agent starts are shown, each in a session of
             // its own. The places a conversation can go back to are taken, and it is asked to
             // (`back`). A way of signing in that is the agent's own program to run is taken, and
             // run (`Out::SignIn`): Claude's adapter lists its ways to no app that does not say so.
@@ -379,8 +411,7 @@ impl Client {
                 "version": env!("CARGO_PKG_VERSION"),
             },
         });
-        let first = client.request(Asked::Begin, "initialize", hello);
-        (client, vec![Out::Send(first)])
+        Out::Send(self.request(Asked::Begin, "initialize", hello))
     }
 
     /// Has the conversation opened only to see that the agent is ready (`preparing`): the person
@@ -524,6 +555,9 @@ impl Client {
             }
             Order::Answer { request, option } => {
                 self.answer(request, Wants::Leave, outcome(option.as_deref()))
+            }
+            Order::Reply { request, content } if self.program_asks.as_ref() == Some(request) => {
+                self.answer_program(content.as_ref())
             }
             Order::Reply { request, content } => {
                 self.answer(request, Wants::Answers, filled(content.as_ref()))
@@ -854,7 +888,6 @@ impl Client {
                     "id": way.id,
                     "name": way.name,
                     "about": way.about,
-                    "anywhere": way.anywhere,
                 })
             })
             .collect();
@@ -866,18 +899,95 @@ impl Client {
     }
 
     /// Signs the person in by `way`: the agent is asked to, or its own program is run when
-    /// the way is that (`Out::SignIn`), which opens the browser as it would in a terminal.
+    /// the way is that (`Out::SignIn`), as it would be in a terminal.
+    ///
+    /// The person may be on another device than the computer the agent runs on, and need not say
+    /// so: either way, where they sign in is shown in the conversation, on every device it shows
+    /// on, whichever agent it is. It is the page the agent sends them to (`asked`), or what its
+    /// program says (`program_said`), or the agent beside the protocol (`said_aside`).
     fn authenticate(&mut self, way: &Way) -> Vec<Out> {
         let note = Out::Note(json!({ "signing-in": way.name }));
         if let Some(runs) = &way.runs {
             self.program = true;
-            return vec![note, Out::SignIn(runs.clone())];
+            let mut runs = runs.clone();
+            // The first run is at this computer, with nowhere to type.
+            if !self.prepares {
+                let (from, afar) = FROM_AFAR;
+                runs.environment
+                    .insert(0, (from.to_owned(), afar.to_owned()));
+                runs.typed = true;
+            }
+            return vec![note, Out::SignIn(runs)];
         }
-        let params = json!({ "methodId": way.id });
-        vec![
-            note,
-            Out::Send(self.request(Asked::SignIn, "authenticate", params)),
-        ]
+        self.shown = false;
+        // An agent this means something to says where to sign in, besides opening a browser: Grok
+        // does (1.0.122). To any other it means nothing, as the protocol has it of `_meta`.
+        let params = json!({ "methodId": way.id, "_meta": { "headless": true } });
+        let asks = self.request(Asked::SignIn, "authenticate", params);
+        let looks = wire::number(&asks["id"]).map(Out::LookAgain);
+        [note, Out::Send(asks)].into_iter().chain(looks).collect()
+    }
+
+    /// The program that is signing the person in said `words`: they are shown, and what it asks
+    /// is asked of the person, in place of what it asked before.
+    pub fn program_said(&mut self, words: &Words) -> Vec<Out> {
+        if !self.program {
+            return Vec::new();
+        }
+        let was_asked = self.program_asks.is_some();
+        let mut outs = self.asks_no_more("cancel");
+        if !words.told().is_empty() {
+            outs.push(says(words.told()));
+        }
+        if let Some(asks) = words.asked() {
+            let request = json!(format!("{PROGRAM_ASKS}{}", self.number()));
+            outs.push(Out::Ask(asked_by_program(&request, asks)));
+            outs.push(Out::Report(format!("question={}", on_a_line(asks))));
+            outs.push(Out::Report("activity=needs-you".to_owned()));
+            self.program_asks = Some(request);
+        } else if was_asked {
+            outs.push(Out::Report("activity=working".to_owned()));
+        }
+        outs
+    }
+
+    /// The person answered what the program asked with `content`, or passed it over: the
+    /// program goes on waiting then, for the page alone may do.
+    fn answer_program(&mut self, content: Option<&Value>) -> Vec<Out> {
+        let answer = content.and_then(|content| content.get(ANSWER)?.as_str());
+        let answer = answer.and_then(|answer| answer.trim().lines().next().map(str::trim));
+        let mut outs = self.asks_no_more(if answer.is_some() { WENT } else { WILL_NOT_GO });
+        outs.extend(answer.map(|answer| Out::Type(answer.to_owned())));
+        outs.push(Out::Report("activity=working".to_owned()));
+        outs
+    }
+
+    /// What the program asked is asked no longer, which the log keeps as `how` it was answered
+    /// and no more.
+    fn asks_no_more(&mut self, how: &str) -> Vec<Out> {
+        let asked = self.program_asks.take();
+        let answer = |request| Out::Keep(wire::result(&request, json!({ "action": how })));
+        asked.map(answer).into_iter().collect()
+    }
+
+    /// The agent said `words` beside the protocol, where most of what is said is for whoever
+    /// made it: while it signs the person in, they are shown what says where.
+    pub fn said_aside(&mut self, words: &Words) -> Vec<Out> {
+        let signs_in = self.waiting.values().any(|asked| *asked == Asked::SignIn);
+        if !signs_in || !words.lines.iter().any(|line| line.contains(WEB)) {
+            return Vec::new();
+        }
+        self.shown = true;
+        vec![says(&words.lines)]
+    }
+
+    /// The sign-in asked for with this `number` was begun a while ago. Where the agent has not
+    /// said where the person signs in, they are told where to look: it has opened a browser.
+    pub fn look_again(&self, number: u64) -> Vec<Out> {
+        if self.shown || self.waiting.get(&number) != Some(&Asked::SignIn) {
+            return Vec::new();
+        }
+        vec![Out::Note(json!({ "signing-in-there": true }))]
     }
 
     /// Whether the person is being signed in: by the agent, by its program, or in the new
@@ -893,10 +1003,24 @@ impl Client {
         if !std::mem::take(&mut self.program) {
             return Vec::new();
         }
-        match wrong {
+        let mut outs = self.asks_no_more("cancel");
+        outs.extend(match wrong {
             None => self.signed_in(Ok(&Value::Null), true),
             Some(wrong) => self.signed_in(Err(&json!({ "message": wrong })), true),
-        }
+        });
+        outs
+    }
+
+    /// The agent is started again and begun with, as the protocol has it once its program has
+    /// signed the person in: one that opened no conversation may go on as signed out.
+    fn start_again(&mut self) -> Vec<Out> {
+        self.waiting.clear();
+        vec![Out::StartAgain, self.hello()]
+    }
+
+    /// The agent could not be started again, and `why`.
+    pub fn not_started(&mut self, why: &str) -> Vec<Out> {
+        self.fail(&json!({ "message": why }))
     }
 
     /// The agent would not take what the person said until they sign in, and has ways of
@@ -966,9 +1090,9 @@ impl Client {
 
     /// The agent answered the sign-in, or its program that signs the person in ended
     /// (`by_program`). Signed in to, the conversation is opened as it was being opened, goes
-    /// on where the person signed out, or is said in again what it would not take. Refused, the person picks again
-    /// where they picked, and so they do when they stopped it (`stop`); a way that was the
-    /// bridge's to try has failed the conversation.
+    /// on where the person signed out, or is said in again what it would not take. Refused, run
+    /// out (a code is good for minutes) or stopped (`stop`), the ways are listed for the person to
+    /// try again, one way too.
     fn signed_in(&mut self, answer: Result<&Value, &Value>, by_program: bool) -> Vec<Out> {
         let was_for = self.signs_in.take();
         let stopped = answer.err().is_some_and(wire::is_cancelled);
@@ -977,13 +1101,9 @@ impl Client {
         match (answer, was_for) {
             (Ok(_), Some(SignsIn::Again)) => vec![Out::Report("activity=idle".to_owned())],
             (Ok(_), Some(SignsIn::ToSay)) => self.say_again(by_program),
+            (Ok(_), Some(SignsIn::ToOpen(_))) if by_program => self.start_again(),
             (Ok(_), Some(SignsIn::ToOpen(way))) => vec![self.open(way)],
             (Ok(_), None) => vec![self.open(Asked::New)],
-            (Err(error), Some(SignsIn::ToOpen(_)))
-                if self.ways.len() < 2 && !self.prepares && !stopped =>
-            {
-                self.fail(error)
-            }
             (Err(error), None) => self.fail(error),
             (Err(error), Some(was_for)) => {
                 self.signs_in = Some(was_for);
@@ -1366,6 +1486,7 @@ impl Client {
             // They picked the sign-in that sends them there, so they are not asked again whether
             // they go: the agent waits until they have signed in, or stop it.
             if self.is_for_sign_in(params) {
+                self.shown = true;
                 outs.push(Out::Send(wire::result(id, went(Some(WENT)))));
                 return outs;
             }
@@ -1685,6 +1806,28 @@ fn went(option: Option<&str>) -> Value {
     json!({ "action": action })
 }
 
+/// The `lines` an agent or its program says of a sign-in, as the log notes them for the app.
+fn says(lines: &[String]) -> Out {
+    Out::Note(json!({ "says": lines }))
+}
+
+/// What the program that signs the person in `asks`, as the form an agent would send for it.
+fn asked_by_program(request: &Value, asks: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": request,
+        "method": QUESTIONS,
+        "params": {
+            "mode": "form",
+            "message": asks,
+            "requestedSchema": {
+                "type": "object",
+                "properties": { ANSWER: { "type": "string" } },
+            },
+        },
+    })
+}
+
 /// The page the agent sends the person to with `params`, as the log notes it for the app to show:
 /// its address, and what the agent says of it, such as a code to type there. `None` for an
 /// address the app would not open: only the web's, over an encrypted line.
@@ -1692,7 +1835,7 @@ fn page(params: &Value) -> Option<Value> {
     let said = |name: &str| params.get(name).and_then(Value::as_str);
     let url = said("url")?;
     let plain = |letter: char| !letter.is_whitespace() && !letter.is_control();
-    let safe = url.starts_with("https://") && url.chars().all(plain);
+    let safe = url.starts_with(WEB) && url.chars().all(plain);
     safe.then(|| json!({ "url": url, "about": said("message").unwrap_or("").trim() }))
 }
 
@@ -1766,11 +1909,6 @@ const NAMES_PROGRAM: &str = "/_meta/terminal-auth";
 /// What a way of signing in has in its `_meta` when it is a key of the person's: Codex's adapter
 /// (2.18.0) lists it before the ChatGPT account, and takes the key from its environment.
 const KEY: &str = "/_meta/api-key";
-/// The way of signing in to Codex that is a page and a code to type there, by its id: it can be
-/// finished on any device. Its adapter (2.18.0) says so in its words alone, and lists it only to an
-/// app that shows a page (`elicitation.url`).
-const BY_CODE: &str = "chat-gpt-device-code";
-
 /// The ways of signing in to an agent that says what it `can` do, in its order. One with no
 /// name goes by its id. One that is its own program to run (`"type":"terminal"`, or
 /// `NAMES_PROGRAM`) is run with the arguments and the environment it gives.
@@ -1791,7 +1929,6 @@ fn ways_of_signing_in(can: &Value) -> Vec<Way> {
                 }),
             },
             by_key: said("type") == Some("env_var") || way.pointer(KEY).is_some(),
-            anywhere: id == BY_CODE,
         })
     };
     ways.into_iter().flatten().filter_map(way).collect()
@@ -1810,6 +1947,7 @@ fn runs(way: &Value) -> Runs {
             .map(str::to_owned),
         arguments: arguments.map(str::to_owned).collect(),
         environment: environment.into_iter().flatten().filter_map(set).collect(),
+        typed: false,
     }
 }
 

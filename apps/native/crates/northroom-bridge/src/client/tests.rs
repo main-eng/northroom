@@ -1006,12 +1006,14 @@ fn not_signed_in(ways: Value, resumes: Option<&str>) -> (Client, Vec<Out>) {
 fn an_agent_with_one_way_of_signing_in_is_signed_in_to_and_the_conversation_opened() {
     let grok = json!([{ "id": "grok.com", "name": "Grok", "description": "Sign in with Grok" }]);
     let (mut client, outs) = not_signed_in(grok.clone(), None);
-    let [Out::Note(note), Out::Send(sign_in)] = outs.as_slice() else {
+    let [Out::Note(note), Out::Send(sign_in), Out::LookAgain(_)] = outs.as_slice() else {
         panic!("{outs:?}");
     };
     assert_eq!(note, &json!({ "signing-in": "Grok" }));
     assert_eq!(sign_in["method"], "authenticate");
-    assert_eq!(sign_in["params"], json!({ "methodId": "grok.com" }));
+    // It is asked to say where as well: whoever signs in may be on another device.
+    let params = json!({ "methodId": "grok.com", "_meta": { "headless": true } });
+    assert_eq!(sign_in["params"], params);
     assert!(!client.failed());
     // Signed in, it opens the conversation again.
     let again = client.heard(&answer(sign_in, json!({})));
@@ -1021,28 +1023,23 @@ fn an_agent_with_one_way_of_signing_in_is_signed_in_to_and_the_conversation_open
 
     // A conversation being taken up again is taken up again once signed in.
     let (mut client, outs) = not_signed_in(grok.clone(), Some("earlier"));
-    let [_, Out::Send(sign_in)] = outs.as_slice() else {
-        panic!("{outs:?}");
-    };
-    let again = client.heard(&answer(sign_in, json!({})));
+    let again = client.heard(&answer(asked_among(&outs), json!({})));
     assert_eq!(sent(&again)["method"], "session/load");
     assert_eq!(sent(&again)["params"]["sessionId"], "earlier");
 
-    // It is tried once: still refused, or the sign-in refused, the conversation has failed.
+    // Signed in and still refused, the conversation has failed.
     let (mut client, outs) = not_signed_in(grok.clone(), None);
-    let [_, Out::Send(sign_in)] = outs.as_slice() else {
-        panic!("{outs:?}");
-    };
-    let again = client.heard(&answer(sign_in, json!({})));
+    let again = client.heard(&answer(asked_among(&outs), json!({})));
     let outs = client.heard(&refuse(sent(&again), -32000, "Authentication required"));
     assert!(matches!(outs.as_slice(), [Out::Note(note)] if note.get("error").is_some()));
     assert!(client.failed());
+    // A sign-in that did not finish can be tried again: a code is good for minutes.
     let (mut client, outs) = not_signed_in(grok, None);
-    let [_, Out::Send(sign_in)] = outs.as_slice() else {
-        panic!("{outs:?}");
-    };
-    client.heard(&refuse(sign_in, -32603, "Sign-in was cancelled"));
-    assert!(client.failed());
+    let outs = client.heard(&refuse(asked_among(&outs), -32603, "The code has expired"));
+    assert_eq!(ways_listed(&outs), ["grok.com"]);
+    assert!(!client.failed());
+    let outs = client.told(&Order::SignIn("grok.com".to_owned()));
+    assert_eq!(asked_among(&outs)["method"], "authenticate");
 }
 
 /// The one request among `outs`, whatever is noted and reported with it.
@@ -1090,19 +1087,21 @@ fn the_person_picks_among_several_ways_of_signing_in_and_the_conversation_opens(
     assert_eq!(
         note["sign-in"]["ways"],
         json!([
-            { "id": "chatgpt", "name": "ChatGPT", "about": "Use ChatGPT to authenticate", "anywhere": false },
-            { "id": "key", "name": "API Key", "about": "", "anywhere": false },
+            { "id": "chatgpt", "name": "ChatGPT", "about": "Use ChatGPT to authenticate" },
+            { "id": "key", "name": "API Key", "about": "" },
         ])
     );
     assert!(!client.failed());
     // A way the agent did not name is no way.
     assert_eq!(client.told(&Order::SignIn("password".to_owned())), []);
     let outs = client.told(&Order::SignIn("key".to_owned()));
-    let [Out::Note(note), Out::Send(sign_in), Out::Report(works)] = outs.as_slice() else {
+    let [Out::Note(note), Out::Send(sign_in), Out::LookAgain(_), Out::Report(works)] =
+        outs.as_slice()
+    else {
         panic!("{outs:?}");
     };
     assert_eq!(note, &json!({ "signing-in": "API Key" }));
-    assert_eq!(sign_in["params"], json!({ "methodId": "key" }));
+    assert_eq!(sign_in["params"]["methodId"], "key");
     assert_eq!(works, "activity=working");
     // While the agent signs them in, a second pick does nothing.
     assert_eq!(client.told(&Order::SignIn("chatgpt".to_owned())), []);
@@ -1124,11 +1123,7 @@ fn a_sign_in_by_a_page_and_a_code_shows_them_and_can_be_stopped() {
         ]),
         None,
     );
-    let Some(Out::Note(note)) = outs.first() else {
-        panic!("{outs:?}");
-    };
-    let anywhere = |way: usize| note["sign-in"]["ways"][way]["anywhere"].clone();
-    assert_eq!((anywhere(0), anywhere(1)), (json!(false), json!(true)));
+    assert_eq!(ways_listed(&outs).len(), 2);
 
     let by_code = Order::SignIn("chat-gpt-device-code".to_owned());
     let outs = client.told(&by_code);
@@ -1268,7 +1263,7 @@ fn a_turn_refused_for_want_of_a_sign_in_lists_the_agent_s_ways_and_is_said_again
     };
     assert_eq!(note, &json!({ "signing-in": "Claude Subscription" }));
     assert_eq!(runs.arguments, ["--cli", "auth", "login", "--claudeai"]);
-    assert_eq!(runs.environment, []);
+    assert_eq!(runs.environment, [from_afar()]);
     assert_eq!(works, "activity=working");
     // While it runs a second pick does nothing, and what is said waits for it.
     assert_eq!(client.told(&Order::SignIn("console-login".to_owned())), []);
@@ -1378,7 +1373,8 @@ fn a_sign_in_program_that_fails_or_is_stopped_leaves_the_person_to_pick_again() 
         panic!("{outs:?}");
     };
     assert_eq!(runs.arguments, ["--cli", "auth", "login", "--console"]);
-    assert_eq!(runs.environment, [("ITS".to_owned(), "own".to_owned())]);
+    let its_own = ("ITS".to_owned(), "own".to_owned());
+    assert_eq!(runs.environment, [from_afar(), its_own]);
     // Why, in the program's own last words, and the ways again, with nothing failed.
     let outs = client.ran(Some("Login failed: no network"));
     let Some(Out::Note(why)) = outs.first() else {
@@ -1422,19 +1418,122 @@ fn an_agent_that_opens_nothing_signed_out_runs_its_only_program_way_at_once() {
     };
     assert_eq!(note, &json!({ "signing-in": "Its Account" }));
     assert_eq!(runs.arguments, ["login"]);
-    // Signed in, the conversation is opened as it was being.
-    let again = client.ran(None);
-    assert_eq!(sent(&again)["method"], "session/new");
-    // Tried once: a program that fails has failed the conversation, in its words.
-    let (mut client, _) = not_signed_in(
-        json!([{ "id": "login", "name": "Its Account", "type": "terminal" }]),
-        None,
-    );
+    // One that fails says why, and can be tried again: a code may have run out.
     let outs = client.ran(Some("Login failed"));
     assert!(
-        matches!(outs.as_slice(), [Out::Note(note)] if note["error"]["text"] == "Login failed")
+        matches!(outs.first(), Some(Out::Note(note)) if note["error"]["text"] == "Login failed")
     );
-    assert!(client.failed());
+    assert_eq!(ways_listed(&outs), ["login"]);
+    client.told(&Order::SignIn("login".to_owned()));
+    // Signed in, the agent is started again, and the conversation opened as it was being.
+    let outs = client.ran(None);
+    let [Out::StartAgain, Out::Send(hello)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(hello["method"], "initialize");
+    let open = client.heard(&answer(hello, json!({ "protocolVersion": 1 })));
+    assert_eq!(sent(&open)["method"], "session/new");
+}
+
+/// What a program that signs the person in is told: they may be at another computer.
+fn from_afar() -> (String, String) {
+    (FROM_AFAR.0.to_owned(), FROM_AFAR.1.to_owned())
+}
+
+/// The words a program says, of which it `asks` the last.
+fn program(lines: &[&str], asks: bool) -> Words {
+    Words {
+        lines: lines.iter().map(|line| (*line).to_owned()).collect(),
+        asks,
+        ends: false,
+    }
+}
+
+#[test]
+fn what_the_program_asks_is_asked_of_the_person_until_it_says_something_else_or_ends() {
+    let only = json!([{ "id": "login", "name": "Its Account", "type": "terminal" }]);
+    let (mut client, _) = not_signed_in(only, None);
+    let link = "https://its.example/authorize";
+    let asks = |client: &mut Client| {
+        let outs = client.program_said(&program(&[link, "Paste code here >"], true));
+        let request = outs.iter().find_map(|out| match out {
+            Out::Ask(form) => Some(form["id"].clone()),
+            _ => None,
+        });
+        (outs, request.expect("asked"))
+    };
+    let (outs, first) = asks(&mut client);
+    let [Out::Note(note), Out::Ask(form), Out::Report(question), Out::Report(needs)] =
+        outs.as_slice()
+    else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(note, &json!({ "says": [link] }));
+    assert_eq!(form["params"]["message"], "Paste code here >");
+    assert_eq!(question, "question=Paste code here >");
+    assert_eq!(needs, "activity=needs-you");
+
+    // Asked again, the first is over, and an answer to it is typed to nothing.
+    let over =
+        |request: &Value, how: &str| Out::Keep(wire::result(request, json!({ "action": how })));
+    let (outs, second) = asks(&mut client);
+    assert_eq!(outs.first(), Some(&over(&first, "cancel")));
+    let reply = |request: &Value, content: Option<Value>| Order::Reply {
+        request: request.clone(),
+        content,
+    };
+    assert_eq!(
+        client.told(&reply(&first, Some(json!({ "answer": "x" })))),
+        []
+    );
+    // One line is typed, and the log keeps that it was, not what.
+    let working = Out::Report("activity=working".to_owned());
+    let typed = client.told(&reply(&second, Some(json!({ "answer": " a-code \nmore" }))));
+    let kept = over(&second, "accept");
+    assert_eq!(
+        typed,
+        [kept, Out::Type("a-code".to_owned()), working.clone()]
+    );
+    // Passed over, the program goes on waiting for the page.
+    let (_, third) = asks(&mut client);
+    let passed = client.told(&reply(&third, None));
+    assert_eq!(passed, [over(&third, "decline"), working.clone()]);
+    // It goes on to something else, or ends.
+    let (_, fourth) = asks(&mut client);
+    let outs = client.program_said(&program(&["Checking…"], false));
+    assert_eq!(outs.first(), Some(&over(&fourth, "cancel")));
+    assert_eq!(outs.last(), Some(&working));
+    let (_, fifth) = asks(&mut client);
+    assert_eq!(client.ran(None).first(), Some(&over(&fifth, "cancel")));
+    assert_eq!(client.program_said(&program(&["Late"], false)), []);
+}
+
+#[test]
+fn an_agent_that_does_not_say_where_to_sign_in_is_said_to_have_opened_a_browser() {
+    let asked = |outs: &[Out]| {
+        let number = outs.iter().find_map(|out| match out {
+            Out::LookAgain(number) => Some(*number),
+            _ => None,
+        });
+        number.expect("looked at again")
+    };
+    let only = json!([{ "id": "its", "name": "Its Account" }]);
+    let (mut client, outs) = not_signed_in(only.clone(), None);
+    let there = [Out::Note(json!({ "signing-in-there": true }))];
+    // What it says beside the protocol that is no place to sign in is for whoever made it.
+    assert_eq!(client.said_aside(&program(&["INFO started"], false)), []);
+    assert_eq!(client.look_again(asked(&outs)), there);
+    // One that says where is not.
+    let (mut client, outs) = not_signed_in(only, None);
+    let says = ["Open https://its.example/device", "Code: AB-12"];
+    let shown = client.said_aside(&program(&says, false));
+    assert_eq!(shown, [Out::Note(json!({ "says": says }))]);
+    assert_eq!(client.look_again(asked(&outs)), []);
+    // Signed in, nothing it says there is shown, whatever address it holds.
+    let sign_in = asked_among(&outs).clone();
+    client.heard(&answer(&sign_in, json!({})));
+    assert_eq!(client.said_aside(&program(&says, false)), []);
+    assert_eq!(client.look_again(asked(&outs)), []);
 }
 
 #[test]
@@ -1448,7 +1547,9 @@ fn a_sign_in_program_named_the_older_way_is_run_as_the_agent_names_it() {
     let runs = Runs {
         program: Some("/its/copilot".to_owned()),
         arguments: vec!["login".to_owned()],
-        environment: Vec::new(),
+        // Whoever signs in may be on another device, and can answer it.
+        environment: vec![from_afar()],
+        typed: true,
     };
     assert!(outs.contains(&Out::SignIn(runs)), "{outs:?}");
 }
@@ -1556,8 +1657,7 @@ fn a_conversation_refused_for_another_reason_is_not_a_sign_in() {
     };
     assert_eq!(new["method"], "session/new");
     let outs = client.heard(&refuse(new, -32000, "Authentication required"));
-    assert!(matches!(outs.as_slice(), [Out::Note(_), Out::Send(sign_in)]
-        if sign_in["method"] == "authenticate"));
+    assert_eq!(asked_among(&outs)["method"], "authenticate");
 }
 
 /// The agent says the agent it started in session `agent` stands as `state`.

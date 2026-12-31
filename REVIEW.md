@@ -223,6 +223,9 @@ The Mac a review runs on never runs this code.
   (1.18.0: the first run). A person whose folder or settings can't be read is not a new one.
 - A step whose only way on is a press of the pointer. Go through it with the keys alone, with
   every request failed (1.18.0: signing in, in the first run).
+- A rule for one agent by its name or id, where what it lists or says would do. The rest are left
+  without, and the rule is out of date with that agent's next release (after 1.27.0: only Codex
+  could be signed in to from a phone).
 
 ### Disk and processes
 

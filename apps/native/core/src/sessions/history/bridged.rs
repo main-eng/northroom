@@ -620,7 +620,8 @@ fn in_mode(mode: Option<&str>, held: &mut Held) {
 /// and what failed. A place the agent can go back to is kept with what was said there
 /// (`back::noted`). That the person cleared the conversation, or took up an earlier one, puts
 /// the one shown by (`leave`). The ways of signing in it lists are asked of the person
-/// (`account::asked`), and a page the agent sends them to is shown (`asked::page`).
+/// (`account::asked`), and a page the agent sends them to is shown (`asked::page`), as is what
+/// it says as it signs them in (`asked::says`).
 fn noted(note: &Value, held: &mut Held) {
     // Its agent went with a bridge that ended, as one that begins has a new one.
     if let Some(opened) = note.get("opened") {
@@ -635,6 +636,9 @@ fn noted(note: &Value, held: &mut Held) {
     }
     if let Some(page) = note.get("page") {
         return asked::page(page, held);
+    }
+    if let Some(lines) = note.get("says") {
+        return asked::says(lines, held);
     }
     if let Some(place) = note.get("back") {
         return back::noted(place, &mut held.log);
@@ -676,13 +680,18 @@ fn voiced(voice: &Value, held: &mut Held) {
 }
 
 /// The step a note about signing in or out is: the agent is signing the person in the way
-/// they picked or the only way it has, so they are asked for none; or it signed them out.
+/// they picked or the only way it has, so they are asked for none; it has not said where, so a
+/// browser is where; or it signed them out.
 fn signing_noted(note: &Value, held: &mut Held) -> Option<String> {
     let language = crate::ffi::interface_language();
     if let Some(name) = text_at(note, "/signing-in") {
         account::picked(held);
         let key = strings::key::SESSIONS_AGENT_SIGNING_IN;
         return Some(strings::format(language, key, &[("name", name)]));
+    }
+    if note.get("signing-in-there").is_some() {
+        let key = strings::key::SESSIONS_AGENT_SIGNING_IN_THERE;
+        return Some(strings::text(language, key).to_owned());
     }
     note.get("signed-out")?;
     account::signed_out(held);

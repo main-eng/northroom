@@ -2644,7 +2644,6 @@ mod tests {
             id: id.to_owned(),
             name: name.to_owned(),
             about: String::new(),
-            anywhere: false,
         };
         let listed = serde_json::json!({ "sign-in": { "ways": [] } });
         shown.live.asks.push(Ask {

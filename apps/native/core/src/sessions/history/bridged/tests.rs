@@ -2083,11 +2083,62 @@ fn the_limits_of_the_plan_are_as_the_agent_last_said_they_stand() {
 }
 
 #[test]
+fn what_says_where_to_sign_in_shows_as_it_was_said_with_its_address_a_link() {
+    let (folder, mut log) = kept();
+    let far = format!("https://a.example/o/auth?of={}", "x".repeat(100));
+    log.note(&json!({ "signing-in": "Claude" }));
+    // Claude's own program says the first two in one go, and Grok's the last two.
+    log.note(&json!({ "says": [
+        format!("If the browser didn't open, visit: {far}"),
+        "Paste code here if prompted >",
+    ] }));
+    log.note(
+        &json!({ "says": ["# To *sign* in, open (https://b.example/a_b?c=AB-12).", "AB-12"] }),
+    );
+    log.note(&json!({ "says": [] }));
+    let said = |text: String| Part::Said { text };
+    let read = reading(&folder);
+    let first = format!(
+        "If the browser didn't open, visit: [https://a.example/o/auth?…]({far})\n\n\
+         Paste code here if prompted >"
+    );
+    let second = "\\# To \\*sign\\* in, open \
+                  ([https://b.example/a\\_b?c=AB-12](https://b.example/a_b?c=AB-12)).\n\nAB-12";
+    assert_eq!(
+        read.parts(),
+        [
+            did(&["Signing in with Claude…"]),
+            said(first),
+            said(second.to_owned())
+        ]
+    );
+    // It is what leads anywhere as it is drawn, and nothing else in it is.
+    let drawn = crate::page::inline::parse(second.split_once('\n').expect("two").0);
+    let text: String = drawn.iter().map(|part| part.text.as_str()).collect();
+    assert_eq!(
+        text,
+        "# To *sign* in, open (https://b.example/a_b?c=AB-12)."
+    );
+    let links = drawn.iter().filter_map(|part| part.link.as_ref());
+    let mut links: Vec<&str> = links.map(|link| link.href.as_str()).collect();
+    links.dedup();
+    assert_eq!(links, ["https://b.example/a_b?c=AB-12"]);
+
+    // Nothing said where, so it is said that a browser may have opened, and on which computer.
+    log.note(&json!({ "signing-in-there": true }));
+    let read = reading(&folder);
+    let last = did(&[
+        "If a browser opened, finish signing in there. It is on the computer this session runs on.",
+    ]);
+    assert_eq!(read.parts().last(), Some(&last));
+}
+
+#[test]
 fn the_ways_of_signing_in_the_bridge_lists_are_asked_of_the_person_until_one_is_picked() {
     let (folder, mut log) = kept();
     let listed = json!({ "sign-in": { "ways": [
         { "id": "chat-gpt", "name": "ChatGPT", "about": "Use ChatGPT to authenticate" },
-        { "id": "by-code", "name": "Code", "about": "", "anywhere": true },
+        { "id": "by-code", "name": "Code", "about": "" },
         { "name": "No id" },
     ] } });
     log.note(&listed);
@@ -2095,18 +2146,17 @@ fn the_ways_of_signing_in_the_bridge_lists_are_asked_of_the_person_until_one_is_
     let [ask] = read.live().asks.as_slice() else {
         panic!("{:?}", read.live().asks);
     };
-    let way = |id: &str, name: &str, about: &str, anywhere: bool| Way {
+    let way = |id: &str, name: &str, about: &str| Way {
         id: id.to_owned(),
         name: name.to_owned(),
         about: about.to_owned(),
-        anywhere,
     };
     assert_eq!(ask.title, "Sign in");
     assert_eq!(
         ask.wants,
         Wants::SignIn(vec![
-            way("chat-gpt", "ChatGPT", "Use ChatGPT to authenticate", false),
-            way("by-code", "Code", "", true),
+            way("chat-gpt", "ChatGPT", "Use ChatGPT to authenticate"),
+            way("by-code", "Code", ""),
         ])
     );
     // Asked by the bridge, it is no request of the agent's: no answer to one settles it.

@@ -341,6 +341,97 @@ fn a_person_with_only_a_phone_signs_in_by_a_page_and_a_code_and_is_answered() {
     );
 }
 
+/// What the log's notes of `lines` say of signing in, a line of each after the other.
+fn says(lines: &[Value]) -> Vec<&str> {
+    let notes = lines
+        .iter()
+        .filter_map(|line| line.pointer("/note/says")?.as_array());
+    notes.flatten().filter_map(Value::as_str).collect()
+}
+
+#[test]
+fn what_an_agent_says_beside_the_protocol_as_it_signs_the_person_in_is_shown() {
+    let kept = kept_for("STAND_IN_SIGNS_IN=1");
+    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let conversation = bridge.reported("session=");
+    bridge.say("Hello", &[]);
+    assert!(bridge.reported("said=").starts_with("You said: Hello"));
+    assert_eq!(bridge.end(), 0);
+    let lines = logged(kept.path(), &conversation);
+    assert_eq!(
+        says(&lines),
+        [
+            "To sign in, open this URL in your browser:",
+            "https://stand-in.example/device?user_code=AB12-CD345"
+        ]
+    );
+}
+
+#[test]
+fn the_code_an_agent_s_program_asks_for_is_typed_to_it_and_kept_nowhere() {
+    let kept = kept_for("STAND_IN_SIGNS_IN=program STAND_IN_SIGN_IN_ASKS=1");
+    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let conversation = bridge.reported("session=");
+    bridge.reported("activity=idle");
+    bridge.say("Hello", &[]);
+    let answers = |bridge: &mut Running, code: &str| {
+        assert_eq!(bridge.reported("question="), "Sign in");
+        bridge.order(&Order::SignIn("claude-ai-login".to_owned()));
+        assert_eq!(
+            bridge.reported("question="),
+            "Paste code here if prompted >"
+        );
+        bridge.reported("activity=needs-you");
+        let asks = logged(kept.path(), &conversation)
+            .iter()
+            .rev()
+            .find_map(|line| {
+                let form = line.pointer("/got/method") == Some(&json!("elicitation/create"));
+                form.then(|| line["got"]["id"].clone())
+            });
+        bridge.order(&Order::Reply {
+            request: asks.expect("asked"),
+            content: Some(json!({ "answer": code })),
+        });
+    };
+    // One it does not take is said so in its words, and the ways are listed again.
+    answers(&mut bridge, "another-code");
+    answers(&mut bridge, "the-code");
+    assert!(bridge.reported("said=").starts_with("You said: Hello"));
+    bridge.reported("activity=finished");
+    bridge.end();
+
+    let lines = logged(kept.path(), &conversation);
+    let once = [
+        "Opening browser to sign in…",
+        "If the browser didn't open, visit:",
+        "https://stand-in.example/authorize?code=true&from_afar=true",
+    ];
+    assert_eq!(says(&lines), [once, once].concat());
+    assert!(lines.iter().any(|line| line.pointer("/note/error/text")
+        == Some(&json!("Login failed: the stand-in does not know that code"))));
+    let log = fs::read_to_string(log::file(kept.path(), &conversation)).expect("the log");
+    assert!(!log.contains("another-code") && !log.contains("the-code"));
+}
+
+#[test]
+fn an_agent_that_opens_nothing_signed_out_is_started_again_once_its_program_signed_them_in() {
+    let kept = kept_for("STAND_IN_SIGNS_IN=program-first");
+    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let conversation = bridge.reported("session=");
+    bridge.say("Hello", &[]);
+    assert_eq!(bridge.reported("question="), "Sign in");
+    bridge.order(&Order::SignIn("claude-ai-login".to_owned()));
+    assert!(bridge.reported("said=").starts_with("You said: Hello"));
+    assert_eq!(bridge.end(), 0);
+    let lines = logged(kept.path(), &conversation);
+    let sent = |method: &str| {
+        let sent = |line: &&Value| line.pointer("/sent/method") == Some(&json!(method));
+        lines.iter().filter(sent).count()
+    };
+    assert_eq!((sent("initialize"), sent("session/prompt")), (2, 1));
+}
+
 #[test]
 fn an_agent_whose_sign_in_is_its_own_program_is_signed_in_to_from_the_conversation() {
     // As Claude's adapter is: a conversation opens signed out, what is said in it is refused,
@@ -376,9 +467,9 @@ fn an_agent_whose_sign_in_is_its_own_program_is_signed_in_to_from_the_conversati
         ways,
         &json!([
             { "id": "claude-ai-login", "name": "Claude Subscription",
-              "about": "Use Claude subscription", "anywhere": false },
+              "about": "Use Claude subscription" },
             { "id": "console-login", "name": "Anthropic Console",
-              "about": "Use Anthropic Console (API usage billing)", "anywhere": false },
+              "about": "Use Anthropic Console (API usage billing)" },
         ])
     );
     let refused = at(&|line| line.pointer("/got/error/code") == Some(&json!(-32000)));
@@ -1285,16 +1376,7 @@ fn an_agent_that_opens_signed_out_is_found_to_be_and_its_program_signs_the_perso
     assert_eq!(preparing.next(), Stands::SignedOut { why: None });
     preparing.sign_in();
     assert_eq!(preparing.next(), Stands::SigningIn { said: None });
-    // What the program says is passed on: it may be a code to type.
-    let said = Some("Opening browser to sign in…".to_owned());
-    assert_eq!(preparing.next(), Stands::SigningIn { said });
-    let last = loop {
-        match preparing.next() {
-            Stands::SigningIn { .. } => {}
-            last => break last,
-        }
-    };
-    assert_eq!(last, Stands::Ready);
+    assert_eq!(preparing.next(), Stands::Ready);
     assert_eq!(preparing.status(), Some(0));
     // Signed in already, there is nothing to ask the next time.
     let again = Preparing::start(kept.path(), "claude-acp");
@@ -1308,6 +1390,10 @@ fn a_bridge_getting_an_agent_ready_ends_what_it_started_when_the_app_goes() {
     let mut preparing = Preparing::start(kept.path(), "claude-acp");
     assert_eq!(preparing.next(), Stands::SignedOut { why: None });
     preparing.sign_in();
+    assert_eq!(preparing.next(), Stands::SigningIn { said: None });
+    // What the program says is passed on: it may be a code to type.
+    let said = Some("Opening browser to sign in…".to_owned());
+    assert_eq!(preparing.next(), Stands::SigningIn { said });
     let file = signing_in(kept.path(), "preparing");
     until("the sign-in waits", || {
         fs::read_to_string(&file).is_ok_and(|number| !number.is_empty())

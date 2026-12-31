@@ -63,17 +63,69 @@ pub(super) fn leave(got: &Value, held: &mut Held) {
     held.live.revision += 1;
 }
 
-/// The letters Markdown reads as marks within a line.
+/// The letters Markdown reads as marks within a line, and those it reads as one at its start.
 const MARKS: &str = "\\`*_~[]";
+const MARKS_FIRST: [char; 6] = ['#', '+', '-', '=', '>', '|'];
+/// How an address that is a link begins: the web's, over an encrypted line.
+const WEB: &str = "https://";
+/// The most letters of an address in what an agent says that are shown whole. What follows its
+/// `?` in a longer one is for the site alone: where it goes is said before that.
+const SHOWN_WHOLE: usize = 80;
 
 /// The page the agent sends the person to, as the bridge notes it (`page`): what the agent says of
 /// it, such as a code to type there, over its address as a link, whole, so that they read where
-/// it goes. It is what the agent says, so it shows on every device a conversation does, and the
-/// link opens on the one it is pressed on.
+/// it goes.
 pub(super) fn page(page: &Value, held: &mut Held) {
     let Some(url) = text_at(page, "/url") else {
         return;
     };
+    let about = as_written(&one_line(text_at(page, "/about").unwrap_or("")));
+    let link = link(url, usize::MAX);
+    agent_says(format!("{about}\n\n{link}").trim_start(), held);
+}
+
+/// What the agent or its own program says as it signs the person in, as the bridge notes it
+/// (`says`, a line each): where to do it, and a code to type there or to type back.
+pub(super) fn says(lines: &Value, held: &mut Held) {
+    let lines = lines.as_array().into_iter().flatten();
+    let lines: Vec<String> = lines.filter_map(Value::as_str).map(linked).collect();
+    if !lines.is_empty() {
+        agent_says(&lines.join("\n\n"), held);
+    }
+}
+
+/// The agent said `text`, and what it says next is a part of its own. It shows on every device a
+/// conversation does, and a link in it opens on the one it is pressed on.
+fn agent_says(text: &str, held: &mut Held) {
+    held.log.parts.push(Part::Said {
+        text: text.to_owned(),
+    });
+    held.log.parted = true;
+}
+
+/// `line` as Markdown that shows it as it is, with each address of the web's in it a link.
+fn linked(line: &str) -> String {
+    let word = |word: &str| {
+        let Some(at) = word.find(WEB) else {
+            return as_written(word);
+        };
+        let (before, url) = word.split_at(at);
+        // What a sentence goes on with after an address is not of it.
+        let ends = |letter: char| ".,;:!?)>\"'".contains(letter);
+        let (url, after) = url.split_at(url.trim_end_matches(ends).len());
+        let (before, after) = (as_written(before), as_written(after));
+        format!("{before}{}{after}", link(url, SHOWN_WHOLE))
+    };
+    let line = line.split(' ').map(word).collect::<Vec<_>>().join(" ");
+    match line.starts_with(MARKS_FIRST) {
+        true => format!("\\{line}"),
+        false => line,
+    }
+}
+
+/// The address `url` as a link in Markdown that says where it goes: up to its `?` in one of more
+/// than `whole` letters.
+fn link(url: &str, whole: usize) -> String {
     // Markdown would end the link at one of these.
     let mut to = String::with_capacity(url.len());
     for letter in url.chars() {
@@ -84,13 +136,11 @@ pub(super) fn page(page: &Value, held: &mut Held) {
             _ => to.push(letter),
         }
     }
-    let about = as_written(&one_line(text_at(page, "/about").unwrap_or("")));
-    let text = format!("{about}\n\n[{}]({to})", as_written(&to));
-    held.log.parts.push(Part::Said {
-        text: text.trim_start().to_owned(),
-    });
-    // What the agent says next is a part of its own.
-    held.log.parted = true;
+    let shown = match to.split_once('?') {
+        Some((page, _)) if to.len() > whole => format!("{page}?…"),
+        _ => to.clone(),
+    };
+    format!("[{}]({to})", as_written(&shown))
 }
 
 /// `text` as Markdown that shows it as it is.

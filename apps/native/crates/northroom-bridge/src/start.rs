@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -29,6 +29,8 @@ const REGISTRY_FILE: &str = "registry.json";
 const REGISTRY_FRESH: Duration = Duration::from_secs(6 * 60 * 60);
 /// The longest the registry's fetch may take, in seconds.
 const REGISTRY_PATIENCE: &str = "10";
+/// How long an agent that is told no more has to end by itself, before it is ended.
+const ENDS_WITHIN: Duration = Duration::from_millis(1500);
 /// The folder the agents' own programs are kept in, inside the one the bridge keeps its files
 /// in, each under its agent and version.
 const PROGRAMS: &str = "programs";
@@ -153,6 +155,7 @@ pub(crate) fn start(
     keeps_in: &Path,
     folder: &Path,
     voice: Option<&voice::Listening>,
+    errors: Stdio,
 ) -> Result<Child, String> {
     let failed = |error| format!("{} could not be started: {error}.", listed.name);
     let mut command = command(listed, keeps_in, folder)?;
@@ -162,16 +165,32 @@ pub(crate) fn start(
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(errors)
         .spawn()
         .map_err(failed)
+}
+
+/// Ends `child`, an agent told by `to_agent`: it has a moment to end by itself, as one does when
+/// nothing more can be said to it.
+pub(crate) fn close(mut child: Child, to_agent: ChildStdin) {
+    drop(to_agent);
+    let looks = 15;
+    for _ in 0..looks {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(ENDS_WITHIN / looks);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Starts the agent `listed` once more, in `folder`, to sign the person in: its own program
 /// with the arguments and the environment one of its ways of signing in `runs` it with, after
 /// the agent's own. It is what the agent would have the person run in a terminal, so it opens
-/// their browser itself. A way that names the program is run as that. It reads nothing: what
-/// reaches the bridge is the app's orders. What
-/// it says goes into one pipe so the bridge reads output and errors in the order written.
+/// their browser itself. A way that names the program is run as that. It reads what the person
+/// types to it, where they can (`Runs::typed`), and nothing otherwise. What it says goes into one
+/// pipe so the bridge reads output and errors in the order written.
 pub fn sign_in(
     listed: &Listed,
     keeps_in: &Path,
@@ -194,7 +213,11 @@ pub fn sign_in(
     let child = command
         .args(&runs.arguments)
         .envs(runs.environment.iter().cloned())
-        .stdin(Stdio::null())
+        .stdin(if runs.typed {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(output)
         .stderr(errors)
         .spawn()

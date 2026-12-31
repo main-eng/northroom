@@ -995,10 +995,10 @@ decline it.
   both `choice` and `answers` is refused, with `ok:false`, and the agent is told nothing.
 
   An agent the person has to sign in to is asked about the same way: one question whose `picks`
-  are the ways that can be finished on any device, such as a page and a code to type in it. The
-  page's address then comes in the conversation, as a link in what the agent says. Where the
-  agent has only ways that open a browser on the computer, `asked` is left out and the session
-  still needs the person: say to answer on the computer.
+  are the ways it has of signing in, all of them. Where to do it then comes in the conversation,
+  as a link in what the agent says, with any code to type there. A code the agent wants back is
+  asked for as a question that takes `words`. When a browser on the computer is the only place,
+  the conversation says so.
 
 - `{"type":"upload","token":"…","name":"notes.md","from":0,"data":"…","last":true}`
   sends base64 data in order from byte zero. Send one file per connection at a time, up to

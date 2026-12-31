@@ -14,7 +14,7 @@ use serde_json::Value;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
@@ -24,8 +24,6 @@ use std::time::Duration;
 const FOLDER: &str = "preparing";
 /// How often a download is looked at for how much of it has come.
 const LOOKS_EVERY: Duration = Duration::from_millis(200);
-/// How long the agent has to end by itself once it is ready, before it is ended.
-const ENDS_WITHIN: Duration = Duration::from_millis(1500);
 
 /// One thing that happened. What an agent said, and that it has gone, are of the agent as it was
 /// started that many times.
@@ -155,19 +153,6 @@ fn listen<R: Read + Send + 'static>(
     });
 }
 
-/// Waits a moment for `child`, whose input is closed, to end, and ends it when it does not.
-fn ended(mut child: Child) {
-    let looks = 15;
-    for _ in 0..looks {
-        if !matches!(child.try_wait(), Ok(None)) {
-            return;
-        }
-        thread::sleep(ENDS_WITHIN / looks);
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 /// The agent and what passes between it and the app.
 struct Preparing {
     client: Client,
@@ -189,7 +174,8 @@ impl Preparing {
     fn start(&mut self, says: &mut Says) -> Result<(), String> {
         self.close();
         self.starts += 1;
-        let mut child = start::start(&self.listed, &self.keeps_in, &self.folder, None)?;
+        let (listed, errors) = (&self.listed, Stdio::inherit());
+        let mut child = start::start(listed, &self.keeps_in, &self.folder, None, errors)?;
         let (Some(to_agent), Some(from_agent)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(format!("{} could not be started.", self.listed.name));
         };
@@ -210,8 +196,7 @@ impl Preparing {
     /// Ends the agent, when it is running.
     fn close(&mut self) {
         if let Some((child, to_agent)) = self.agent.take() {
-            drop(to_agent);
-            ended(child);
+            start::close(child, to_agent);
         }
     }
 
@@ -299,10 +284,13 @@ impl Preparing {
                 Out::Note(note) => self.noted(&note, says),
                 Out::SignIn(runs) => {
                     let (said, ended) = (self.events.clone(), self.events.clone());
-                    self.signs_in.start_heard(
+                    self.signs_in.start(
                         &runs,
-                        move |line| {
-                            let _ = said.send(Event::Said(line.to_owned()));
+                        // There is no room for more than the last of it, and nowhere to answer.
+                        move |words| {
+                            if let Some(last) = words.told().last() {
+                                let _ = said.send(Event::Said(last.clone()));
+                            }
                         },
                         move |wrong| {
                             let _ = ended.send(Event::SignedIn(wrong));
@@ -318,7 +306,15 @@ impl Preparing {
                 Out::Commands(commands) => {
                     let _ = next::keep_commands(&self.keeps_in, &self.listed.id, &commands);
                 }
-                Out::Keep(_) | Out::Report(_) | Out::Title(_) => {}
+                // The agent is started again whichever way it was signed in to by its program
+                // (`until_ready`), and what follows is for a conversation, which this is not.
+                Out::StartAgain
+                | Out::Keep(_)
+                | Out::Report(_)
+                | Out::Title(_)
+                | Out::Ask(_)
+                | Out::Type(_)
+                | Out::LookAgain(_) => {}
             }
         }
     }

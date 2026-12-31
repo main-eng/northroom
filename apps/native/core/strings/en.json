@@ -454,6 +454,7 @@
   "sessions_agent_sign_out_of": "Sign out of {name}",
   "sessions_agent_signed_out": "Signed out.",
   "sessions_agent_signing_in": "Signing in with {name}…",
+  "sessions_agent_signing_in_there": "If a browser opened, finish signing in there. It is on the computer this session runs on.",
   "sessions_agent_went_to_page": "I’ve opened the page",
   "sessions_agent_show_all": "Show all",
   "sessions_agent_show_less": "Show less",

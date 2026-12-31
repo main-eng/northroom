@@ -1,17 +1,18 @@
 //! Signing in by the agent's own program: a way of signing in that an agent would have the
 //! person run in a terminal (the protocol's `terminal` way, which is all Claude's adapter
-//! has) is run by the bridge instead, so the person signs in from the conversation. The
-//! program opens their browser as it would from a terminal, and ends when they have signed
-//! in there, or could not.
+//! has) is run by the bridge instead, so the person signs in from the conversation. What the
+//! program says is told as it says it, such as the page to sign in at, and what the person
+//! answers is typed to it. It ends when they have signed in, or could not.
 
 use crate::client::Runs;
 use crate::registry::Listed;
+use crate::words::{self, Words};
 use crate::{programs, start};
-use std::io::{BufRead, BufReader, PipeReader, Read};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Child;
+use std::process::{Child, ChildStdin};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -25,9 +26,6 @@ const UNFINISHED: &str = "The sign-in did not finish.";
 pub(crate) const STOPPED: &str = "The sign-in was stopped.";
 /// The most letters of what it said last that are passed on.
 const SAID_MOST_CHARS: usize = 300;
-/// The most of a line that is read as one: a longer one, as of a program that ends none, is
-/// heard in parts.
-const LINE_MOST_BYTES: u64 = 4096;
 /// How long a program asked to end is given to, before it is ended without being asked.
 const ENDS_WITHIN: Duration = Duration::from_secs(3);
 
@@ -44,6 +42,8 @@ pub(crate) struct Program {
 #[derive(Clone)]
 struct Running {
     child: Arc<Mutex<Child>>,
+    /// What is typed to it goes here, when the person can type to it.
+    typed: Arc<Mutex<Option<ChildStdin>>>,
     /// The person stopped it: that, and nothing it said, is why it ended.
     stopped: Arc<AtomicBool>,
 }
@@ -59,39 +59,49 @@ impl Program {
         }
     }
 
-    /// Runs the program as `runs` has it run. `ended` is told how it ended, once: `None`
+    /// Runs the program as `runs` has it run. `hears` is told each thing it says while it runs,
+    /// such as the page the person signs in at. `ended` is told how it ended, once: `None`
     /// when it ended well, which is the person signed in, else what went wrong, in the
     /// program's own last words when it said any. One still running is ended first.
     pub(crate) fn start(
         &mut self,
         runs: &Runs,
-        ended: impl FnOnce(Option<String>) + Send + 'static,
-    ) {
-        self.start_heard(runs, |_| (), ended);
-    }
-
-    /// `start`, with `hears` told each line the program says while it runs, such as a code the
-    /// person is to type in their browser.
-    pub(crate) fn start_heard(
-        &mut self,
-        runs: &Runs,
-        hears: impl Fn(&str) + Send + 'static,
+        hears: impl Fn(Words) + Send + 'static,
         ended: impl FnOnce(Option<String>) + Send + 'static,
     ) {
         self.end();
-        let (child, output) = match start::sign_in(&self.listed, &self.keeps_in, &self.folder, runs)
-        {
+        let started = start::sign_in(&self.listed, &self.keeps_in, &self.folder, runs);
+        let (mut child, output) = match started {
             Ok(started) => started,
             Err(why) => return ended(Some(why)),
         };
-        let (lines, said) = mpsc::channel();
-        hear(output, lines);
+        let (tells, said) = mpsc::channel();
+        words::hear(
+            output,
+            |_| (),
+            move |words| {
+                let _ = tells.send(words);
+            },
+        );
         let running = Running {
+            typed: Arc::new(Mutex::new(child.stdin.take())),
             child: Arc::new(Mutex::new(child)),
             stopped: Arc::default(),
         };
         self.running = Some(running.clone());
         thread::spawn(move || ended(running.wait(&said, &hears)));
+    }
+
+    /// Types `answer` to the program, with a press on Return after it. Nothing when none runs,
+    /// and lost when it has just ended, as is said of it next.
+    pub(crate) fn answer(&mut self, answer: &str) {
+        let Some(running) = &self.running else {
+            return;
+        };
+        let mut typed = running.typed.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(typed) = typed.as_mut() {
+            let _ = writeln!(typed, "{answer}").and_then(|()| typed.flush());
+        }
     }
 
     /// Ends the program, when it is running, as a terminal's Control-C would: it is asked
@@ -112,15 +122,16 @@ impl Drop for Program {
 impl Running {
     /// Waits for the program to end, keeping what it `said` last. What went wrong when it
     /// did not end well.
-    fn wait(&self, said: &Receiver<String>, hears: &impl Fn(&str)) -> Option<String> {
+    fn wait(&self, said: &Receiver<Words>, hears: &impl Fn(Words)) -> Option<String> {
         let mut last = String::new();
         let ended_well = self.ended_well(said, hears, &mut last);
         // What it said as it ended may arrive a moment after it has, and later while a program
         // it left still holds what it speaks through.
         let until = Instant::now() + LAST_WORDS;
-        while let Ok(line) = said.recv_timeout(until.saturating_duration_since(Instant::now())) {
-            last = line;
+        while let Ok(words) = said.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            words.last().clone_into(&mut last);
         }
+        let last: String = last.chars().take(SAID_MOST_CHARS).collect();
         match (ended_well, self.stopped.load(Ordering::SeqCst)) {
             (true, _) => None,
             (false, true) => Some(STOPPED.to_owned()),
@@ -133,16 +144,19 @@ impl Running {
     /// each of which it `hears`. Whether it ended well.
     fn ended_well(
         &self,
-        said: &Receiver<String>,
-        hears: &impl Fn(&str),
+        said: &Receiver<Words>,
+        hears: &impl Fn(Words),
         last: &mut String,
     ) -> bool {
         let mut asked = None;
         loop {
             match said.recv_timeout(LOOKS_EVERY) {
-                Ok(line) => {
-                    hears(&line);
-                    *last = line;
+                Ok(words) => {
+                    words.last().clone_into(last);
+                    // How it ended says those, where it did not end well.
+                    if !words.ends {
+                        hears(words);
+                    }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 // It closed what it says and has not ended yet: nothing more comes.
@@ -182,31 +196,6 @@ impl Running {
         self.stopped.store(true, Ordering::SeqCst);
         programs::ask_to_end(&mut child);
     }
-}
-
-/// Sends each line `from` the program that says something, cut to a line's length, on a
-/// thread of its own, until there is no more. What it says that is no text is passed on as
-/// far as it can be read, so that it goes on being heard.
-fn hear(from: PipeReader, lines: Sender<String>) {
-    thread::spawn(move || {
-        let mut from = BufReader::new(from);
-        let mut line = Vec::new();
-        while let Ok(1..) = from
-            .by_ref()
-            .take(LINE_MOST_BYTES)
-            .read_until(b'\n', &mut line)
-        {
-            let said: String = String::from_utf8_lossy(&line)
-                .trim()
-                .chars()
-                .take(SAID_MOST_CHARS)
-                .collect();
-            line.clear();
-            if !said.is_empty() && lines.send(said).is_err() {
-                break;
-            }
-        }
-    });
 }
 
 #[cfg(all(test, unix))]
@@ -255,9 +244,10 @@ mod tests {
     /// How the program ended, run as `runs` has it.
     fn ended(program: &mut Program, runs: &Runs) -> Receiver<Option<String>> {
         let (ended, how) = mpsc::channel();
-        program.start(runs, move |wrong| {
+        let ends = move |wrong| {
             let _ = ended.send(wrong);
-        });
+        };
+        program.start(runs, |_| (), ends);
         how
     }
 
@@ -266,13 +256,15 @@ mod tests {
     #[test]
     fn the_program_is_run_with_the_way_s_arguments_after_the_agent_s_own_and_its_environment() {
         let kept = tempfile::tempdir().expect("folder");
-        // It reads nothing: a program that waited to be typed to would wait for ever.
+        // Nobody can type to it, so it reads nothing: one that waited to be typed to would wait
+        // for ever.
         let script = r#"read -r typed; echo "$* $WAY_SET typed=$typed" > said; exit 0"#;
         let mut program = program(kept.path(), script);
         let runs = Runs {
             program: None,
             arguments: vec!["auth".to_owned(), "login".to_owned()],
             environment: vec![("WAY_SET".to_owned(), "yes".to_owned())],
+            typed: false,
         };
         let how = ended(&mut program, &runs);
         assert_eq!(how.recv_timeout(PATIENCE), Ok(None));
@@ -289,7 +281,7 @@ mod tests {
         let runs = Runs {
             program: Some(named.to_string_lossy().into_owned()),
             arguments: vec!["login".to_owned()],
-            environment: Vec::new(),
+            ..Runs::default()
         };
         let how = ended(&mut program, &runs);
         assert_eq!(how.recv_timeout(PATIENCE), Ok(None));

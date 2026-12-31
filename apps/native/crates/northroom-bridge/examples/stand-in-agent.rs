@@ -42,6 +42,8 @@
 //! to `signed-in` it has them and is signed in already. It tells of
 //! the account it is signed in to with (`auth/status_update`) and signs out of it when asked
 //! (`logout`), after which it takes nothing said until it is signed in to again.
+//! Its only way is Grok's too: asked for with `_meta.headless`, it says where to sign in on its
+//! errors, and is signed in to `SIGNS_IN_AFTER` later.
 //! Set to `program` it signs in as Claude's adapter does: its two ways are its own program to
 //! run (the protocol's `terminal` way), which it lists only to an app that says it runs one.
 //! It opens a conversation signed out and takes nothing said in it; run with `--cli auth login
@@ -49,7 +51,10 @@
 //! (`.stand-in-signed-in`), and with `--console` it fails. A conversation opened before the
 //! sign-in stays signed out, as Claude's does for a while: only one opened after it is signed
 //! in. With `STAND_IN_SIGN_IN_WAITS` set, the sign-in waits until it is ended, as one waits on
-//! a browser, with its process's number in `.stand-in-signing-in`. Run with `--cli auth status` it
+//! a browser, with its process's number in `.stand-in-signing-in`. With `STAND_IN_SIGN_IN_ASKS`
+//! set it says where to sign in and asks for the code shown there, and takes `CODE` alone. Set to
+//! `program-first` it is the same, but opens no conversation until it is started signed in, as
+//! Copilot's does. Run with `--cli auth status` it
 //! says whether the person is signed in, as Claude's does.
 //! Told where Codex's program is (`CODEX_PATH`), it runs it as Codex's adapter does, asks it one
 //! thing, and lists the answers it has had from it in `codex-answered`, in the folder it runs in.
@@ -146,6 +151,7 @@ const SIGNS_IN: &str = "STAND_IN_SIGNS_IN";
 const SEVERAL: &str = "several";
 const SIGNED_IN: &str = "signed-in";
 const BY_PROGRAM: &str = "program";
+const BY_PROGRAM_FIRST: &str = "program-first";
 /// The first of the arguments the stand-in signs in by when run with them, the last of those
 /// its way that fails has, the file that records it signed in, in the folder it runs in, and
 /// the variable that has a sign-in wait until it is ended.
@@ -154,6 +160,8 @@ const FAILS_BY: &str = "--console";
 const SIGNED_IN_FILE: &str = ".stand-in-signed-in";
 const SIGNING_IN_FILE: &str = ".stand-in-signing-in";
 const SIGN_IN_WAITS: &str = "STAND_IN_SIGN_IN_WAITS";
+const SIGN_IN_ASKS: &str = "STAND_IN_SIGN_IN_ASKS";
+const CODE: &str = "the-code";
 /// The way of signing in the stand-in has alone, and of its several, those it takes: the second
 /// by a page and a code.
 const ONLY_WAY: &str = "stand-in.example";
@@ -186,6 +194,7 @@ impl Ways {
             Some(SIGNED_IN) => (Self::Several, false),
             // It opens conversations signed out: only what is said in one is refused.
             Some(BY_PROGRAM) => (Self::Program, false),
+            Some(BY_PROGRAM_FIRST) => (Self::Program, !is_signed_in_to()),
             Some(SEVERAL) => (Self::Several, true),
             Some(_) => (Self::One, true),
         }
@@ -246,6 +255,20 @@ enum Waits {
 /// first: the status it ends with. It says what Claude's says, a line at a time.
 fn sign_in_by_program(arguments: &[String]) -> i32 {
     println!("Opening browser to sign in…");
+    if std::env::var_os(SIGN_IN_ASKS).is_some() {
+        // Who signs in may be at another computer, and is told where to.
+        let from_afar = std::env::var_os("SSH_CONNECTION").is_some();
+        println!("If the browser didn't open, visit:");
+        println!("https://stand-in.example/authorize?code=true&from_afar={from_afar}");
+        print!("Paste code here if prompted > ");
+        let _ = std::io::stdout().flush();
+        let mut typed = String::new();
+        let _ = std::io::stdin().read_line(&mut typed);
+        if typed.trim() != CODE {
+            eprintln!("Login failed: the stand-in does not know that code");
+            return 1;
+        }
+    }
     if std::env::var_os(SIGN_IN_WAITS).is_some() {
         // A check finds the one waiting by its number.
         let _ = std::fs::write(SIGNING_IN_FILE, std::process::id().to_string());
@@ -269,10 +292,15 @@ fn sign_in_by_program(arguments: &[String]) -> i32 {
     }
 }
 
+/// Whether the stand-in's own program signed the person in.
+fn is_signed_in_to() -> bool {
+    std::path::Path::new(SIGNED_IN_FILE).exists()
+}
+
 /// Says whether the person is signed in, as Claude's program does, and the status it ends with.
 fn says_account() -> i32 {
     let by_program = std::env::var(SIGNS_IN).is_ok_and(|set| set == BY_PROGRAM);
-    let signed_in = !by_program || std::path::Path::new(SIGNED_IN_FILE).exists();
+    let signed_in = !by_program || is_signed_in_to();
     println!("{}", json!({ "loggedIn": signed_in }));
     i32::from(!signed_in)
 }
@@ -588,8 +616,7 @@ impl Agent {
                 lock(&OPEN).clone_from(&session);
                 // Signed in by its program or not, as the conversation opens, and for as
                 // long as it is open.
-                let signed_in =
-                    self.ways != Ways::Program || std::path::Path::new(SIGNED_IN_FILE).exists();
+                let signed_in = self.ways != Ways::Program || is_signed_in_to();
                 if !signed_in {
                     self.signed_out_in.push(session.clone());
                 }
@@ -654,6 +681,11 @@ impl Agent {
         }
         if !matches!(way, Some(ONLY_WAY | TAKEN_WAY)) {
             return refuse(id, -32000, "Sign-in did not complete");
+        }
+        if way == Some(ONLY_WAY) && params["_meta"]["headless"] == true {
+            eprintln!("To sign in, open this URL in your browser:");
+            eprintln!("  https://stand-in.example/device?user_code=AB12-CD345");
+            std::thread::sleep(SIGNS_IN_AFTER);
         }
         self.signed_in(id);
     }

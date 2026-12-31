@@ -6,9 +6,9 @@
 //! A device is shown what the list over the message box shows (ADR-0020): every choice the
 //! agent gives with a request for leave, in the order listed there, or its questions with the
 //! answers each offers (`asked`); and its answer becomes the order a press there gives, so the
-//! agent is answered as if the person had pressed it on this computer. Of the ways of signing in
-//! to an agent it is shown those that can be finished on it, as a question. A device from before
-//! is shown a grant for this once and a rejection alone (`review`, answered with `decide`).
+//! agent is answered as if the person had pressed it on this computer. The ways of signing in to
+//! an agent are shown as a question. A device from before is shown a grant for this once and a
+//! rejection alone (`review`, answered with `decide`).
 
 use crate::remote::protocol::Given;
 use crate::sessions::conversation::{commands, questions};
@@ -203,8 +203,8 @@ impl Offer {
                 (String::new(), shown, Answers::Questions(asked.clone()))
             }
             Wants::SignIn(ways) => {
-                let (shown, ways) = signing_in(&ask.title, ways)?;
-                let shown = Shown::Questions(vec![shown]);
+                let shown = Shown::Questions(vec![signing_in(&ask.title, ways)]);
+                let ways = ways.iter().map(|way| way.id.clone()).collect();
                 (String::new(), shown, Answers::SignIn(ways))
             }
         };
@@ -285,25 +285,19 @@ fn leave(choices: &[Choice], complete: bool) -> Vec<(ShownChoice, Option<String>
     names.map(named).zip(options).collect()
 }
 
-/// The question a device is asked for the `ways` of signing in to an agent, with the way each
-/// answer is: those that can be finished on it. Any other opens its page on this computer, so with
-/// no way but those the device is shown nothing to press, and says to answer here.
-fn signing_in(title: &str, ways: &[Way]) -> Option<(ShownQuestion, Vec<String>)> {
-    let anywhere = || ways.iter().filter(|way| way.anywhere);
-    let picks: Vec<ShownPick> = anywhere()
-        .map(|way| ShownPick {
-            name: way.name.clone(),
-            about: way.about.clone(),
-        })
-        .collect();
-    let question = ShownQuestion {
+/// The question a device is asked for the `ways` of signing in to an agent: all of them, as here.
+/// Where to sign in shows in the conversation, whichever it is (`Client::authenticate`).
+fn signing_in(title: &str, ways: &[Way]) -> ShownQuestion {
+    let pick = |way: &Way| ShownPick {
+        name: way.name.clone(),
+        about: way.about.clone(),
+    };
+    ShownQuestion {
         text: title.to_owned(),
-        picks,
+        picks: ways.iter().map(pick).collect(),
         many: false,
         words: None,
-    };
-    let ways: Vec<String> = anywhere().map(|way| way.id.clone()).collect();
-    (!ways.is_empty()).then_some((question, ways))
+    }
 }
 
 fn shown_question(question: &Question) -> ShownQuestion {

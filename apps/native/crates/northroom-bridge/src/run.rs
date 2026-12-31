@@ -5,14 +5,16 @@ use crate::client::{self, Client, Out, StartsWith};
 use crate::desk::Desk;
 use crate::log::{self, Log};
 use crate::order::Order;
+use crate::registry::Listed;
 use crate::sign_in::Program;
 use crate::tools::{Call, Tools};
 use crate::voice::{self, Does, Voice};
+use crate::words::{self, Words};
 use crate::{attach, next, programs, ready, start, trust, tty};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
@@ -105,17 +107,23 @@ fn sets(arguments: &[String]) -> Option<Vec<(String, String)>> {
 
 /// One thing that happened.
 enum Event {
-    Heard(Value),
+    /// The agent said this, as it was started that many times, in its protocol or beside it.
+    Heard(usize, Value),
+    Aside(Words),
     Told(Order),
     /// The agent called one of the app's own tools.
     Called(Call),
-    /// The agent's program that signs the person in ended: well, or with what went wrong.
+    /// The agent's program that signs the person in said something, or ended: well, or with what
+    /// went wrong.
+    ProgramSaid(Words),
     SignedIn(Option<String>),
+    /// The sign-in the agent was asked for by this number was begun a while ago.
+    LookAgain(u64),
     /// Something of the agent's voice.
     Voice(voice::Line),
     /// Something for the log to say.
     Noted(Value),
-    AgentGone,
+    AgentGone(usize),
     AppGone,
 }
 
@@ -233,13 +241,17 @@ fn converse(conversation: &mut Conversation, asked: &Asked) -> Result<i32, Strin
         log.note(&json!({ "no-voice": why.to_string() }));
         None
     });
-    let mut child = start::start(&listed, keeps_in, &conversation.folder, listens.as_ref())?;
-    let (Some(to_agent), Some(from_agent)) = (child.stdin.take(), child.stdout.take()) else {
-        return Err(format!("{} could not be started.", listed.name));
+    let mut agent = Agent {
+        listed: &listed,
+        keeps_in,
+        folder: &conversation.folder,
+        voice: listens,
+        events: events.clone(),
+        starts: 0,
+        running: None,
+        errors: None,
     };
-    listen(from_agent, events.clone(), Event::AgentGone, |line| {
-        serde_json::from_str(line).ok().map(Event::Heard)
-    });
+    agent.start()?;
     update(&listed.id, keeps_in, events.clone());
 
     let folder = conversation.folder.to_string_lossy().into_owned();
@@ -275,7 +287,7 @@ fn converse(conversation: &mut Conversation, asked: &Asked) -> Result<i32, Strin
         next: (keeps_in, &conversation.agent),
         desk: Desk::new(&conversation.folder),
         log: &mut conversation.log,
-        to_agent,
+        agent,
         failed: None,
         signs_in: Program::of(&listed, keeps_in, &conversation.folder),
         voice: Voice::default(),
@@ -285,6 +297,7 @@ fn converse(conversation: &mut Conversation, asked: &Asked) -> Result<i32, Strin
     passing.perform(first);
     let agent_gone = passing.pass_on(meanwhile.into_iter().chain(happened));
     let failed = passing.failed.take();
+    let child = passing.agent.over(agent_gone);
     Ok(ended(
         child,
         agent_gone,
@@ -292,6 +305,78 @@ fn converse(conversation: &mut Conversation, asked: &Asked) -> Result<i32, Strin
         &listed.name,
         &mut conversation.log,
     ))
+}
+
+/// The conversation's agent, which is started again once its own program has signed the person in.
+struct Agent<'a> {
+    listed: &'a Listed,
+    keeps_in: &'a Path,
+    folder: &'a Path,
+    /// Where its voice is listened for, for one that has a voice.
+    voice: Option<voice::Listening>,
+    events: Sender<Event>,
+    /// How many times it was started: what an earlier start still says is not listened to.
+    starts: usize,
+    /// The one running, and what it is told by.
+    running: Option<(Child, ChildStdin)>,
+    /// Ends once all it said beside the protocol was passed on.
+    errors: Option<Receiver<()>>,
+}
+
+impl Agent<'_> {
+    /// Starts it, in place of the one running when there is one.
+    fn start(&mut self) -> Result<(), String> {
+        if let Some((child, to_agent)) = self.running.take() {
+            start::close(child, to_agent);
+        }
+        self.starts += 1;
+        let (voice, errors) = (self.voice.as_ref(), Stdio::piped());
+        let mut child = start::start(self.listed, self.keeps_in, self.folder, voice, errors)?;
+        let piped = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        let (Some(to_agent), Some(from_agent), Some(errors)) = piped else {
+            return Err(format!("{} could not be started.", self.listed.name));
+        };
+        let start = self.starts;
+        let gone = Event::AgentGone(start);
+        listen(from_agent, self.events.clone(), gone, move |line| {
+            let message = serde_json::from_str(line).ok()?;
+            Some(Event::Heard(start, message))
+        });
+        let events = self.events.clone();
+        let (passed_on, all) = mpsc::channel::<()>();
+        words::hear(
+            errors,
+            move |said| {
+                // Where it went before it was listened to: into the session's terminal. The end of
+                // it all is heard as this goes.
+                let _still = &passed_on;
+                let _ = std::io::stderr().write_all(said);
+            },
+            move |words| {
+                let _ = events.send(Event::Aside(words));
+            },
+        );
+        self.errors = Some(all);
+        self.running = Some((child, to_agent));
+        Ok(())
+    }
+
+    /// Writes `message` to it, on a line of its own. One that can't be written is lost: the agent
+    /// has gone, which the bridge learns as its output ends.
+    fn give(&mut self, message: &Value) {
+        if let Some((_, to_agent)) = &mut self.running {
+            let _ = writeln!(to_agent, "{message}").and_then(|()| to_agent.flush());
+        }
+    }
+
+    /// It is told no more. One that went `by_itself` has its last words passed on first, which say
+    /// why.
+    fn over(&mut self, by_itself: bool) -> Option<Child> {
+        if let Some(all) = self.errors.take().filter(|_| by_itself) {
+            let _ = all.recv_timeout(LAST_WORDS);
+        }
+        self.running.take().map(|(child, _)| child)
+    }
 }
 
 /// How often what is trusted is looked at while a conversation asks about its folder. It is
@@ -402,7 +487,7 @@ fn listen<R: Read + Send + 'static>(
     from: R,
     events: Sender<Event>,
     gone: Event,
-    read: fn(&str) -> Option<Event>,
+    read: impl Fn(&str) -> Option<Event> + Send + 'static,
 ) {
     thread::spawn(move || {
         for line in BufReader::new(from).lines() {
@@ -419,6 +504,11 @@ fn listen<R: Read + Send + 'static>(
     });
 }
 
+/// How long after a sign-in was asked for it is looked at again, for an agent that has not said
+/// where (`Client::look_again`), and how long the last words of one that went are waited for.
+const LOOKS_AGAIN_AFTER: Duration = Duration::from_secs(5);
+const LAST_WORDS: Duration = Duration::from_millis(500);
+
 /// The two sides, and what passes between them.
 struct Passing<'a> {
     client: Client,
@@ -427,7 +517,7 @@ struct Passing<'a> {
     /// What the agent calls the app's own tools for.
     desk: Desk,
     log: &'a mut Log,
-    to_agent: ChildStdin,
+    agent: Agent<'a>,
     /// What the agent last said went wrong.
     failed: Option<String>,
     /// The agent's own program, as it is run to sign the person in.
@@ -445,7 +535,10 @@ impl Passing<'_> {
     fn pass_on(&mut self, happened: impl Iterator<Item = Event>) -> bool {
         for event in happened {
             let outs = match event {
-                Event::Heard(message) => {
+                Event::Heard(start, _) | Event::AgentGone(start) if start != self.agent.starts => {
+                    continue;
+                }
+                Event::Heard(_, message) => {
                     if self.client.keeps(&message) {
                         self.log.got(&message);
                     }
@@ -478,12 +571,15 @@ impl Passing<'_> {
                     outs
                 }
                 Event::Voice(line) => self.voiced(line),
+                Event::Aside(words) => self.client.said_aside(&words),
+                Event::ProgramSaid(words) => self.client.program_said(&words),
                 Event::SignedIn(wrong) => self.client.ran(wrong.as_deref()),
+                Event::LookAgain(number) => self.client.look_again(number),
                 Event::Noted(note) => {
                     self.log.note(&note);
                     Vec::new()
                 }
-                Event::AgentGone => return true,
+                Event::AgentGone(_) => return true,
                 Event::AppGone => return false,
             };
             self.perform(outs);
@@ -550,10 +646,11 @@ impl Passing<'_> {
             match out {
                 Out::Send(message) => {
                     self.log.sent(&message);
-                    self.give(&message);
+                    self.agent.give(&message);
                 }
                 Out::Keep(message) => self.log.sent(&message),
-                Out::Deliver(message) => self.give(&message),
+                Out::Deliver(message) => self.agent.give(&message),
+                Out::Ask(request) => self.log.got(&request),
                 Out::Note(note) => {
                     let text = note.pointer("/error/text").and_then(Value::as_str);
                     self.failed = text.map(str::to_owned).or(self.failed.take());
@@ -562,12 +659,33 @@ impl Passing<'_> {
                 Out::Report(report) => tty::report(&report),
                 Out::Title(title) => tty::title(&title),
                 Out::SignIn(runs) => {
+                    let (said, ended) = (self.events.clone(), self.events.clone());
+                    self.signs_in.start(
+                        &runs,
+                        move |words| {
+                            let _ = said.send(Event::ProgramSaid(words));
+                        },
+                        move |wrong| {
+                            let _ = ended.send(Event::SignedIn(wrong));
+                        },
+                    );
+                }
+                Out::Type(answer) => self.signs_in.answer(&answer),
+                Out::EndSignIn => self.signs_in.end(),
+                Out::LookAgain(number) => {
                     let events = self.events.clone();
-                    self.signs_in.start(&runs, move |wrong| {
-                        let _ = events.send(Event::SignedIn(wrong));
+                    thread::spawn(move || {
+                        thread::sleep(LOOKS_AGAIN_AFTER);
+                        let _ = events.send(Event::LookAgain(number));
                     });
                 }
-                Out::EndSignIn => self.signs_in.end(),
+                Out::StartAgain => {
+                    if let Err(why) = self.agent.start() {
+                        let outs = self.client.not_started(&why);
+                        // What follows was for the agent that did not start.
+                        return self.perform(outs);
+                    }
+                }
                 Out::Next(change) => {
                     let (keeps_in, agent) = self.next;
                     self.note_uncarried(next::keep(keeps_in, agent, &change));
@@ -587,29 +705,24 @@ impl Passing<'_> {
             self.log.note(&json!({ "not-carried": why.to_string() }));
         }
     }
-
-    /// Writes `message` to the agent, on a line of its own. One that can't be written is
-    /// lost: the agent has gone, which the bridge learns as its output ends.
-    fn give(&mut self, message: &Value) {
-        let _ = writeln!(self.to_agent, "{message}");
-        let _ = self.to_agent.flush();
-    }
 }
 
 /// Ends the agent's program when it has not ended itself, notes how it ended, and says on
 /// the terminal that it ended by itself or what went wrong when the conversation failed. The
 /// bridge's status.
 fn ended(
-    mut child: Child,
+    child: Option<Child>,
     by_itself: bool,
     failed: Option<String>,
     name: &str,
     log: &mut Log,
 ) -> i32 {
-    if !by_itself {
-        let _ = child.kill();
-    }
-    let status = child.wait().ok().and_then(|status| status.code());
+    let status = child.and_then(|mut child| {
+        if !by_itself {
+            let _ = child.kill();
+        }
+        child.wait().ok()?.code()
+    });
     log.note(&json!({ "ended": status }));
     tty::report("activity=finished");
     match (by_itself, failed) {
