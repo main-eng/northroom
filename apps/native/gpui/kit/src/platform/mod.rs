@@ -16,6 +16,8 @@ mod portable;
 mod windows;
 // A web address is opened through this; unattended runs open none.
 mod address;
+// A file goes to its own application through this.
+mod application;
 // Every copy and paste goes through this; unattended runs use a check's own clipboard.
 mod clipboard;
 // A picture's file as the bytes a copied picture is.
@@ -28,6 +30,7 @@ mod tray;
 mod words;
 
 pub use address::{follow_address, open_address};
+pub use application::open_in_application;
 pub use clipboard::{
     COPIES_PICTURES, ClaimedClipboard, clipboard_holds_files, clipboard_holds_paste,
     clipboard_picture, copy_picture, read_clipboard, read_clipboard_files, write_clipboard,

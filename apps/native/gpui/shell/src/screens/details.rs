@@ -2,8 +2,9 @@
 //! what shows and where (`nr_details_load`, `details_layout`). A picture, video or sound shows
 //! alone, as large as the pane allows, beside the sidebar or filling the tab (on black,
 //! `NrWindowLayout::details_fills`). Any other file shows its system thumbnail or kind glyph
-//! above its name, kind and size. A theme's file has a button under them that puts it on: a
-//! press on its row shows the file, as a press on any row does, and changes nothing.
+//! above its name, kind and size, with a button under them (`details::button`): it opens the
+//! file in its own application, or puts on the theme the file is, as a double click on its row
+//! does. A press on its row shows the file, as a press on any row does, and starts nothing.
 //!
 //! Edit ▸ Copy and a right click's menu copy a picture as a picture, to paste elsewhere.
 //!
@@ -27,7 +28,7 @@ use kit::lists::thumbs;
 use kit::nr::*;
 use kit::platform::{COPIES_PICTURES, copy_picture};
 use kit::theme::{Token, color};
-use northroom_core::app_ffi::{theme_at, use_theme};
+use northroom_core::app_ffi::open_details_file;
 use northroom_core::preview::details::{Layout, Media};
 
 pub struct Details {
@@ -48,8 +49,9 @@ pub struct Details {
     fills: bool,
     /// The playing video or sound, at the media's place.
     player: Option<Entity<Player>>,
-    /// Puts the theme in the file on, for a theme's file.
-    theme: Option<Entity<Button>>,
+    /// Opens the file elsewhere, or puts on the theme it is, and what it says; empty for none.
+    button: Option<Entity<Button>>,
+    button_says: String,
 }
 
 impl Details {
@@ -66,7 +68,8 @@ impl Details {
             picture_pixels: 0,
             fills: false,
             player: None,
-            theme: None,
+            button: None,
+            button_says: String::new(),
         }
     }
 
@@ -168,22 +171,27 @@ impl Details {
     }
 }
 
-/// Between the words under the file and the button that puts a theme on.
+/// Between the words under the file and its button.
 const BUTTON_GAP: f32 = 16.0;
 
 impl Details {
-    /// The button that puts the theme in the file shown on, when it is one.
-    fn offer_theme(&mut self, cx: &mut Context<Self>) {
-        self.theme = theme_at(&self.path).map(|title| {
-            let title = title.to_owned();
+    /// Gives the file shown the button that says `title`, or none when that is empty.
+    fn offer_button(&mut self, title: String, cx: &mut Context<Self>) {
+        if self.button_says == title {
+            return;
+        }
+        self.button_says.clone_from(&title);
+        self.button = (!title.is_empty()).then(|| {
             let words = Words::Title {
                 title,
                 icon: None,
                 inset: 10.0,
             };
             let button = cx.new(|_| Button::new(Look::Primary, words));
-            cx.subscribe(&button, |details, _, _: &Pressed, _| {
-                use_theme(&details.path)
+            cx.subscribe(&button, |_, _, _: &Pressed, cx| {
+                open_details_file();
+                // The window takes the file to open as it catches up.
+                cx.emit(Ask::Changed);
             })
             .detach();
             button
@@ -191,9 +199,9 @@ impl Details {
     }
 
     /// Places the button in the middle, under the last of the words.
-    fn place_theme(&self, laid: Option<&Layout>, cx: &mut Context<Self>) {
+    fn place_button(&self, laid: Option<&Layout>, cx: &mut Context<Self>) {
         let Some((button, line)) = self
-            .theme
+            .button
             .as_ref()
             .zip(laid.and_then(|laid| laid.words.last()))
         else {
@@ -237,11 +245,8 @@ impl Screen for Details {
         if id != self.id || rewritten || loaded.shows != self.shows {
             self.open_player(&loaded, id != self.id, window, cx);
         }
-        // A file that was renamed is the same one, but may be a theme's only by its new name.
-        if path != self.path || rewritten {
-            self.path = path;
-            self.offer_theme(cx);
-        }
+        self.path = path;
+        self.offer_button(text(&loaded.button), cx);
         self.written = written;
         self.id = id;
         self.glyph = icons::named(&text(&loaded.glyph));
@@ -302,7 +307,7 @@ impl Render for Details {
         let picture = self.picture();
         let copies = COPIES_PICTURES && self.shows == NrDetailsShows::Picture && picture.is_some();
         let laid = self.laid(picture.as_ref(), cx);
-        self.place_theme(laid.as_ref(), cx);
+        self.place_button(laid.as_ref(), cx);
         let media = laid
             .and_then(|laid| laid.media)
             .map(|media| media.at(self.frame.origin));
@@ -312,8 +317,8 @@ impl Render for Details {
         // The player and the button draw in window points.
         let player = self.player.clone();
         let player = player.map(|player| at_window_frames(self.frame).child(player));
-        let theme = self.theme.clone();
-        let theme = theme.map(|button| at_window_frames(self.frame).child(button));
+        let button = self.button.clone();
+        let button = button.map(|button| at_window_frames(self.frame).child(button));
         placed("details", cx.entity_id(), self.frame)
             .track_focus(&self.focus)
             .when(copies, |pane| {
@@ -331,6 +336,6 @@ impl Render for Details {
                 .size_full(),
             )
             .children(player)
-            .children(theme)
+            .children(button)
     }
 }

@@ -1,5 +1,5 @@
 //! Explorer integration: files on the clipboard (`CF_HDROP` plus paths as text, as Explorer's
-//! Copy writes them) and revealing files in their folder.
+//! Copy writes them), revealing files in their folder and opening one in its own application.
 
 use crate::platform::portable::{drop_files_block, group_by_folder, windows_path_text};
 use std::path::{Path, PathBuf};
@@ -10,8 +10,11 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT, CLIPBOARD_FORMAT};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
-use windows::core::{Error, HSTRING, Owned, Result};
+use windows::Win32::UI::Shell::{
+    ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems, ShellExecuteW,
+};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::core::{Error, HSTRING, Owned, Result, w};
 
 /// Puts `paths` on the clipboard as files, plus the paths as text (one per line) for terminals
 /// and text fields.
@@ -65,6 +68,28 @@ fn place_on_clipboard(format: CLIPBOARD_FORMAT, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// `ShellExecuteW` returns more than this when it opened the file.
+const SHELL_FAILED_MOST: usize = 32;
+
+/// Opens the file at `path` in its own application, or starts it when it is one, as a double click
+/// in Explorer does: from the folder it is in, where many programs look for their files. Windows
+/// itself asks which application to use when it knows of none, checks a program that came from the
+/// web, and says what went wrong, all of which this waits for: call it on a thread with no window.
+pub fn open(path: &Path) -> Result<()> {
+    let file = HSTRING::from(windows_path_text(path));
+    let folder = HSTRING::from(path.parent().map(windows_path_text).unwrap_or_default());
+    super::with_the_shell(|| {
+        // SAFETY: NUL-terminated texts that outlive the call.
+        let opened =
+            unsafe { ShellExecuteW(None, w!("open"), &file, None, &folder, SW_SHOWNORMAL) };
+        if opened.0 as usize > SHELL_FAILED_MOST {
+            Ok(())
+        } else {
+            Err(Error::from_thread())
+        }
+    })
+}
+
 /// Selects `paths` in Explorer, one window per parent folder. Explorer may take a while to open,
 /// and nothing here waits for it.
 pub fn reveal(paths: &[PathBuf]) {
@@ -112,5 +137,30 @@ impl Drop for ItemIdList {
     fn drop(&mut self) {
         // SAFETY: this value is the list's only owner.
         unsafe { ILFree(Some(self.0)) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_program_starts_from_the_folder_it_is_in() {
+        let folder = std::env::temp_dir().join(format!("nr-open-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        let program = folder.join("Say where.cmd");
+        // Renamed once written, so it is never read half said.
+        let says = "@cd > where.tmp\r\n@ren where.tmp where.txt\r\n";
+        std::fs::write(&program, says).expect("program");
+        super::open(&program).expect("started");
+        let said = folder.join("where.txt");
+        let waited = Instant::now();
+        while !said.exists() && waited.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let said = std::fs::read_to_string(said).expect("it ran in its own folder");
+        let named = folder.file_name().expect("name").to_string_lossy();
+        assert!(said.trim().ends_with(&*named), "{said}");
+        std::fs::remove_dir_all(&folder).expect("taken away");
     }
 }

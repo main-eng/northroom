@@ -417,20 +417,30 @@ fn theme_refused(title: crate::strings::Key, error: &std::io::Error) {
     crate::menus::ffi::leave_notice(title, error.to_string());
 }
 
-/// What the button says that puts the theme in the file at `path` on, when it is one.
-pub fn theme_at(path: &str) -> Option<&'static str> {
-    let title = crate::strings::key::APPEARANCE_USE_THEME;
-    crate::skin::share::is_theme(std::path::Path::new(path))
-        .then(|| crate::strings::text(crate::ffi::interface_language(), title))
+/// The button under the details of the file shown was pressed (`NrDetails::button`): the file
+/// opens as by a double click on its row, and the window takes it next
+/// (`ffi::nr_take_opened_elsewhere`).
+pub fn open_details_file() {
+    crate::ffi::with_columns(crate::columns::Columns::open_shown_elsewhere);
 }
 
-/// Puts the theme in the file at `path` on (`open_skin`).
-pub fn use_theme(path: &str) {
-    open_skin(std::path::Path::new(path));
+/// Leaves a notice that no application took the file or folder at `path`, handed to its own.
+pub fn nothing_opened(path: &std::path::Path) {
+    use crate::strings::{format, key, text};
+    let language = crate::ffi::interface_language();
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    crate::menus::ffi::leave_notice(
+        text(language, key::FILE_NOT_OPENED),
+        format(
+            language,
+            key::FILE_NOT_OPENED_DETAIL,
+            &[("name", &name.to_string_lossy())],
+        ),
+    );
 }
 
 /// A theme another program asked the app to open (a double click on one sent to the person), or
-/// one used from its view (`use_theme`): taken in and put on, unless the person picks another
+/// one used from its view (`open_details_file`): taken in and put on, unless the person picks another
 /// before it is unpacked. Whether it is a theme; any other path opens as it always does. The
 /// unpacking takes as long as the theme is large, so it goes on after this returns and off the
 /// thread that asked, and a theme that is refused leaves a notice, and says why on the error

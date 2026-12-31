@@ -16,7 +16,7 @@ mod arrivals;
 mod look;
 mod web;
 mod widgets;
-pub use arrivals::{Arrival, Arrivals};
+pub use arrivals::{Arrival, Arrivals, HandedOn};
 pub use look::DriveLook;
 pub use web::{WebAsk, WebShown};
 pub use widgets::{Arrangement, KeptDock, Widget, WidgetAction};
@@ -930,7 +930,7 @@ impl Columns {
         if !is_readable(&entry) {
             return Ok(());
         }
-        if let Some(path) = self.opens_elsewhere(&entry) {
+        if let Some(path) = self.opens_elsewhere(entry.kind, &entry.id) {
             self.elsewhere = Some(path);
             return Ok(());
         }
@@ -1102,19 +1102,31 @@ impl Columns {
             .is_some_and(|opened| std::mem::take(&mut opened.starts_playing))
     }
 
-    /// The path of `entry` when it opens in its own application rather than being shown: a
-    /// plain file that `workspace::read_file` reads as nothing else (`FileRead::External`).
-    fn opens_elsewhere(&mut self, entry: &Entry) -> Option<std::path::PathBuf> {
-        if entry.kind != EntryKind::File {
+    /// The path of the file `id`, of `kind`, when it opens in its own application rather than
+    /// being shown: a plain file that `workspace::read_file` reads as nothing else
+    /// (`FileRead::External`).
+    fn opens_elsewhere(&mut self, kind: EntryKind, id: &str) -> Option<std::path::PathBuf> {
+        if kind != EntryKind::File {
             return None;
         }
-        let path = self.workspace.path_of(&entry.id).ok()?;
+        let path = self.workspace.path_of(id).ok()?;
         // What a file still on its way from another computer is can't be told yet: its tab
         // shows it is coming, and then what it is.
         if self.computer.is_some() && crate::remote::app::awaited(&path).is_some() {
             return None;
         }
         (crate::workspace::read_file(&path) == crate::workspace::FileRead::External).then_some(path)
+    }
+
+    /// Opens the file the active tab shows in its own application, as a double click on its row
+    /// does (`open_in`), when the window shows nothing of it but its details: the press of the
+    /// button under them.
+    pub fn open_shown_elsewhere(&mut self) {
+        let Some(opened) = self.opened() else {
+            return;
+        };
+        let (kind, id) = (opened.kind, opened.id.clone());
+        self.elsewhere = self.opens_elsewhere(kind, &id);
     }
 
     /// The file last opened that goes to its own application, once: its path.
@@ -3092,6 +3104,33 @@ mod tests {
         assert!(columns.can_go_forward());
         press(&mut columns, "Claude Code");
         assert!(!columns.can_go_forward());
+    }
+
+    #[test]
+    fn a_file_shown_by_its_details_alone_opens_in_its_application_when_asked() {
+        let (root, _metadata, mut columns) = columns();
+        fs::write(root.path().join("installer.dmg"), b"koly\x00\x00binary").expect("disk image");
+        fs::write(root.path().join("notes.log"), b"words").expect("text");
+        columns.refresh().expect("refresh");
+        columns.open_shown_elsewhere();
+        assert_eq!(columns.take_opened_elsewhere(), None, "no file is shown");
+        press(&mut columns, "installer.dmg");
+        assert_eq!(
+            columns.take_opened_elsewhere(),
+            None,
+            "showing it opens nothing"
+        );
+        columns.open_shown_elsewhere();
+        let path = columns.take_opened_elsewhere().expect("handed on");
+        assert!(path.ends_with("installer.dmg"));
+        assert_eq!(
+            opened_title(&columns),
+            Some("installer.dmg"),
+            "it stays shown"
+        );
+        press(&mut columns, "notes.log");
+        columns.open_shown_elsewhere();
+        assert_eq!(columns.take_opened_elsewhere(), None, "the window shows it");
     }
 
     /// A file the window cannot show goes to its own application when opened: the tab stays

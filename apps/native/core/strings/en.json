@@ -246,6 +246,8 @@
   "file_beyond": "{name} is out of reach",
   "file_coming": "Getting it from {name}…",
   "file_not_read": "Could not be copied from {name}",
+  "file_not_opened": "Couldn’t open it",
+  "file_not_opened_detail": "No app on this computer opened {name}.",
   "first_run_agents": "Which AIs do you use? Pick as many as you like.",
   "first_run_another_folder": "Another folder…",
   "first_run_back": "Back",

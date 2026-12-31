@@ -27,11 +27,11 @@ pub fn carry_out(
         NrEffect::OpenAddress => cx.open_url(&said.text),
         NrEffect::CheckForUpdates => crate::updates::request(true, cx),
         NrEffect::ChooseDrive => choose_drive(window, cx),
-        NrEffect::OpenWithSystem => open_elsewhere(&said.text, cx),
+        NrEffect::OpenWithSystem => open_elsewhere(&said.text),
         NrEffect::OpenDiagnosticLogs => {
             let folder = kit::core::text(&nr_log_directory());
             if !folder.is_empty() {
-                open_elsewhere(&folder, cx);
+                open_elsewhere(&folder);
             }
         }
         NrEffect::ShowWindow => come_forward(window, cx),
@@ -237,6 +237,11 @@ pub fn import_files(
 
 /// Opens a file the window can't show in its default app (`nr_take_opened_elsewhere`). Checks
 /// never reach this; the core logs to `NR_OPEN_LOG` instead.
-pub fn open_elsewhere(path: &str, cx: &gpui::App) {
-    cx.open_with_system(&northroom_core::paths::plain(Path::new(path)));
+/// A notice says when no application took it.
+pub fn open_elsewhere(path: &str) {
+    let path = northroom_core::paths::plain(Path::new(path));
+    let unopened = path.clone();
+    kit::platform::open_in_application(path, move || {
+        northroom_core::app_ffi::nothing_opened(&unopened);
+    });
 }

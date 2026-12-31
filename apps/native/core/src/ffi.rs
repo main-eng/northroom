@@ -4,7 +4,7 @@
 //! Strings the core hands out are borrowed UTF-8, not NUL-terminated, valid until the call that
 //! documents otherwise.
 
-use crate::columns::{Arrival, Arrivals, Columns, Opening};
+use crate::columns::{Arrival, Arrivals, Columns, HandedOn, Opening};
 use crate::places;
 use crate::preview::Preview;
 use crate::sessions::open::Session;
@@ -1549,6 +1549,9 @@ static WAITING: std::sync::Mutex<Vec<Arrival>> = std::sync::Mutex::new(Vec::new(
 /// another program opens shows at once (`Arrivals`).
 static ARRIVALS: std::sync::Mutex<Arrivals> = std::sync::Mutex::new(Arrivals::new());
 
+/// The file last handed to its own application (`nr_take_opened_elsewhere`).
+static HANDED_ON: std::sync::Mutex<HandedOn> = std::sync::Mutex::new(HandedOn::new());
+
 /// Opens `path` in the drive in its own tab, as `Columns::open_from_outside` does: what another
 /// program or an agent asks the app to open (`open -a Northroom <path>` on a Mac,
 /// `northroom <path>` elsewhere). It shows at once when the open brought the window forward,
@@ -1569,14 +1572,20 @@ pub unsafe extern "C" fn nr_open_path(path: *const c_char) -> NrText {
     if settings_are_read && crate::app_ffi::open_skin(&path) {
         return lend(String::new());
     }
+    let now = std::time::Instant::now();
+    if HANDED_ON
+        .relock()
+        .came_back(&crate::paths::plain(&path), now)
+    {
+        crate::app_ffi::nothing_opened(&path);
+        return lend(String::new());
+    }
     let arrival = Arrival::File(path);
     if app().columns.relock().is_none() {
         WAITING.relock().push(arrival);
         return lend(String::new());
     }
-    let opening = ARRIVALS
-        .relock()
-        .opening(&arrival, std::time::Instant::now());
+    let opening = ARRIVALS.relock().opening(&arrival, now);
     let refusal = open_arrival(&arrival, opening);
     crate::notify_changed();
     refusal
@@ -1812,6 +1821,8 @@ struct OpenedDetails {
     summary: String,
     /// A picture's or video's size as its file gives it (`details::Shown::media_pixel_size`).
     media_pixel_size: Option<(u32, u32)>,
+    /// What the button under the words says (`details::button`), when there is one.
+    button: Option<&'static str>,
 }
 
 /// How the open file stands while it is another computer's and is not here yet: it is asked for,
@@ -1853,6 +1864,15 @@ fn opened_details() -> Option<OpenedDetails> {
             Some(_) => crate::preview::details::Shows::Glyph,
             None => crate::preview::details::shows(opened.kind, read.as_ref()),
         };
+        // What a file still on its way from another computer is can't be told yet.
+        let button = awaited
+            .is_none()
+            .then(|| {
+                let is_theme = crate::skin::share::is_theme(&path);
+                crate::preview::details::button(is_theme, read.as_ref())
+            })
+            .flatten()
+            .map(|key| crate::strings::text(interface_language(), key));
         let details = crate::preview::player::Details {
             // The platform's own words for a file's kind.
             kind: (opened.kind != EntryKind::Folder)
@@ -1877,6 +1897,7 @@ fn opened_details() -> Option<OpenedDetails> {
                 awaited_words,
             ),
             media_pixel_size: media_pixel_size(shows, &path),
+            button,
         })
     })
     .flatten()
@@ -1899,6 +1920,9 @@ pub struct NrDetails {
     pub plays: bool,
     pub picture_pixels: u32,
     pub file_bytes: u64,
+    /// What the button under the words says; empty for none. Its press is
+    /// `app_ffi::open_details_file`.
+    pub button: NrText,
 }
 
 static DETAILS: std::sync::Mutex<Option<OpenedDetails>> = std::sync::Mutex::new(None);
@@ -1939,6 +1963,7 @@ pub unsafe extern "C" fn nr_details_load(out: *mut NrDetails) -> bool {
             plays: matches!(details.shows, Shows::Video | Shows::Sound),
             picture_pixels: crate::preview::details::picture_pixels(details.shows),
             file_bytes: details.bytes,
+            button: NrText::borrowing(details.button.unwrap_or_default()),
         });
     }
     true
@@ -2040,7 +2065,7 @@ pub fn picture_thumbnail(path: &str, max_pixels: u32) -> Option<VideoStill> {
 }
 
 /// The file just opened that goes to its own application, once, as its path (empty when
-/// there is none). The shell opens it.
+/// there is none, and for the second press of a double click: `HandedOn`). The shell opens it.
 /// A check never starts an application: with `NR_OPEN_LOG` naming a file the path is written
 /// there, and in any other unattended run (`NR_DO`, `NR_SNAPSHOT_DIR`) to the error output;
 /// either way the shell is handed nothing.
@@ -2049,6 +2074,10 @@ pub extern "C" fn nr_take_opened_elsewhere() -> NrText {
     let path = take_opened_elsewhere();
     // A theme's file is this application's own: it is put on.
     if path.is_empty() || crate::app_ffi::open_skin(std::path::Path::new(&path)) {
+        return lend(String::new());
+    }
+    let handed = crate::paths::plain(std::path::Path::new(&path));
+    if !HANDED_ON.relock().hand(&handed, std::time::Instant::now()) {
         return lend(String::new());
     }
     if let Ok(log) = std::env::var("NR_OPEN_LOG") {

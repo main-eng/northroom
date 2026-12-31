@@ -268,7 +268,7 @@ impl Workspace {
         // A just-opened file the window can't show goes to its default app.
         let elsewhere = text(&nr_take_opened_elsewhere());
         if !elsewhere.is_empty() {
-            effects::open_elsewhere(&elsewhere, cx);
+            effects::open_elsewhere(&elsewhere);
         }
         let revision = nr_columns_revision();
         if revision == self.drawn_revision {

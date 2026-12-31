@@ -10,7 +10,7 @@
 //! where it is, so its file waits whether the person is in the window or not.
 
 use super::Opening;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// How near an open and the window's coming forward must be, either way round, for the open to
@@ -74,9 +74,72 @@ impl Arrivals {
     }
 }
 
+/// How soon a file handed to its own application is back when that application is Northroom.
+const COMES_BACK: Duration = Duration::from_secs(5);
+/// Two presses on the same file this near are one double click.
+const ONE_PRESS: Duration = Duration::from_millis(500);
+
+/// The file last handed to its own application (`FileRead::External`), and when.
+#[derive(Debug, Default)]
+pub struct HandedOn(Option<(PathBuf, Instant)>);
+
+impl HandedOn {
+    pub const fn new() -> Self {
+        Self(None)
+    }
+
+    /// Whether to hand `path` on at `now`. Not when it just was: a person used to a desktop
+    /// presses a button twice as they do an icon, and that is one application to open.
+    pub fn hand(&mut self, path: &Path, now: Instant) -> bool {
+        let goes = !self.was(path, now, ONE_PRESS);
+        if goes {
+            self.0 = Some((path.to_owned(), now));
+        }
+        goes
+    }
+
+    /// Whether `path`, opened here by another program at `now`, is the file handed on coming
+    /// straight back: the system has no application for it but Northroom, which shows nothing of
+    /// it either.
+    pub fn came_back(&mut self, path: &Path, now: Instant) -> bool {
+        let back = self.was(path, now, COMES_BACK);
+        if back {
+            self.0 = None;
+        }
+        back
+    }
+
+    fn was(&self, path: &Path, now: Instant, within: Duration) -> bool {
+        self.0.as_ref().is_some_and(|(handed, at)| {
+            handed == path && now.saturating_duration_since(*at) <= within
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_handed_on_goes_once_a_double_click_and_is_known_when_it_comes_back() {
+        let start = Instant::now();
+        let after = |milliseconds| start + Duration::from_millis(milliseconds);
+        let (book, disk) = (Path::new("/drive/Book.epub"), Path::new("/drive/App.dmg"));
+        let mut handed = HandedOn::new();
+        assert!(!handed.came_back(book, start), "nothing was handed on");
+        assert!(handed.hand(book, start));
+        assert!(!handed.hand(book, after(200)), "the second of two presses");
+        assert!(!handed.came_back(disk, after(300)), "another file");
+        assert!(handed.came_back(book, after(900)));
+        assert!(!handed.came_back(book, after(901)), "said once");
+        assert!(handed.hand(book, after(1000)));
+        assert!(handed.hand(disk, after(1100)), "another file at once");
+        assert!(handed.hand(book, after(1200)));
+        assert!(
+            !handed.came_back(book, after(60_000)),
+            "opened from another program a minute on"
+        );
+    }
 
     fn plan() -> Arrival {
         Arrival::File(PathBuf::from("/drive/Plans/plan.html"))

@@ -45,6 +45,18 @@ pub fn shows(kind: EntryKind, read: Option<&FileRead>) -> Shows {
     }
 }
 
+/// What the button under a file's name, kind and size says. It does what a double click on the
+/// file's row does (`Columns::open_shown_elsewhere`): it puts on the theme the file is, and opens
+/// a file the window shows nothing of (an application, an installer, an e-book) in its own
+/// application. Any other file has none.
+pub fn button(is_theme: bool, read: Option<&FileRead>) -> Option<crate::strings::Key> {
+    match read {
+        _ if is_theme => Some(crate::strings::key::APPEARANCE_USE_THEME),
+        Some(FileRead::External) => Some(crate::strings::key::MENU_OPEN),
+        _ => None,
+    }
+}
+
 /// Longest side, in px, a picture is decoded at: enough to fill a tab on any screen.
 pub const PICTURE_PIXELS: u32 = 2560;
 /// Longest side, in px, of the system thumbnail: its 256 pt maximum at 2x.
@@ -287,6 +299,18 @@ mod tests {
             summary: SUMMARY,
             language: "en",
             media_pixel_size,
+        }
+    }
+
+    #[test]
+    fn a_file_the_window_shows_nothing_of_has_a_button_that_opens_it() {
+        use crate::strings::key;
+        let external = Some(&FileRead::External);
+        assert_eq!(button(false, external), Some(key::MENU_OPEN));
+        assert_eq!(button(true, external), Some(key::APPEARANCE_USE_THEME));
+        let words = FileRead::Text("words".to_owned());
+        for shown in [Some(&words), Some(&FileRead::Deck), None] {
+            assert_eq!(button(false, shown), None);
         }
     }
 

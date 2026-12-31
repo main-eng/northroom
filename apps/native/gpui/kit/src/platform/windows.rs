@@ -14,6 +14,7 @@ mod thumbnail;
 mod tray;
 
 pub use drag::drag_files_out;
+pub(super) use explorer::open;
 pub use explorer::{reveal, write_files};
 pub use frame::{give_back_size, move_with_pointer};
 pub use share::{share, share_words};
