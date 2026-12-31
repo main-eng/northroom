@@ -58,10 +58,14 @@ struct Read {
 static READ: Mutex<Option<Read>> = Mutex::new(None);
 
 pub(crate) fn read(path: &Path, kind: Kind) -> Option<Arc<Deck>> {
+    read_once(&mut READ.relock(), path, kind)
+}
+
+/// The file at `path`, from `last` when that is this version of it, else read into `last`.
+fn read_once(last: &mut Option<Read>, path: &Path, kind: Kind) -> Option<Arc<Deck>> {
     let version = version_of(path);
     let faces = typeface::epoch();
-    let mut read = READ.relock();
-    if let Some(known) = read.as_ref() {
+    if let Some(known) = last.as_ref() {
         let faces_hold = known.faces == faces || !kind.is_paginated();
         if known.path == path && known.version == version && faces_hold {
             return known.deck.clone();
@@ -76,7 +80,7 @@ pub(crate) fn read(path: &Path, kind: Kind) -> Option<Arc<Deck>> {
             None
         }
     };
-    *read = Some(Read {
+    *last = Some(Read {
         path: path.to_path_buf(),
         version,
         faces,
@@ -1005,9 +1009,11 @@ mod tests {
         let folder = tempfile::tempdir().expect("folder");
         let path = folder.path().join("letter.rtf");
         std::fs::write(&path, br"{\rtf1\ansi one two three\par}").expect("the file");
-        let kept = |kind| read(&path, kind).expect("read");
-        let first = kept(Kind::RichText);
-        assert!(Arc::ptr_eq(&first, &kept(Kind::RichText)));
+        // The app's one place for the last file is every test's that reads a file.
+        let mut last = None;
+        let mut kept = |path: &Path, kind| read_once(&mut last, path, kind).expect("read");
+        let first = kept(&path, Kind::RichText);
+        assert!(Arc::ptr_eq(&first, &kept(&path, Kind::RichText)));
         let mut letters = None;
         Letters::of(&mut letters, &first)
             .slides
@@ -1015,16 +1021,13 @@ mod tests {
         assert_eq!(Letters::of(&mut letters, &first).slides.len(), 1);
         typeface::put(typeface::Slot::Interface, None);
         assert_eq!(Letters::of(&mut letters, &first).slides.len(), 0);
-        assert!(!Arc::ptr_eq(&first, &kept(Kind::RichText)));
+        assert!(!Arc::ptr_eq(&first, &kept(&path, Kind::RichText)));
         // Slides are where the file says, whatever the faces.
         let slides =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/deck/Pitch deck.pptx");
-        let first = read(&slides, Kind::Presentation).expect("read");
+        let first = kept(&slides, Kind::Presentation);
         typeface::put(typeface::Slot::Interface, None);
-        assert!(Arc::ptr_eq(
-            &first,
-            &read(&slides, Kind::Presentation).expect("read")
-        ));
+        assert!(Arc::ptr_eq(&first, &kept(&slides, Kind::Presentation)));
     }
 
     #[test]

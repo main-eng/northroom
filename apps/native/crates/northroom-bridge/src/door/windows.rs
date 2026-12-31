@@ -247,7 +247,9 @@ fn opened(address: &Path) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::Security::TokenPrimaryGroup;
+    // How far a program is trusted: a SID that nobody is, so it owns nothing. The primary group is
+    // no such thing: for a person signed in with a Microsoft account it is the person's own SID.
+    use windows::Win32::Security::TokenIntegrityLevel;
 
     #[test]
     fn a_pipe_is_entered_only_where_whoever_owns_it_is_the_person() {
@@ -256,7 +258,7 @@ mod tests {
         assert!(enter(&door.address).is_ok());
         let pipe = opened(&door.address).expect("a pipe");
         let owned = |kinds: &[TOKEN_INFORMATION_CLASS]| is_owned_by(&pipe, kinds).expect("known");
-        assert!(owned(&[TokenPrimaryGroup, TokenUser, TokenOwner]));
-        assert!(!owned(&[TokenPrimaryGroup]) && !owned(&[]));
+        assert!(owned(&[TokenIntegrityLevel, TokenUser, TokenOwner]));
+        assert!(!owned(&[TokenIntegrityLevel]) && !owned(&[]));
     }
 }
