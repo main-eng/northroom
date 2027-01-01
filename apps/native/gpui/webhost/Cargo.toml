@@ -20,6 +20,10 @@ harness = false
 name = "used_page"
 harness = false
 
+[[test]]
+name = "looked_page"
+harness = false
+
 # And for how soon a page that moves is seen moving.
 [[test]]
 name = "moving_page"

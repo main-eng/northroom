@@ -92,7 +92,7 @@ async fn comes_to(page: &HtmlPage, beside: [u8; 4]) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 fn opened(file: &Path) -> HtmlPage {
-    let page = HtmlPage::unseen(file);
+    let page = HtmlPage::unseen(file, webhost::Look::WithData);
     page.resize(800.0, 600.0);
     page
 }

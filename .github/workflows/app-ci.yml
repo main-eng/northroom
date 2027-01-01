@@ -314,7 +314,7 @@ jobs:
       - name: Test that a live page is clear on the glass, and hears the pointer and the keys
         # WebKitGTK draws nothing without a display. The other systems' run is with the tests above.
         if: ${{ !cancelled() && runner.os == 'Linux' }}
-        run: xvfb-run -a cargo test --locked -j 4 -p webhost --test clear_page --test used_page
+        run: xvfb-run -a cargo test --locked -j 4 -p webhost --test clear_page --test used_page --test looked_page
 
       - name: Test the scribe's program
         # With its speech engine, which builds transcribe.cpp from source with the runner's CMake

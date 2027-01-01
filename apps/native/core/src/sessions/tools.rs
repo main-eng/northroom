@@ -113,6 +113,14 @@ impl Asker {
 pub const SEEN_AT: [(u32, u32, &str); 3] =
     [(180, 140, "small"), (340, 300, "usual"), (700, 300, "wide")];
 
+/// How one that reads files or databases is drawn once more: as somebody has it who was just given
+/// it, or the person has it once one of those is gone.
+pub const SEEN_ALONE: (u32, u32, &str) = (
+    340,
+    300,
+    "usual, with none of the files and databases it reads",
+);
+
 /// How a widget looks at one size.
 pub struct Seen {
     /// Its size in points, and when a widget has it.

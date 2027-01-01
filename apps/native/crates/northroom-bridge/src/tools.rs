@@ -229,7 +229,8 @@ pub fn listed() -> Value {
             "See a widget",
             "See a widget's HTML file as Northroom will show it, in the person's theme: pictures \
              of it small, at a usual size and wide, with what is cut off and any script error. \
-             Only what is near the size you pin it at has to be right.",
+             Only what is near the size you pin it at has to be right. One that reads files or a \
+             database is shown once more with none of them.",
             widget(),
         ),
         tool(

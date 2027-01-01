@@ -25,7 +25,6 @@ pub mod foot;
 pub mod html;
 pub mod kept_scroll;
 pub mod long_text;
-#[cfg(target_os = "macos")]
 pub mod looks;
 pub mod microphone;
 pub mod model;

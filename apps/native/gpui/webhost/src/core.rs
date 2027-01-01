@@ -176,6 +176,16 @@ pub struct Reply {
     pub body: Option<Vec<u8>>,
 }
 
+/// What a page that is only looked at (`HtmlPage::unseen`) has in its folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// All that is there.
+    WithData,
+    /// What the page is made of, and nothing that it reads: as somebody has it who was just
+    /// given it.
+    Alone,
+}
+
 impl HostCore {
     /// A host serving `file` as a live page over its folder.
     pub fn page(file: &str) -> Arc<Self> {
@@ -187,12 +197,11 @@ impl HostCore {
     }
 
     /// A host serving `file` for pictures of it only, which changes no database.
-    #[cfg(target_os = "macos")]
-    pub fn look(file: &str) -> Arc<Self> {
+    pub fn look(file: &str, look: Look) -> Arc<Self> {
         let (file, resources) = (c(file), c(&resources().to_string_lossy()));
         // SAFETY: NUL-terminated strings.
         Arc::new(Self(unsafe {
-            nr::nr_host_open_look(file.as_ptr(), resources.as_ptr())
+            nr::nr_host_open_look(file.as_ptr(), resources.as_ptr(), look == Look::Alone)
         }))
     }
 
@@ -324,6 +333,7 @@ struct LogState {
     errors: Vec<String>,
     fonts: Vec<String>,
     served: Vec<String>,
+    reads_data: bool,
     requests: u64,
     range_requests: u64,
 }
@@ -372,6 +382,11 @@ impl HostLog {
     /// Requested files inside the page's folder that do not exist.
     pub fn missing(&self) -> Vec<String> {
         self.state().missing
+    }
+
+    /// Whether the page read a database, or a file that it is not made of.
+    pub fn reads_data(&self) -> bool {
+        self.state().reads_data
     }
 
     /// Problems pages reported, such as script errors, failed loads and late frames.

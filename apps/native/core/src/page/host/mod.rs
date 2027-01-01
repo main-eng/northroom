@@ -909,6 +909,33 @@ fn mime(path: &Path) -> &'static str {
     }
 }
 
+/// Whether the database `file`, which a page calls `name`, can be asked. One that is not there can:
+/// it is made.
+fn is_there(name: &str, file: &Path) -> Result<(), String> {
+    // As for a file that is served. Only a page that is looked at asks one that was not here.
+    crate::remote::app::whole(file);
+    match std::fs::metadata(file) {
+        Ok(stat) if !stat.is_file() => Err(format!("{name} is not a file")),
+        // It is empty, and what is written to it would be taken for the file.
+        Ok(stat) if crate::remote::reach::stands_in(&stat) => {
+            Err(format!("{name} is on a computer that is out of reach"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether a page is made of files like `path`: a page, script or stylesheet, a picture, a film,
+/// a sound or a font. Any other, such as a table, is what it reads, and the person's own.
+pub(crate) fn is_made_of(path: &Path) -> bool {
+    let kind = mime(path);
+    let makes = ["image/", "video/", "audio/", "font/", "model/"];
+    let text = ["text/javascript; charset=utf-8", "application/wasm"];
+    kind == HTML
+        || kind == CSS
+        || text.contains(&kind)
+        || makes.iter().any(|of| kind.starts_with(of))
+}
+
 fn rewrite_of(path: &Path) -> Rewrite {
     let extension = path
         .extension()
@@ -990,6 +1017,8 @@ pub struct Host {
     told: Option<PageUsed>,
     /// For a page that is only looked at (`Host::changing_nothing`).
     copies: Option<Copies>,
+    /// Nothing that the page reads is there (`Host::alone`).
+    alone: bool,
     /// Set once the page of another computer's drive asked a database: that computer answers.
     far: OnceLock<FarPage>,
 }
@@ -1015,14 +1044,15 @@ const COPIES_MOST_BYTES: u64 = 256 << 20;
 const COPY_PATIENCE: Duration = Duration::from_secs(5);
 
 impl Copies {
-    /// The copy of `file`, made the first time it is asked for, and what may be done to it.
-    fn of(&self, file: &Path) -> Result<(PathBuf, Access), String> {
+    /// The copy of `file`, made the first time it is asked for, and what may be done to it. It is
+    /// one of nothing when the page is `alone`.
+    fn of(&self, file: &Path, alone: bool) -> Result<(PathBuf, Access), String> {
         let mut made = self.made.relock();
         let copied = match &mut *made {
             Some(copied) => copied,
             none => none.insert(Copied::new().map_err(|why| why.to_string())?),
         };
-        copied.copy_of(file)
+        copied.copy_of(file, alone)
     }
 }
 
@@ -1047,12 +1077,12 @@ impl Copied {
         })
     }
 
-    fn copy_of(&mut self, file: &Path) -> Result<(PathBuf, Access), String> {
+    fn copy_of(&mut self, file: &Path, alone: bool) -> Result<(PathBuf, Access), String> {
         let known = self.files.iter().position(|(known, _)| known == file);
         let at = known.unwrap_or(self.files.len());
         let copy = self.folder.join(format!("{at}.sqlite"));
         if known.is_none() {
-            let copied = !file.exists() || self.copy(file, &copy)?;
+            let copied = alone || !file.exists() || self.copy(file, &copy)?;
             self.files.push((file.to_path_buf(), copied));
         }
         Ok(if self.files[at].1 {
@@ -1114,6 +1144,7 @@ impl Host {
             log: Mutex::new(Log::default()),
             told: None,
             copies: None,
+            alone: false,
             far: OnceLock::new(),
         }
     }
@@ -1124,6 +1155,14 @@ impl Host {
     pub fn changing_nothing(mut self) -> Self {
         self.copies = Some(Copies::default());
         self
+    }
+
+    /// The same host for a page that is only looked at, as somebody has it who was just given it:
+    /// what it is made of is there (`is_made_of`), and no database or other file it reads.
+    #[must_use]
+    pub fn alone(mut self) -> Self {
+        self.alone = true;
+        self.changing_nothing()
     }
 
     /// The same host, telling `told` of what its page uses from now on.
@@ -1175,7 +1214,7 @@ impl Host {
     }
 
     /// The log as JSON: `{ blocked, refused, missing, errors, fonts: [line], requests,
-    /// rangeRequests, served: [path] }`.
+    /// rangeRequests, served: [path], readsData }`.
     pub fn log_json(&self) -> Value {
         let log = self.log();
         let lines = |line: Line| json!(log.lines[line.index()]);
@@ -1183,6 +1222,7 @@ impl Host {
             "blocked": lines(Line::Blocked), "refused": lines(Line::Refused), "missing": lines(Line::Missing),
             "errors": lines(Line::Error), "fonts": lines(Line::Font),
             "requests": log.requests, "rangeRequests": log.range_requests, "served": log.served,
+            "readsData": !log.asked.is_empty() || log.served.iter().any(|name| !is_made_of(Path::new(name))),
         })
     }
 
@@ -1356,7 +1396,7 @@ impl Host {
         crate::remote::app::whole(&file);
         match std::fs::metadata(&file) {
             // A plain file only: a pipe, socket or device would hang or feed the reader.
-            Ok(metadata) if metadata.is_file() => {
+            Ok(metadata) if metadata.is_file() && (!self.alone || is_made_of(&file)) => {
                 let rewrite = rewrite_of(&file);
                 Found::File(file, rewrite)
             }
@@ -1445,18 +1485,11 @@ impl Host {
         let file = self
             .confined(name.trim_start_matches('/'))
             .ok_or_else(|| format!("{name} is outside the page's folder"))?;
-        // As for a file that is served. Only a page that is looked at asks one that was not here.
-        crate::remote::app::whole(&file);
-        match std::fs::metadata(&file) {
-            Ok(stat) if !stat.is_file() => return Err(format!("{name} is not a file")),
-            // It is empty, and what is written to it would be taken for the file.
-            Ok(stat) if crate::remote::reach::stands_in(&stat) => {
-                return Err(format!("{name} is on a computer that is out of reach"));
-            }
-            _ => {}
+        if !self.alone {
+            is_there(name, &file)?;
         }
         let (runs_on, access) = match &self.copies {
-            Some(copies) => copies.of(&file)?,
+            Some(copies) => copies.of(&file, self.alone)?,
             None => (file.clone(), Access::Creates),
         };
         let before = self.begins(&file);

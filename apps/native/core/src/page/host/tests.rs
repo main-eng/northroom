@@ -1091,6 +1091,72 @@ fn a_page_that_is_only_looked_at_changes_no_database() {
     assert!(!folder.exists());
 }
 
+/// Somebody who is given a widget has none of its maker's data. 8 of 11 showed them an error
+/// (2026-12-31), which their makers had no way to see.
+#[test]
+fn a_page_shown_alone_finds_what_it_is_made_of_and_nothing_it_reads() {
+    let fixture = fixture();
+    let folder = fixture.root.join("scenes");
+    for (name, says) in [
+        ("figures.csv", "a,b\n"),
+        ("own.json", "{}"),
+        ("own.js", "1;"),
+    ] {
+        fs::write(folder.join(name), says).expect("written");
+    }
+    let shown = || Host::page(&folder.join("a.html"), &fixture.resources);
+    let made = json!([
+        ["CREATE TABLE IF NOT EXISTS t (i)", []],
+        ["INSERT INTO t VALUES (7)", []]
+    ]);
+    asked(&shown(), "live.sqlite", made.clone());
+    let status = |page: &Host, name: &str| page.answer(&address_of(name), None).status;
+    let reads_data = |page: &Host| page.log_json()["readsData"].clone();
+
+    let alone = shown().alone();
+    assert_eq!(
+        [status(&alone, "a.html"), status(&alone, "own.js")],
+        [200; 2]
+    );
+    assert_eq!(reads_data(&alone), false);
+    assert_eq!(
+        [status(&alone, "figures.csv"), status(&alone, "own.json")],
+        [404; 2]
+    );
+    assert_eq!(alone.lines(Line::Missing), ["figures.csv", "own.json"]);
+    let count = json!([["SELECT count(*) FROM t", []]]);
+    let said = asked(&alone, "live.sqlite", count.clone());
+    assert!(
+        said["error"]
+            .as_str()
+            .is_some_and(|why| why.contains("no such table")),
+        "{said}"
+    );
+    // One that makes its tables as it starts has them, empty, and the person's stays as it is.
+    asked(&alone, "live.sqlite", made);
+    let rows = |page: &Host| {
+        let said = asked(page, "live.sqlite", count.clone());
+        said["results"][0]["rows"][0]["count(*)"].clone()
+    };
+    asked(
+        &alone,
+        "live.sqlite",
+        json!([["INSERT INTO t VALUES (8)", []]]),
+    );
+    assert_eq!([rows(&alone), rows(&shown())], [2, 1]);
+
+    // With its data, it is known by what it asked for that there is more to see.
+    for name in ["figures.csv", "own.json"] {
+        let with = shown().changing_nothing();
+        assert_eq!(reads_data(&with), false);
+        assert_eq!(status(&with, name), 200);
+        assert_eq!(reads_data(&with), true, "{name}");
+    }
+    let with = shown().changing_nothing();
+    assert_eq!(rows(&with), 1);
+    assert_eq!(reads_data(&with), true);
+}
+
 /// Its writer may have yet to move most of a database into the file: the file is then small, and
 /// what is beside it is not.
 #[test]
@@ -1102,14 +1168,20 @@ fn a_database_too_large_to_copy_for_a_look_is_only_read() {
     let file = fixture.root.join("scenes/grown.sqlite");
     let mut copied = Copied::new().expect("a folder");
     copied.left_bytes = 4096;
-    let (at, access) = copied.copy_of(&file).expect("asked");
+    let (at, access) = copied.copy_of(&file, false).expect("asked");
     assert_eq!((at.as_path(), access), (file.as_path(), Access::Reads));
     assert_eq!(fs::read_dir(&copied.folder).expect("listed").count(), 0);
     // It is asked once: what is read stays read, whatever room there is.
     copied.left_bytes = COPIES_MOST_BYTES;
-    assert_eq!(copied.copy_of(&file).expect("asked").1, Access::Reads);
+    assert_eq!(
+        copied.copy_of(&file, false).expect("asked").1,
+        Access::Reads
+    );
     let mut other = Copied::new().expect("a folder");
-    assert_eq!(other.copy_of(&file).expect("asked").1, Access::Creates);
+    assert_eq!(
+        other.copy_of(&file, false).expect("asked").1,
+        Access::Creates
+    );
     assert!(other.left_bytes < COPIES_MOST_BYTES);
 }
 

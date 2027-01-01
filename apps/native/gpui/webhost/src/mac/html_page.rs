@@ -115,8 +115,8 @@ impl HtmlPage {
 
     /// The page of `file` for pictures of it only: it is in no window (`UNSEEN`). Give it a size
     /// (`resize`) before it is started.
-    pub fn unseen(file: &Path) -> Self {
-        let host = core::HostCore::look(&file.to_string_lossy());
+    pub fn unseen(file: &Path, look: core::Look) -> Self {
+        let host = core::HostCore::look(&file.to_string_lossy(), look);
         Self::on(host, file, &[core::page_errors_script(), UNSEEN.to_owned()])
     }
 

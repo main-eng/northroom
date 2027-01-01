@@ -12,6 +12,7 @@ use northroom_core::page::host::ffi::{
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 /// A script's result: its text if it returned a string, `None` for any other value, or the
 /// exception message.
@@ -94,13 +95,29 @@ pub struct HtmlPage {
 
 impl HtmlPage {
     pub fn new(file: &Path) -> Self {
+        let scripts = vec![core::page_errors_script(), core::page_menu_script()];
+        Self::on(core::HostCore::page(&file.to_string_lossy()), file, scripts)
+    }
+
+    /// The page of `file` for pictures of it only (`picture`), which nobody sees or hears. Give it
+    /// a size (`resize`) before it is started.
+    pub fn unseen(file: &Path, look: core::Look) -> Self {
+        let host = core::HostCore::look(&file.to_string_lossy(), look);
+        let page = Self::on(host, file, vec![core::page_errors_script()]);
+        if let Some(setup) = page.inner.setup.borrow_mut().as_mut() {
+            setup.silent = true;
+        }
+        page
+    }
+
+    fn on(host: Arc<core::HostCore>, file: &Path, scripts: Vec<String>) -> Self {
         let folder = file.parent().map(Path::to_path_buf).unwrap_or_default();
-        let files = Files::new(core::HostCore::page(&file.to_string_lossy()));
+        let files = Files::new(host);
         // Placeholder until the showing view is laid out.
         let size = (800, 600);
         let setup = Setup {
             files: files.clone(),
-            scripts: vec![core::page_errors_script(), core::page_menu_script()],
+            scripts,
             width: size.0,
             height: size.1,
             silent: false,

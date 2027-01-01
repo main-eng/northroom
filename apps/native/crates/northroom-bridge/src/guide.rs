@@ -115,6 +115,11 @@ browser. Call it only from a press or a key.
 Save as they go, with no Save button. See_widget runs the page for real: do not fill it with
 made-up entries. Start empty, with a line that says what to do.
 
+A page that reads files or a database is shown once more with none of them, as somebody has it who
+was just given it, or who moved a file. It has to open then too: make each table with `CREATE TABLE IF
+NOT EXISTS` before you read it, take a file that is not there (`!response.ok`) as one with nothing in
+it, and say what belongs there and how to begin, not that something failed.
+
 ## When something fails
 A script's error the page does not catch shows the person a small notice on the widget, with a
 button that asks an agent to fix it. So don't hide an error in an empty `catch`: say in the widget

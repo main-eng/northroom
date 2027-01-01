@@ -28,7 +28,7 @@ pub mod picture;
 mod reader;
 pub mod run;
 
-pub use core::HostError;
+pub use core::{HostError, Look};
 pub use host::HtmlPage;
 #[cfg(not(target_os = "macos"))]
 pub use host::{Button, Drawing, Input, Modifiers};
