@@ -161,6 +161,11 @@ mod tests {
         let said = std::fs::read_to_string(said).expect("it ran in its own folder");
         let named = folder.file_name().expect("name").to_string_lossy();
         assert!(said.trim().ends_with(&*named), "{said}");
-        std::fs::remove_dir_all(&folder).expect("taken away");
+        // The program is in its folder until it has ended, a moment after it said where it is.
+        let ends = Instant::now();
+        while let Err(error) = std::fs::remove_dir_all(&folder) {
+            assert!(ends.elapsed() < Duration::from_secs(20), "{error}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
