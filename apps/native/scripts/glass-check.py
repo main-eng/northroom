@@ -171,9 +171,11 @@ def start(program, folder, changes):
     script, log = (HERE / "native-run.sh").as_posix(), (folder / "app.log").as_posix()
     subprocess.run(["sh", script, str(SECONDS), log], env=env, check=True)
     shots = [folder / f"shots/{shot}.png" for shot in ("home", "menu")]
-    if not all(shot.exists() for shot in shots):
+    missing = [shot.stem for shot in shots if not shot.exists()]
+    if missing:
         said = (folder / "app.log").read_text(encoding="utf-8", errors="replace")
-        raise SystemExit(f"glass-check: no picture of the window; the app said:\n{said}")
+        none = " and ".join(missing)
+        raise SystemExit(f"glass-check: {folder.name}: no picture of the {none}; the app said:\n{said}")
     return shots
 
 
