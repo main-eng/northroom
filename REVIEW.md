@@ -221,6 +221,9 @@ The Mac a review runs on never runs this code.
 - A press, a file or an address that is handed on and dropped: by a handler that takes only the
   kinds it knows, or an answer nobody waits for. Whoever hands it on hears what came of it, or
   it is said (1.16.0: web links went nowhere while Northroom was the default browser).
+- A folder taken as proof of what it holds. Ask for a file in it: a cache or a copy that stopped
+  keeps folders and not their files (after 1.27.0: App CI's cache emptied the Vulkan SDK, and the
+  scribe no longer linked).
 - A press lands where the thing shows, after scrolling and clipping (1.8.0).
 - A layer over the window (`popover::layer`) that fills its parent, which has no size: it is drawn
   whole and takes no press. Give it the window's size (after 1.19.0: a picture opened large let

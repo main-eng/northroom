@@ -22,13 +22,15 @@ download() {
   echo "$3  $making/$2" | sha256sum -c --quiet - || { echo "$2 is not the pinned one" >&2; exit 1; }
 }
 
-# Makes $kept/$version with <maker>, whole or not at all, unless it is there.
+# Makes $kept/$version with <maker>, whole or not at all, unless its <file> is there. The folder
+# alone says nothing: App CI's cache takes the files out of it and keeps the folders.
 make_once() {
-  [ ! -d "$kept/$version" ] || return 0
+  [ ! -f "$kept/$version/$2" ] || return 0
   making="$kept/$version.part"
   rm -rf "$making"
   mkdir -p "$making"
   "$1"
+  rm -rf "${kept:?}/$version"
   mv "$making" "$kept/$version"
 }
 
@@ -65,7 +67,7 @@ case "$(uname -s)" in
     ;;
   MINGW*|MSYS*|CYGWIN*)
     if [ -z "${VULKAN_SDK:-}" ]; then
-      make_once from_windows
+      make_once from_windows Bin/glslc.exe
       VULKAN_SDK=$(cygpath -m "$kept/$version")
     fi
     # Visual Studio brings CMake, and Ninja, which compiles a file on each of the processor's
@@ -87,7 +89,7 @@ case "$(uname -s)" in
     ;;
   *)
     if [ -z "${VULKAN_SDK:-}" ]; then
-      make_once from_linux
+      make_once from_linux bin/glslc
       VULKAN_SDK="$kept/$version"
     fi
     ;;
