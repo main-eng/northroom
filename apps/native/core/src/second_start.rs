@@ -12,6 +12,8 @@
 //!
 //! The two may be of different versions, so the line only grows, and what one end does not know it
 //! passes over.
+//!
+//! A start while the setup replaces the program on Windows opens no window either (`setup`).
 
 use crate::columns::Arrival;
 use crate::Relock;
@@ -168,10 +170,56 @@ pub enum Start {
 /// Hands what this start was given to the window this program already has open, or listens for
 /// later starts. `wake` is called, on another thread, when there is something to `take`.
 pub fn start(said: Option<&str>, wake: fn()) -> Start {
+    #[cfg(windows)]
+    if setup::is_told() {
+        return Start::HandedOver;
+    }
     let Some(program) = crate::update::package::started_from() else {
         return Start::Opens(None);
     };
     Place::of(&crate::paths::get().support, &program).start(&Handed::of(said), wake)
+}
+
+/// The setup that replaces this program (`scripts/windows/northroom.iss`). It holds an event of the
+/// system's for as long as it does, named for the folder it installs into. A start meanwhile would
+/// run from files half of one version and half of another, and keep the rest from being replaced: it
+/// sets the event and ends, and the setup opens the app once it is done. What that start was to open
+/// is not kept.
+///
+/// The setup is the next version's, so this name and what setting it means are never changed.
+#[cfg(windows)]
+mod setup {
+    use std::path::Path;
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
+
+    /// The event of a setup that installs into `folder`. Its name has no `\`, which would stand for
+    /// a folder of the system's own, and only ASCII letters made small, as Inno Setup makes them.
+    pub(super) fn event_for(folder: &Path) -> HSTRING {
+        let folder = folder.to_string_lossy().to_ascii_lowercase();
+        format!("Local\\northroom-setup-{}", folder.replace('\\', "/")).into()
+    }
+
+    /// Tells the setup that works in this program's folder that the app was started. False when
+    /// none does.
+    pub(super) fn is_told() -> bool {
+        let program = std::env::current_exe().ok();
+        let folder = program.as_deref().and_then(Path::parent);
+        folder.is_some_and(|folder| tell(&event_for(folder)))
+    }
+
+    pub(super) fn tell(event: &HSTRING) -> bool {
+        // SAFETY: opens an event by its name, sets it and lets it go.
+        unsafe {
+            let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, event) else {
+                return false;
+            };
+            let told = SetEvent(event).is_ok();
+            let _ = CloseHandle(event);
+            told
+        }
+    }
 }
 
 /// Where the starts of one program that keeps its files in one folder find each other.
@@ -473,6 +521,28 @@ mod tests {
             open = listens(next.join().expect("the next start"));
             assert!(!asked.ask(a_file(StartedBy::Person), LONG, nobody));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_start_while_the_setup_replaces_the_program_ends_and_the_setup_hears_of_it() {
+        use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+        // As `northroom.iss` names it, for a folder written in other letters.
+        let folder = Path::new(r"C:\Users\Ada\AppData\Local\Programs\Northroom Test");
+        let name = setup::event_for(folder);
+        let named = "Local\\northroom-setup-c:/users/ada/appdata/local/programs/northroom test";
+        assert_eq!(name, named);
+        assert!(!setup::tell(&name), "no setup works there");
+        // SAFETY: makes an event, asks whether it is set and lets it go.
+        unsafe {
+            let held = CreateEventW(None, true, false, &name).expect("an event");
+            assert_eq!(WaitForSingleObject(held, 0), WAIT_TIMEOUT);
+            assert!(setup::tell(&name));
+            assert_eq!(WaitForSingleObject(held, 0), WAIT_OBJECT_0);
+            CloseHandle(held).expect("let go");
+        }
+        assert!(!setup::tell(&name), "it is done");
     }
 
     /// Each has tabs, or a build, of its own.

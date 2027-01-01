@@ -33,7 +33,7 @@ use crate::remote::host::{MISSING, OLDER};
 use crate::remote::install::{self, Ssh};
 use crate::remote::logs::Copies;
 use crate::remote::pairing::Invite;
-use crate::remote::protocol::{Ask, Match, Stamp, FOLDERS, LANES, LIVE, OUTPUT, SET, TABS};
+use crate::remote::protocol::{Ask, Match, Stamp, FOLDERS, LANES, LIVE, OUTPUT, SET};
 use crate::remote::set::{At, Member, Set};
 use crate::sessions::conversation::gap::Checks;
 use crate::sessions::starts::Starts;
@@ -1999,8 +1999,8 @@ impl Inner {
                 *linked.starts.relock() = Some(starts);
                 (self.events.changed)();
             }
-            // It is among the tabs, which that computer says as well.
-            Told::Opened { .. } if linked.can(TABS) => {}
+            // It is among the tabs, which that computer said before it.
+            Told::Opened { .. } if linked.tabs.relock().are_told() => {}
             Told::Opened { path, stamp } => self.opened(linked, path, stamp),
             Told::Matches { matches } => {
                 linked.matches(matches);

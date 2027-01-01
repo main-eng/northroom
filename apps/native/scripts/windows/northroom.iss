@@ -10,6 +10,11 @@
 ; app when /RELAUNCH=1. A person who runs the setup is asked about what it would close; an update
 ; asks nobody, so it closes nothing (it ended a program that had only looked at the app's files).
 ;
+; An app started while its files are replaced would be of two versions at once, and hold on to what
+; is still to be replaced. For as long as this works it holds an event the app looks for before
+; anything else: that start sets it and ends, and the app is opened once this is done
+; (core/src/second_start.rs).
+;
 ; Windows replaces no program that runs. The sessions' keepers and their agents' bridges run from
 ; copies of their own (core/src/sessions/kept.rs) and run on through an update. A host with no
 ; window, which serves a computer that stays reachable once the app is closed, is told to stop
@@ -78,6 +83,11 @@ var
   Installed: Boolean;
   { The host with no window, once it was told to stop. }
   Stopped: String;
+  { The event an app that is started meanwhile sets, while this holds it; the folder it is for; and
+    whether one did. }
+  Replacing: Cardinal;
+  Held: String;
+  Asked: Boolean;
 
 function OpenProcess(Access: Cardinal; Inherit: Integer; Id: Cardinal): Cardinal;
   external 'OpenProcess@kernel32.dll stdcall';
@@ -85,6 +95,31 @@ function WaitForSingleObject(Handle: Cardinal; Milliseconds: Cardinal): Cardinal
   external 'WaitForSingleObject@kernel32.dll stdcall';
 function CloseHandle(Handle: Cardinal): Integer;
   external 'CloseHandle@kernel32.dll stdcall';
+function CreateEvent(Security, StaysSet, IsSet: Integer; Name: String): Cardinal;
+  external 'CreateEventW@kernel32.dll stdcall';
+
+{ From here on an app started in this folder ends at once, and is opened when this is done. }
+procedure HoldStarts(Folder: String);
+var
+  Name: String;
+begin
+  if Replacing <> 0 then
+    Exit;
+  Held := RemoveBackslashUnlessRoot(Folder);
+  Name := Lowercase(Held);
+  StringChangeEx(Name, '\', '/', True);
+  Replacing := CreateEvent(0, 1, 0, 'Local\northroom-setup-' + Name);
+end;
+
+{ The app can be started again, as the last thing before this starts it itself. }
+procedure LetStarts();
+begin
+  if Replacing = 0 then
+    Exit;
+  Asked := WaitForSingleObject(Replacing, 0) = 0;
+  CloseHandle(Replacing);
+  Replacing := 0;
+end;
 
 { Waits for the app that started the update to exit, so its files can be replaced. }
 function InitializeSetup(): Boolean;
@@ -95,6 +130,8 @@ begin
   Id := StrToIntDef(ExpandConstant('{param:WAITPID|0}'), 0);
   if Id <> 0 then
   begin
+    if ExpandConstant('{param:DIR|}') <> '' then
+      HoldStarts(ExpandConstant('{param:DIR|}'));
     Handle := OpenProcess(SYNCHRONIZE, 0, Id);
     if Handle <> 0 then
     begin
@@ -199,13 +236,17 @@ begin
   end;
 end;
 
+{ Whether this opens the app when it is done: the update was to, or it was started meanwhile. }
 function Relaunching(): Boolean;
 begin
-  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+  LetStarts();
+  Result := Asked or (ExpandConstant('{param:RELAUNCH|0}') = '1');
 end;
 
 procedure CurStepChanged(Step: TSetupStep);
 begin
+  if Step = ssInstall then
+    HoldStarts(ExpandConstant('{app}'));
   if Step = ssPostInstall then
     Installed := True;
 end;
@@ -219,7 +260,7 @@ begin
   if Installed then
     Exit;
   if Relaunching() then
-    Exec(ExpandConstant('{param:DIR}\Northroom.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code)
+    Exec(AddBackslash(Held) + 'Northroom.exe', '', '', SW_SHOWNORMAL, ewNoWait, Code)
   else if (Stopped <> '') and StaysReachable() then
     Exec(Stopped, 'stay', '', SW_HIDE, ewNoWait, Code);
 end;

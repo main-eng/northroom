@@ -167,6 +167,14 @@ impl Columns {
         self.tabs_agreed.retain(|tab| Some(&tab.shows) != gone);
     }
 
+    /// The session `id` is not on the computer whose drive this is any more: it ends here too, with
+    /// its tabs, which nobody closed. That computer closes its own when the session ended there. One
+    /// that quits lists none for a while, and has its sessions and their tabs again when it is back.
+    pub(crate) fn session_ended_there(&mut self, id: &str) {
+        self.was_not_closed(Some(&Shows::Session(id.to_owned())));
+        self.end_session(id);
+    }
+
     /// Something was done to the tabs here: the computer whose drive it is is told, and they are
     /// kept.
     pub(crate) fn tabs_changed(&mut self) {

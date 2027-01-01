@@ -1645,6 +1645,22 @@ fn signing_out_lists_the_ways_of_signing_in_again() {
 }
 
 #[test]
+fn what_is_said_while_signing_in_again_is_said_once_signed_in() {
+    let mut client = open_signed_in(several_ways());
+    let outs = client.told(&Order::SignOut);
+    client.heard(&answer(sent(&outs), json!({})));
+    let asked = client.told(&Order::SignIn("chatgpt".to_owned()));
+    let kept = client.say(words("Go on"));
+    assert!(matches!(kept.as_slice(), [Out::Keep(_)]), "{kept:?}");
+    let outs = client.heard(&answer(asked_among(&asked), json!({})));
+    let [Out::Deliver(prompt), Out::Report(working)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(prompt["params"]["sessionId"], "theirs");
+    assert_eq!(working, "activity=working");
+}
+
+#[test]
 fn a_sign_out_the_agent_refuses_or_does_not_offer_changes_nothing() {
     let mut client = open_signed_in(several_ways());
     let outs = client.told(&Order::SignOut);

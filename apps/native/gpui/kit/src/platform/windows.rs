@@ -35,6 +35,13 @@ pub fn file_system() -> northroom_core::ffi::NrFileSystem {
     }
 }
 
+/// Whether Windows is shutting down, restarting or signing the person out.
+pub fn is_shutting_down() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+    // SAFETY: asks the system for a number of its own.
+    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
+}
+
 /// Does `asks`, which asks Windows' shell for something, with COM as the shell wants it. Call it on
 /// a thread with no window. While it works, the shell gives the windows of the thread it is called
 /// on their messages, and GPUI, in the middle of the press that asked, takes none: the app ends.

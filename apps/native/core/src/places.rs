@@ -159,7 +159,7 @@ pub(crate) fn ended(key: &str, sessions: &[String]) {
             session: session.clone(),
         };
         let id = far.id();
-        with_drive(Some(key), |columns| columns.end_session(&id));
+        with_drive(Some(key), |columns| columns.session_ended_there(&id));
         let shown = crate::app().sessions.relock().remove(&id);
         if let Some(shown) = shown {
             shown.leave();

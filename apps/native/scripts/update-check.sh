@@ -17,6 +17,8 @@
 #                   and running from the same place. On Windows another program has the app's open
 #                   for a while, as a virus checker does: it is waited for, and not closed
 #   later           Download Update, Later, quit: the update installs at quit and nothing opens
+#   reopened        Windows: as later, and the app is started while the setup works. That start
+#                   ends at once, and the new version is opened when the setup is done
 #   background      no action: the first scheduled check (set to 2 s) offers the update, and the
 #                   feed request carries the rollout id
 #   current         the feed offers the running version: "You're up to date"
@@ -49,6 +51,7 @@ case "$(uname -s)" in
 esac
 all="update later background current menu tampered-zip tampered-app other-signer own-signature downgrade"
 [ "$platform" = mac ] || all="$all other-file"
+[ "$platform" != windows ] || all="$all reopened"
 cases=${*:-$all}
 # shellcheck source=update-files.sh
 . "$here/scripts/update-files.sh"
@@ -248,6 +251,27 @@ $held.Close()
 PS
   powershell.exe -NoProfile -Command "Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File \"$(cygpath -w "$scratch/hold.ps1")\" \"$(cygpath -w "$1")\" $2 \"$(cygpath -w "$3")\"'"
 }
+# Windows: once <log> is there, which the installed app writes, starts <program> as soon as a setup
+# holds starts in its folder, as a person would who goes on with their work. Writes to <file> whether
+# that one ended by itself.
+start_meanwhile() {
+  cat > "$scratch/start.ps1" <<'PS'
+param($log, $program, $file)
+while (-not (Test-Path $log)) { Start-Sleep -Milliseconds 100 }
+$folder = (Split-Path $program).ToLowerInvariant().Replace('\', '/')
+$held = $null
+$until = (Get-Date).AddSeconds(90)
+while (-not [Threading.EventWaitHandle]::TryOpenExisting("Local\northroom-setup-$folder", [ref]$held)) {
+  if ((Get-Date) -gt $until) { 'the setup held nothing' | Out-File -Encoding ascii $file; exit }
+  Start-Sleep -Milliseconds 20
+}
+$held.Close()
+$started = Start-Process $program -PassThru
+$ended = if ($started.WaitForExit(15000)) { 'ended' } else { 'stayed' }
+$ended | Out-File -Encoding ascii $file
+PS
+  powershell.exe -NoProfile -Command "Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File \"$(cygpath -w "$scratch/start.ps1")\" \"$(cygpath -w "$1")\" \"$(cygpath -w "$2")\" \"$(cygpath -w "$3")\"'"
+}
 cleanup() {
   if [ "$platform" = windows ]; then windows_end "$server"; else kill "$server" 2>/dev/null || true; fi
   [ -n "$relaunched" ] && kill "$relaunched" 2>/dev/null || true
@@ -330,6 +354,18 @@ for name in $cases; do
       [ "$(installed_version "$scratch/cases/later")" = 0.0.2 ] || ok=1
       grep -q '^update	installed	0.0.2' "$log" || ok=1
       verdict later $ok "Later, then quit: installed $(installed_version "$scratch/cases/later"), nothing opened" ;;
+    reopened)
+      [ "$platform" = windows ] || { echo "only Windows has a setup" >&2; exit 2; }
+      rm -rf "$scratch/cases/reopened" "$scratch/meanwhile.txt"
+      start_meanwhile "$scratch/cases/reopened/stderr.txt" "$(program "$scratch/cases/reopened")" "$scratch/meanwhile.txt"
+      run reopened current 20 NR_DO=update:check,update:quitwhenready NR_UPDATE_ANSWERS=0,1 NR_UPDATE_REQUIREMENT="$requirement"
+      wait_installed "$scratch/cases/reopened" 0.0.2 90
+      new=$(running_at "$(program "$scratch/cases/reopened")")
+      meanwhile=$(tr -d '\r' < "$scratch/meanwhile.txt" 2>/dev/null || true)
+      ok=0
+      [ "$(installed_version "$scratch/cases/reopened")" = 0.0.2 ] && [ -n "$new" ] && [ "$meanwhile" = ended ] || ok=1
+      [ -n "$new" ] && windows_run taskkill /PID "$new" /F >/dev/null 2>&1
+      verdict reopened $ok "started while the setup worked: $meanwhile; installed $(installed_version "$scratch/cases/reopened"); opened: process $new" ;;
     background)
       : > "$scratch/requests.txt"
       run background current 8 NR_DO=update:launched NR_UPDATE_FIRST_CHECK=2 NR_UPDATE_ANSWERS=1 NR_UPDATE_REQUIREMENT="$requirement"

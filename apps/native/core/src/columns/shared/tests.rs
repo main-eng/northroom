@@ -316,6 +316,38 @@ fn a_crash_of_either_computer_opens_and_closes_no_tab() {
 }
 
 #[test]
+fn a_session_that_computer_lists_no_more_while_it_quits_keeps_its_tab_there() {
+    let far = Elsewhere {
+        computer: KEY.to_owned(),
+        session: "s1".to_owned(),
+    };
+    let mut here = Window::new(Some(KEY));
+    let told = vec![SharedTab {
+        shows: Shows::Session(far.id()),
+        ..tab("", 5)
+    }];
+    let meets = |here: &mut Window| {
+        here.columns.list_far_session(&far, "Doors");
+        let tabs = told.clone();
+        let told = TabsTold {
+            answered: None,
+            tabs,
+        };
+        here.columns.meet_tabs(told, |_| true);
+        assert_eq!(here.shows(), "Doors");
+    };
+    meets(&mut here);
+    here.columns.session_ended_there(&far.id());
+    assert_eq!(here.shows(), "");
+    assert_eq!(here.columns.tabs_to_ask(|_| true), None, "nobody closed it");
+    // That computer is back, with its sessions. This time the person ends it, here.
+    meets(&mut here);
+    here.columns.end_session(&far.id());
+    let asked = here.columns.tabs_to_ask(|_| true);
+    assert_eq!(asked, Some((told.clone(), Vec::new())));
+}
+
+#[test]
 fn a_tab_closed_before_the_other_computer_answered_stays_closed() {
     let mut two = Two::new();
     two.here.opens("A.md", Opening::Front);
@@ -371,8 +403,14 @@ fn what_is_opened_by_a_link_in_the_drive_is_closed_by_it_too() {
             ..tab("", 0)
         });
         there.columns.take_tabs(Vec::new(), vec![link.clone()]);
-        assert_eq!(names(&there.columns.tabs_to_tell()), names(&[opens]));
-        there.columns.take_tabs(vec![link], Vec::new());
+        let told = there.columns.tabs_to_tell();
+        assert_eq!(names(&told), names(&[opens]));
+        // The other computer has it as it was told, and by the name it knows.
+        let had = SharedTab {
+            shows: link.shows,
+            ..told[0].clone()
+        };
+        there.columns.take_tabs(vec![had], Vec::new());
         assert_eq!(there.columns.tabs_to_tell(), []);
     }
 }

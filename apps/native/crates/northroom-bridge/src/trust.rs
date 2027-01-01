@@ -65,6 +65,8 @@ const ALWAYS: &str = "allow";
 const READ_MOST_BYTES: u64 = 16 * 1024 * 1024;
 /// The file the folders trusted are kept in.
 const TRUSTED: &str = "trusted";
+/// Kept as the sum of a trusted folder that had no settings. It is no file's.
+const NO_SETTINGS: &str = "";
 /// The request's id, which no agent's is: none has been started.
 const REQUEST: &str = "northroom-trust";
 const YES: &str = "trust";
@@ -112,40 +114,41 @@ impl<'a> Kept<'a> {
         }
     }
 
-    /// The sums of the settings of `folder` itself that the person trusted, here or in Claude
-    /// Code. That one keeps no more than that they trust the folder, so it is taken as it is
-    /// when this first meets it.
-    fn trusts(&self, folder: &Path) -> Vec<String> {
+    /// What is trusted, as the files that say so have it now.
+    fn read(&self) -> Yeses {
         let kept = fs::read_to_string(self.keeps_in.join(TRUSTED)).unwrap_or_default();
-        let named = folder.to_string_lossy();
-        let kept = kept
-            .lines()
-            .filter_map(|line| serde_json::from_str::<(String, String)>(line).ok());
-        let sums: Vec<String> = kept
-            .filter(|(trusted, _)| *trusted == named)
-            .map(|(_, sum)| sum)
-            .collect();
-        if !sums.is_empty() || !self.claude_trusts(&named).unwrap_or(false) {
-            return sums;
+        let lines = kept.lines();
+        let claude = self.claude.as_ref().and_then(|file| fs::read(file).ok());
+        let claude = claude.and_then(|said| serde_json::from_slice::<Value>(&said).ok());
+        Yeses {
+            here: lines
+                .filter_map(|line| serde_json::from_str(line).ok())
+                .collect(),
+            claude: claude.unwrap_or_default(),
         }
-        let sums = settings_of(folder, true).into_iter().map(|held| held.sum);
-        let sums: Vec<(PathBuf, String)> = sums.map(|sum| (folder.to_owned(), sum)).collect();
-        // Not kept, it is taken as it is the next time too.
-        let _ = self.keep(&sums);
-        sums.into_iter().map(|(_, sum)| sum).collect()
     }
 
-    fn claude_trusts(&self, folder: &str) -> Option<bool> {
-        let said = fs::read(self.claude.as_ref()?).ok()?;
-        let said: Value = serde_json::from_slice(&said).ok()?;
-        let projects = said.get("projects")?;
-        // On Windows it names a folder with either stroke.
-        let turned = || projects.get(folder.replace('\\', "/"));
-        projects
-            .get(folder)
-            .or_else(|| turned().filter(|_| cfg!(windows)))?
-            .get("hasTrustDialogAccepted")?
-            .as_bool()
+    /// The sums of the settings of `folder` itself that the person trusted, here or in Claude
+    /// Code. That one keeps no more than that they trust the folder, so it is taken as it is
+    /// when this first meets it, with no settings yet too: ones that come later are new.
+    fn trusts(&self, folder: &Path, yeses: &Yeses) -> Vec<String> {
+        let named = folder.to_string_lossy();
+        let sums: Vec<String> = yeses.sums(&named).map(str::to_owned).collect();
+        if !sums.is_empty() || !yeses.claude_trusts(&named).unwrap_or(false) {
+            return sums;
+        }
+        let held = settings_of(folder, true);
+        let mut sums: Vec<String> = held.into_iter().map(|held| held.sum).collect();
+        if sums.is_empty() {
+            sums.push(NO_SETTINGS.to_owned());
+        }
+        let met: Vec<(PathBuf, String)> = sums
+            .iter()
+            .map(|sum| (folder.to_owned(), sum.clone()))
+            .collect();
+        // Not kept, it is taken as it is the next time too.
+        let _ = self.keep(&met);
+        sums
     }
 
     /// When a folder was last trusted, here or in Claude Code: it changes as one is.
@@ -169,8 +172,9 @@ impl<'a> Kept<'a> {
             says: String::new(),
             sums: Vec::new(),
         };
+        let yeses = self.read();
         for at in folder.ancestors().filter(|at| Some(*at) != home.as_deref()) {
-            let held = self.untrusted_of(at, at == folder);
+            let held = self.untrusted_of(at, at == folder, &yeses);
             if !held.is_empty() {
                 found.add(at, held);
             }
@@ -179,12 +183,9 @@ impl<'a> Kept<'a> {
     }
 
     /// What the folder `at` itself holds (`settings_of`) that nobody has trusted as it is now.
-    fn untrusted_of(&self, at: &Path, here: bool) -> Vec<Settings> {
+    fn untrusted_of(&self, at: &Path, here: bool, yeses: &Yeses) -> Vec<Settings> {
         let mut held = settings_of(at, here);
-        if held.is_empty() {
-            return held;
-        }
-        let trusted = self.trusts(at);
+        let trusted = self.trusts(at, yeses);
         held.retain(|settings| {
             let only_lets = settings.only_lets && !trusted.is_empty();
             !only_lets && !trusted.contains(&settings.sum)
@@ -208,6 +209,32 @@ impl<'a> Kept<'a> {
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(self.keeps_in.join(TRUSTED))?;
         file.write_all(lines.as_bytes())
+    }
+}
+
+/// What the files that say what is trusted said as they were read.
+struct Yeses {
+    /// Each folder trusted here with the sum of settings it had, one pair for each.
+    here: Vec<(String, String)>,
+    /// What Claude Code keeps of its projects, among much else.
+    claude: Value,
+}
+
+impl Yeses {
+    fn sums<'a>(&'a self, folder: &'a str) -> impl Iterator<Item = &'a str> {
+        let of_it = self.here.iter().filter(move |(at, _)| at == folder);
+        of_it.map(|(_, sum)| &**sum)
+    }
+
+    fn claude_trusts(&self, folder: &str) -> Option<bool> {
+        let projects = self.claude.get("projects")?;
+        // On Windows it names a folder with either stroke.
+        let turned = || projects.get(folder.replace('\\', "/"));
+        projects
+            .get(folder)
+            .or_else(|| turned().filter(|_| cfg!(windows)))?
+            .get("hasTrustDialogAccepted")?
+            .as_bool()
     }
 }
 
@@ -626,6 +653,22 @@ mod tests {
         // Trust given there is no way round being asked when it changes.
         drive.has("home/work/.claude/settings.json", &HOOK.replace("/x", "/y"));
         assert!(drive.untrusted("home/work").is_some());
+    }
+
+    #[test]
+    fn settings_that_come_to_a_folder_trusted_in_claude_code_later_are_asked_about() {
+        for (met, asked) in [("home/work", "home/work"), ("home/work/deep", "home/work")] {
+            let drive = Drive::new();
+            drive.has("home/work/deep/a.txt", "");
+            let work = drive.at("home/work");
+            let trusted = json!({ "projects": {
+                work.to_string_lossy(): { "hasTrustDialogAccepted": true } } });
+            drive.has("home/.claude.json", &trusted.to_string());
+            assert_eq!(drive.untrusted(met), None);
+            drive.has("home/work/.claude/settings.json", HOOK);
+            drive.trust(&drive.untrusted(asked).expect("a change fetched since"));
+            assert_eq!(drive.untrusted(asked), None);
+        }
     }
 
     #[test]

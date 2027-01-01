@@ -49,6 +49,11 @@ impl Tabs {
         self.told = Some(tabs);
     }
 
+    /// Whether that computer said what its tabs are, over this link.
+    pub(super) fn are_told(&self) -> bool {
+        self.told.is_some()
+    }
+
     /// What was asked by `token` was done. False when `token` is of nothing that is asked for.
     pub(super) fn answered(&mut self, token: &str) -> bool {
         let asked = self.asked.take_if(|(asked, _)| asked == token);

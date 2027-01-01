@@ -211,9 +211,9 @@ fn install(update: &str, _: Then) -> (NrSignature, i32, String) {
 }
 
 /// Starts the checked setup silently over the install folder (Inno Setup per-user install,
-/// `scripts/windows/northroom.iss`). It waits for this app to exit, installs, and relaunches with
-/// the core's environment when asked. It closes nobody else's program: nobody would be asked. A
-/// failed start returns the system's error.
+/// `scripts/windows/northroom.iss`). It waits for this app to exit, installs, and opens the app with
+/// the core's environment when asked, or when the person started it meanwhile. It closes nobody
+/// else's program: nobody would be asked. A failed start returns the system's error.
 #[cfg(target_os = "windows")]
 fn install(update: &str, then: Then) -> (NrSignature, i32, String) {
     let found = signature(update);
@@ -231,11 +231,9 @@ fn install(update: &str, then: Then) -> (NrSignature, i32, String) {
         format!("/WAITPID={}", std::process::id()),
     ]);
     if then == Then::Relaunch {
-        setup
-            .arg("/RELAUNCH=1")
-            .env_clear()
-            .envs(update_relaunch_environment());
+        setup.arg("/RELAUNCH=1");
     }
+    setup.env_clear().envs(update_relaunch_environment());
     match setup.spawn() {
         Ok(_) => found,
         Err(error) => (NrSignature::NotReplaced, 0, error.to_string()),
@@ -294,8 +292,14 @@ fn relaunch(cx: &mut App) {
     cx.quit();
 }
 
-/// Installs an update deferred with Later as the app quits.
+/// Installs an update deferred with Later as the app quits. Not when it quits because Windows shuts
+/// down, which would end the setup halfway and leave the app in pieces: the update is offered again
+/// at the next start.
 pub fn install_on_quit() {
+    #[cfg(target_os = "windows")]
+    if kit::platform::is_shutting_down() {
+        return;
+    }
     let update = text(&nr_update_install_at_quit());
     if update.is_empty() {
         return;

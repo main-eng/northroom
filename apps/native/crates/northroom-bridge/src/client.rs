@@ -1112,7 +1112,16 @@ impl Client {
         let said = json!({ "message": sign_in::STOPPED });
         let answer = answer.map_err(|error| if stopped { &said } else { error });
         match (answer, was_for) {
-            (Ok(_), Some(SignsIn::Again)) => vec![Out::Report("activity=idle".to_owned())],
+            (Ok(_), Some(SignsIn::Again)) => {
+                // What they said while they were being signed in, if anything.
+                let said = self.next_turn();
+                let idle = || vec![Out::Report("activity=idle".to_owned())];
+                if said.is_empty() {
+                    idle()
+                } else {
+                    said
+                }
+            }
             (Ok(_), Some(SignsIn::ToSay)) => self.say_again(by_program),
             (Ok(_), Some(SignsIn::ToOpen(_))) if by_program => self.start_again(),
             (Ok(_), Some(SignsIn::ToOpen(way))) => vec![self.open(way)],

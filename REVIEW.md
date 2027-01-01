@@ -139,6 +139,11 @@ The Mac a review runs on never runs this code.
   (`northroom-scribe --features program`: run its Clippy and tests locally).
 - A feature offered on one system may add the only search result. Check for an empty list
   on the others before assuming that a first row exists.
+- What the app starts as it quits. Windows has it quit when it shuts down too, and ends what was
+  started (after 1.27.0: the setup of an update put off until then). Ask the system why first.
+- A program that can be started while its own files are replaced (after 1.27.0: the app, opened again
+  while its update went in). On a Mac and Linux one rename puts the new one in place; Windows copies
+  file by file.
 - A test that fails early on one platform hides its later asserts there. Before tagging, read
   every new test for file names, path separators and clocks (1.6.1).
 
@@ -287,7 +292,14 @@ The Mac a review runs on never runs this code.
   link (up to 1.27.0: a page an agent opened while the laptop slept had no tab there). Tell the state
   once linked, and again when it changes.
 - Something gone from a list taken for something the person took out of it (ADR-0039: a tab whose file
-  is being written anew).
+  is being written anew, and the sessions of a computer that is quitting, which lists none).
+- A file's own time taken for when it came. What is moved or unpacked into its place brings an older
+  time along (after 1.27.0: a widget's version was filed before the one it replaced, and lost).
+- Nothing found taken for nothing to keep. "It had none when we looked" is a fact of its own, or what
+  comes later passes for what was always there (after 1.27.0: settings new to a folder that Claude
+  Code trusts ran unasked).
+- What waits for something to end, and is looked at again after one of its two ends only (after
+  1.27.0: words typed while signing in were sent once signed in, but not after signing out first).
 - What another device acts on, kept only as the app quits: after a crash it is told what was true long
   before (ADR-0039: it would close every tab opened since).
 - An answer acted on that does not say how old it is (1.26.0: a computer paired again was told that

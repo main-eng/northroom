@@ -33,6 +33,8 @@ const TOGETHER: Duration = Duration::from_secs(60);
 const GONE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// The file that says whose versions a folder has.
 const OF: &str = "of";
+/// The file that is there from when the page was first found gone.
+const GONE_SINCE: &str = "gone";
 const PAGE: &str = ".html";
 const LEFT: &str = "-left";
 
@@ -74,10 +76,7 @@ pub(crate) fn shown(page: &Path) {
 /// Whether the widget at `page` can go back (`go_back`).
 pub fn has_earlier(page: &Path) -> bool {
     let _one = LOCK.relock();
-    let versions = Versions::of(&store(), page);
-    let all = versions.all();
-    let now = says(page).ok().and_then(|says| versions.find(&all, &says));
-    earlier(&all, now.unwrap_or(all.len())).is_some()
+    Versions::of(&store(), page).has_earlier()
 }
 
 /// What going back came to.
@@ -167,14 +166,27 @@ fn says(path: &Path) -> io::Result<Vec<u8>> {
     }
 }
 
-/// When the file at `path` was last written, in milliseconds since 1970. One from a time to come
-/// is from now.
-fn written(path: &Path) -> u64 {
-    let now = SystemTime::now();
-    let at = std::fs::metadata(path).and_then(|about| about.modified());
-    let at = at.map_or(now, |at| at.min(now));
+fn millis(at: SystemTime) -> u64 {
     let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
     u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// When the file at `path`, which came after one of `last`, was written, in milliseconds since 1970.
+/// A file put in another's place, as by a copy or out of a backup, keeps a time of its own, which
+/// may be from before that one or still to come: it is from now.
+fn written(path: &Path, last: Option<u64>) -> u64 {
+    let now = millis(SystemTime::now());
+    let at = std::fs::metadata(path).and_then(|about| about.modified());
+    let at = at.map_or(now, millis);
+    let is_told = at <= now && last.is_none_or(|last| at > last);
+    let at = if is_told { at } else { now };
+    at.max(last.map_or(0, |last| last.saturating_add(1)))
+}
+
+/// Whether the file at `path` was there for a moment only.
+fn is_new(path: &Path) -> bool {
+    let at = std::fs::metadata(path).and_then(|about| about.modified());
+    at.is_ok_and(|at| at.elapsed().is_ok_and(|since| since < TOGETHER))
 }
 
 /// The versions of one page.
@@ -216,6 +228,17 @@ impl<'a> Versions<'a> {
         })
     }
 
+    /// Whether there is one to go back to. What can't be kept is not written over, so a page too long
+    /// to keep has none.
+    fn has_earlier(&self) -> bool {
+        let Ok(says) = says(self.page) else {
+            return false;
+        };
+        let all = self.all();
+        let now = self.find(&all, &says).unwrap_or(all.len());
+        earlier(&all, now).is_some()
+    }
+
     /// Keeps what the page says now, and returns the version that is.
     fn see(&self) -> io::Result<usize> {
         let says = says(self.page)?;
@@ -224,8 +247,7 @@ impl<'a> Versions<'a> {
             self.settle(&all, now)?;
             return Ok(now);
         }
-        let least = all.last().map_or(0, |last| last.at + 1);
-        let at = written(self.page).max(least);
+        let at = written(self.page, all.last().map(|last| last.at));
         let version = Version { at, left: false };
         if all.is_empty() {
             let of = self.page.to_string_lossy();
@@ -250,11 +272,13 @@ impl<'a> Versions<'a> {
     }
 
     /// Takes out what the newest of `all` takes the place of: the one before it, when that was there
-    /// for a moment only, and one more where there are too many.
+    /// for a moment only, and one more where there are too many. That both were written in one moment
+    /// does not say so: a file made beside the widget may take its place weeks later.
     fn thin(&self, all: &mut Vec<Version>) -> io::Result<()> {
         let together = u64::try_from(TOGETHER.as_millis()).unwrap_or(u64::MAX);
         if let [.., _, before, newest] = all[..] {
-            if !before.left && newest.at - before.at < together {
+            let is_one_change = newest.at - before.at < together && is_new(&self.file(before));
+            if !before.left && is_one_change {
                 all.remove(all.len() - 2);
                 std::fs::remove_file(self.file(before))?;
             }
@@ -326,19 +350,24 @@ fn clock(said: &str) -> Option<String> {
     (long && said.chars().zip(LIKE.chars()).all(like)).then_some(said)
 }
 
-/// Removes the versions in `store` of each page that is gone, once the last of them is older than
-/// `gone`: a disk that is not there now comes back.
+/// Removes the versions in `store` of each page that is gone, `gone` after it was first found so: a
+/// disk that is not there now comes back.
 fn tidy(store: &Path, gone: Duration) {
     for folder in std::fs::read_dir(store).into_iter().flatten().flatten() {
         let folder = folder.path();
         let Ok(page) = std::fs::read_to_string(folder.join(OF)) else {
             continue;
         };
-        let held = std::fs::read_dir(&folder).into_iter().flatten().flatten();
-        let times = held.filter_map(|entry| entry.metadata().ok()?.modified().ok());
-        let old = times.max().and_then(|last| last.elapsed().ok());
-        if !Path::new(&page).exists() && old.is_some_and(|old| old >= gone) {
-            let _ = std::fs::remove_dir_all(&folder);
+        let since = folder.join(GONE_SINCE);
+        if Path::new(&page).exists() {
+            let _ = std::fs::remove_file(&since);
+            continue;
+        }
+        let found = std::fs::metadata(&since).and_then(|about| about.modified());
+        match found.map(|at| at.elapsed().unwrap_or_default()) {
+            Ok(past) if past >= gone => drop(std::fs::remove_dir_all(&folder)),
+            Ok(_) => {}
+            Err(_) => drop(write_private(&since, b"")),
         }
     }
 }
@@ -451,8 +480,11 @@ mod tests {
         fs::write(&it.page, "b").expect("written");
         assert_eq!(it.back(None).as_deref(), Ok("a"));
         assert_eq!(it.kept(), ["a", "b"]);
-        // One that can't be kept is not written over.
+        // One that can't be kept is not written over, and no way back is offered.
+        it.shows("c", DAY + 60 * MINUTE);
+        assert!(it.versions().has_earlier());
         fs::write(&it.page, vec![b'x'; 2 << 20]).expect("written");
+        assert!(!it.versions().has_earlier());
         assert!(it.back(None).is_err());
         assert_eq!(fs::metadata(&it.page).expect("there").len(), 2 << 20);
     }
@@ -470,6 +502,26 @@ mod tests {
         it.shows("a", DAY);
         it.shows("b", DAY + 1);
         assert_eq!(it.kept(), ["a", "b"]);
+    }
+
+    /// A copy, a backup and a file moved into place each keep the time they were written at.
+    #[test]
+    fn a_file_put_in_a_widget_s_place_with_a_time_of_its_own_loses_nothing() {
+        // From before what it takes the place of, and from the same minute, both of it weeks ago.
+        for before_or_after in [DAY - 60 * MINUTE, DAY + 30 * MINUTE + MINUTE / 2] {
+            let it = Kept::new();
+            it.shows("a", DAY);
+            it.shows("b", DAY + 30 * MINUTE);
+            let versions = it.versions();
+            let b = versions.file(versions.all()[1]);
+            let file = fs::File::options().write(true).open(b).expect("b");
+            let weeks_ago = UNIX_EPOCH + Duration::from_millis(DAY);
+            file.set_modified(weeks_ago).expect("dated");
+            drop(file);
+            it.shows("c", before_or_after);
+            assert_eq!(it.kept(), ["a", "b", "c"]);
+            assert_eq!(it.back(None).as_deref(), Ok("b"));
+        }
     }
 
     #[test]
@@ -501,8 +553,19 @@ mod tests {
         let folder = it.versions().folder;
         tidy(&it.store, Duration::ZERO);
         assert!(folder.exists(), "its page is there");
+        // Found gone for the first time, however old its versions are: from now on it counts.
+        for _ in 0..2 {
+            fs::remove_file(&it.page).expect("removed");
+            tidy(&it.store, Duration::ZERO);
+            assert!(folder.exists());
+            // The disk it is on comes back.
+            fs::write(&it.page, "a").expect("there again");
+            tidy(&it.store, Duration::ZERO);
+        }
         fs::remove_file(&it.page).expect("removed");
-        tidy(&it.store, GONE);
+        for _ in 0..2 {
+            tidy(&it.store, GONE);
+        }
         assert!(folder.exists());
         tidy(&it.store, Duration::ZERO);
         assert!(!folder.exists());
