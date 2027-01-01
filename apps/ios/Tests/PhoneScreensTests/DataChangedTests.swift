@@ -90,3 +90,36 @@ struct DataChangedTests {
         #expect(heard == #"["inner","tab","top","words"]"#)
     }
 }
+
+/// What the computer's first script (`page-errors.js`) tells the app of a page's errors, in WebKit,
+/// which draws pages on a Mac, on Linux and on a phone.
+@MainActor
+struct PageErrorsTests {
+    /// Before, an error made in a script of the computer's, as a database's refusal is
+    /// (`page-data.js`), came as "Script error." and nothing else, so an agent asked to put the
+    /// page right was not told what was wrong.
+    @Test func anErrorAPageHandsOnKeepsItsWords() async throws {
+        let errors = DataChangedTests.script("page-errors.js")
+        try #require(!errors.isEmpty, "the computer's scripts are beside this repository's phone app")
+        let bridge =
+            "window.__nrPost = function (message) { window.webkit.messageHandlers.nr.postMessage(JSON.stringify(message)); };"
+        let refuses = "window.refusal = function () { return new Error('no such table: tasks'); };"
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let served = Pages(["index.html": "<!doctype html><script>reportError(window.refusal());</script>"])
+        configuration.setURLSchemeHandler(served, forURLScheme: "nr")
+        configuration.userContentController.add(served, name: "nr")
+        for script in [bridge, errors, refuses] {
+            configuration.userContentController.addUserScript(
+                WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        }
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 600), configuration: configuration)
+        view.load(URLRequest(url: URL(string: "nr://files/index.html")!))
+        // The first thing posted is that the page begins.
+        let until = Date().addingTimeInterval(20)
+        while served.said?.contains(#""type":"error""#) != true, Date() < until {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(served.said?.contains("no such table: tasks") == true, "\(served.said ?? "nothing was said")")
+    }
+}

@@ -45,6 +45,22 @@
     post(message);
   }
 
+  // WebKit blanks an error made in a script that is not the page's, as `page-data.js` makes a
+  // database's refusal: its event says "Script error." and holds no error. What a page hands on is
+  // kept here for that event, which comes before reportError returns.
+  var handed = null;
+  var report = window.reportError;
+  if (report) {
+    window.reportError = function (error) {
+      handed = error;
+      try {
+        return report.apply(window, arguments);
+      } finally {
+        handed = null;
+      }
+    };
+  }
+
   if (window === window.top) post({ type: "begins" });
   addEventListener("pointerdown", press, true);
   addEventListener("keydown", press, true);
@@ -53,6 +69,7 @@
     function (e) {
       // A picture, script or stylesheet that did not load has no message.
       if (!e.message) return post({ type: "error", text: "a file did not load" });
+      if (handed && !e.error) return wrong(String(handed), handed);
       var place = e.filename ? " (" + e.filename + ":" + e.lineno + ")" : "";
       wrong(String(e.message) + place, e.error);
     },
