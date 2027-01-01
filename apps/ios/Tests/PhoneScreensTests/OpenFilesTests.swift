@@ -162,10 +162,13 @@
             #expect(await until(phone.paged[Self.plan] == .pages(width: 600, height: 800, count: 1)))
             // An agent wrote both anew, so the computer knows them by other names once it starts again.
             await phone.rest()
+            await computer.forgetAsked()
             await computer.write("the agent's work", to: Self.notes)
             await computer.write("%PDF 2", to: Self.plan)
             await phone.wake()
             #expect(await until(editor(in: text)?.string == "the agent's work"))
+            // Both are read anew by the names they had, which on a busy machine can be a while apart.
+            #expect(await until(await computer.asked.contains("pages p1")))
             await computer.forgetAsked()
             try await Task.sleep(for: .seconds(1.1))
             await computer.startAgain()
