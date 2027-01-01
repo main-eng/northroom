@@ -431,7 +431,9 @@ impl Engine {
 
     pub fn resize(&self, width: u32, height: u32) {
         self.view.set_size_request(width as i32, height as i32);
-        self.window.resize(width as i32, height as i32);
+        // An offscreen window is as large as its view asks for and never smaller than its default,
+        // which `resize` leaves as it was: a page would only ever grow.
+        self.window.set_default_size(width as i32, height as i32);
     }
 
     /// Forwards user input to the view as the GDK events GTK would deliver.
