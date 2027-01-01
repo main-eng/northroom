@@ -32,6 +32,12 @@ without it, and the kind gets a line here.
   cloned repository is a stranger's (after 1.18.0: `npx` ran the shell its `.npmrc` named).
 - An agent started in a folder nobody was asked about. The settings there run programs before a
   word is said (after 1.18.0: Claude and Codex, through their adapters). `trust.rs` asks first.
+- A yes kept by the name or the path of what it was given for. What is there changes later and runs
+  unasked: keep a sum of what was shown (after 1.27.0: a fetched change added a hook to a trusted
+  folder).
+- A list fetched from somewhere that says what to run. Unless it is signed it says which version and
+  nothing else; where a program comes from, and what it is started with, is written in the app. Its
+  sum beside its address proves nothing (after 1.27.0: the registry of agents).
 - A safeguard the decisions promise that one platform lacks. Run its check on all three (after
   1.18.0: the Mac took an older version as an update).
 

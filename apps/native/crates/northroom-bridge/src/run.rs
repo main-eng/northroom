@@ -391,9 +391,10 @@ const LOOKS_AGAIN: Duration = Duration::from_secs(1);
 
 /// Asks the person whether they trust the conversation's folder, when it has settings that an
 /// agent would take up and nobody has trusted them (`trust`), and waits for the answer: nothing
-/// is started in it before. One given in another conversation in the folder answers it too. What
-/// the person orders meanwhile, which is for the agent. `None` when the app has gone; an error
-/// when the folder is not trusted.
+/// is started in it before. One given in another conversation in the folder answers it too, and
+/// settings that changed while the question stood are asked about in turn. What the person orders
+/// meanwhile, which is for the agent. `None` when the app has gone; an error when the folder is
+/// not trusted.
 fn trusted(
     conversation: &mut Conversation,
     keeps_in: &Path,
@@ -402,30 +403,32 @@ fn trusted(
     let home = std::env::home_dir();
     let kept = trust::Kept::new(keeps_in, home.as_deref());
     let mut meanwhile = Vec::new();
-    let seen = kept.changed();
-    let Some(asked) = kept.untrusted(&conversation.folder) else {
-        return Ok(Some(meanwhile));
-    };
-    let log = &mut conversation.log;
-    log.got(&asked.request());
-    tty::report(&format!("allow={};", client::on_a_line(&asked.title())));
-    tty::report("activity=needs-you");
-    let folder = &conversation.folder;
-    let Some(answer) = whether_trusted(&kept, (folder, seen), happened, &mut meanwhile) else {
-        return Ok(None);
-    };
-    log.sent(&trust::answer(answer != Trusted::Not));
-    match answer {
-        Trusted::Not => return Err(NOT_TRUSTED.to_owned()),
-        Trusted::Here => {
-            if let Err(why) = kept.trust(&asked) {
-                log.note(&json!({ "not-carried": why.to_string() }));
-            }
+    loop {
+        let seen = kept.changed();
+        let Some(asked) = kept.untrusted(&conversation.folder) else {
+            return Ok(Some(meanwhile));
+        };
+        let log = &mut conversation.log;
+        log.got(&asked.request());
+        tty::report(&format!("allow={};", client::on_a_line(&asked.title())));
+        tty::report("activity=needs-you");
+        let folder = &conversation.folder;
+        let Some(answer) = whether_trusted(&kept, (folder, seen), happened, &mut meanwhile) else {
+            return Ok(None);
+        };
+        log.sent(&trust::answer(answer != Trusted::Not));
+        if answer == Trusted::Not {
+            return Err(NOT_TRUSTED.to_owned());
         }
-        Trusted::Elsewhere => {}
+        tty::report("activity=idle");
+        if let Err(why) = (answer == Trusted::Here)
+            .then(|| kept.trust(&asked))
+            .transpose()
+        {
+            log.note(&json!({ "not-carried": why.to_string() }));
+            return Ok(Some(meanwhile));
+        }
     }
-    tty::report("activity=idle");
-    Ok(Some(meanwhile))
 }
 
 const NOT_TRUSTED: &str = "The agent was not started: this folder is not trusted.";

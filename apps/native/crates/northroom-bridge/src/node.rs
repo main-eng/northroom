@@ -72,7 +72,6 @@ pub(crate) fn listed(platform: Option<&str>) -> Option<Listed> {
             command: format!("{folder}/{runner}"),
         },
         arguments: Vec::new(),
-        environment: Vec::new(),
     })
 }
 

@@ -1,5 +1,5 @@
-//! Starting an agent the way the registry says: its own program, downloaded once and checked
-//! against the sum the registry gives, or its package, fetched and run by Node's or Python's
+//! Starting an agent at the version the registry says: its own program, downloaded once and
+//! checked against the sum the registry gives, or its package, fetched and run by Node's
 //! runner. The agent is a child of the bridge and speaks the protocol on its standard input
 //! and output; what it logs goes to the session's terminal. Which version of it is started,
 //! and when another is fetched, is `ready`'s to say.
@@ -14,6 +14,7 @@ use crate::client::Runs;
 use crate::node;
 use crate::programs::{of_the_system, on_path, on_path_whole};
 use crate::registry::{self, How, Listed};
+use crate::settled;
 use crate::voice;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -104,7 +105,7 @@ const STALLED_UNDER: &str = "1000";
 /// Downloads `address` to `file` with `curl`, giving up after `patience` seconds when given,
 /// else once nothing has come for a while: a network that went away is not waited on for
 /// ever.
-fn fetch(address: &str, file: &Path, patience: Option<&str>) -> Result<(), String> {
+pub(crate) fn fetch(address: &str, file: &Path, patience: Option<&str>) -> Result<(), String> {
     if !address.starts_with("https://") {
         return Err(format!("{address} is not an https address"));
     }
@@ -268,13 +269,11 @@ fn account_said(said: &[u8]) -> Option<bool> {
 /// environment the agent runs in (`surround`).
 fn command(listed: &Listed, keeps_in: &Path, folder: &Path) -> Result<Command, String> {
     let mut command = match &listed.how {
-        How::Package { runner, package } => {
-            let mut command = runner_of(runner, &listed.name, keeps_in)?;
+        How::Package(package) => {
+            let mut command = runner_of(&listed.name, keeps_in)?;
             command.current_dir(no_project(&listed.name, keeps_in)?);
-            if *runner == node::RUNNER {
-                back_in(&mut command, folder);
-            }
-            command.arg(package);
+            back_in(&mut command, folder);
+            command.arg(format!("{package}@{}", listed.version));
             command
         }
         How::Program { .. } => {
@@ -289,10 +288,9 @@ fn command(listed: &Listed, keeps_in: &Path, folder: &Path) -> Result<Command, S
 }
 
 /// Gives `command`, which starts the agent `listed`, the environment the agent runs in: the
-/// bridge's own, with what the registry lists for it, without what would have it report to
-/// the terminal itself but what it leaves running, and for Claude with the person's own Claude Code named.
+/// bridge's own, without what would have it report to the terminal itself but what it leaves
+/// running, and for Claude with the person's own Claude Code named.
 fn surround(command: &mut Command, listed: &Listed) {
-    command.envs(listed.environment.iter().cloned());
     command.env_remove(REPORTS_TO_TERMINAL);
     command.env(REPORTS_JOBS, "1");
     if listed.id == CLAUDE_AGENT && std::env::var_os(CLAUDE_VARIABLE).is_none() {
@@ -300,30 +298,55 @@ fn surround(command: &mut Command, listed: &Listed) {
     }
 }
 
-/// Whether `runner` is there to run a package: on the `PATH`, or the app's own in `keeps_in`.
-pub(crate) fn has_runner(runner: &str, keeps_in: &Path) -> bool {
-    on_path(runner).is_some() || (runner == node::RUNNER && node::runner(keeps_in).is_some())
+/// Whether Node's runner is there to run a package: on the `PATH`, or the app's own in
+/// `keeps_in`.
+pub(crate) fn has_runner(keeps_in: &Path) -> bool {
+    on_path(node::RUNNER).is_some() || node::runner(keeps_in).is_some()
 }
 
 /// The folder in `keeps_in` that packages are run from, which holds nothing but what tells npm it
-/// is a project of its own.
+/// is a project of its own, and the settings it has there.
 const NO_PROJECT: &str = "no-project";
 const PROJECT_FILE: (&str, &str) = ("package.json", "{\"private\":true}\n");
+const SETTINGS_FILE: &str = ".npmrc";
 
 /// The folder a package of the agent called `name` is run from. Its runner takes the folder it is
 /// started in for its project. It reads that one's settings (`.npmrc`) and its copies of
 /// packages, and puts its programs before the person's on the agent's `PATH`: a session's folder,
 /// got from someone else, could name a registry of its own there, or hold a changed `node`, which
 /// would run before anything was asked.
+///
+/// The settings there have npm take nothing, for the package and for all that one needs, that has
+/// not been out long enough (`settled`). They are no part of what the agent runs in, whose own
+/// npm takes what the person asks it for.
 fn no_project(name: &str, keeps_in: &Path) -> Result<PathBuf, String> {
     let at = keeps_in.join(NO_PROJECT);
     let (file, says) = PROJECT_FILE;
-    let made = fs::create_dir_all(&at).and_then(|()| match at.join(file).exists() {
-        true => Ok(()),
-        false => fs::write(at.join(file), says),
-    });
+    let made = fs::create_dir_all(&at)
+        .and_then(|()| match at.join(file).exists() {
+            true => Ok(()),
+            false => fs::write(at.join(file), says),
+        })
+        .and_then(|()| {
+            let settings = at.join(SETTINGS_FILE);
+            let before = format!("before={}\n", settled::before(SystemTime::now()));
+            // Another bridge may be writing it, or npm reading it: the one there is as good.
+            put_whole(&settings, &before).or_else(|error| match settings.exists() {
+                true => Ok(()),
+                false => Err(error),
+            })
+        });
     made.map_err(|error| format!("{name} could not be started: {error}."))?;
     Ok(at)
+}
+
+/// Writes `says` as `file`, put in place whole: who reads it meanwhile reads all of it or what
+/// was there before.
+pub(crate) fn put_whole(file: &Path, says: &str) -> std::io::Result<()> {
+    let mut apart = file.as_os_str().to_owned();
+    apart.push(format!(".{}", std::process::id()));
+    let written = fs::write(&apart, says).and_then(|()| fs::rename(&apart, file));
+    written.inspect_err(|_| drop(fs::remove_file(&apart)))
 }
 
 /// Names the session's folder to this program, run as the shell npm starts programs through.
@@ -380,27 +403,24 @@ pub fn as_npm_shell(arguments: &[String]) -> Option<std::io::Error> {
     Some(shell.args(rest).exec())
 }
 
-/// The command that has `runner` fetch and run the package named after it: the person's own, else
-/// for a Node package the app's in `keeps_in` (`node`).
-fn runner_of(runner: &str, name: &str, keeps_in: &Path) -> Result<Command, String> {
-    let is_node = runner == node::RUNNER;
-    let mut command = if let Some(program) = on_path(runner) {
+/// The command that has Node's runner fetch and run the package named after it: the person's own
+/// runner, else the app's in `keeps_in` (`node`).
+fn runner_of(name: &str, keeps_in: &Path) -> Result<Command, String> {
+    let mut command = if let Some(program) = on_path(node::RUNNER) {
         node::running(program)
-    } else if let Some(program) = is_node.then(|| node::runner(keeps_in)).flatten() {
+    } else if let Some(program) = node::runner(keeps_in) {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let path = node::search_path(&program, &path);
         let mut command = node::running(program);
         command.env("PATH", path);
         command
     } else {
-        let needs = if is_node { "Node.js" } else { "uv" };
         return Err(format!(
-            "{name} needs {needs}: `{runner}` was not found. Install {needs}, then start the session again."
+            "{name} needs Node.js: `{}` was not found. Install Node.js, then start the session again.",
+            node::RUNNER
         ));
     };
-    if is_node {
-        command.arg("--yes");
-    }
+    command.arg("--yes");
     Ok(command)
 }
 
@@ -653,15 +673,8 @@ mod tests {
             id: "an-agent".to_owned(),
             name: "An Agent".to_owned(),
             version: "1.0.0".to_owned(),
-            how: How::Package {
-                runner: "npx",
-                package: "an-agent".to_owned(),
-            },
+            how: How::Package("an-agent"),
             arguments: Vec::new(),
-            environment: vec![
-                ("ITS_OWN".to_owned(), "kept".to_owned()),
-                (REPORTS_TO_TERMINAL.to_owned(), "1".to_owned()),
-            ],
         };
         let mut command = Command::new("true");
         surround(&mut command, &listed);
@@ -670,10 +683,6 @@ mod tests {
         assert!(set.contains(&(name(REPORTS_TO_TERMINAL), None)), "{set:?}");
         assert!(
             set.contains(&(name(REPORTS_JOBS), Some(name("1")))),
-            "{set:?}"
-        );
-        assert!(
-            set.contains(&(name("ITS_OWN"), Some(name("kept")))),
             "{set:?}"
         );
     }
@@ -834,11 +843,22 @@ mod tests {
     }
 
     #[test]
-    fn a_package_needs_its_runner() {
+    fn npm_fetches_nothing_for_an_agent_that_came_out_in_the_last_two_days() {
         let folder = tempfile::tempdir().expect("folder");
-        let said = runner_of("no-such-runner-here", "Some Agent", folder.path());
-        let said = said.expect_err("no runner");
-        assert!(said.starts_with("Some Agent needs uv"), "{said}");
-        assert!(!has_runner("no-such-runner-here", folder.path()));
+        let at = no_project("An Agent", folder.path()).expect("made");
+        let settings = at.join(SETTINGS_FILE);
+        let says = || fs::read_to_string(&settings).expect("its settings");
+        let before = says();
+        let day = settled::before(SystemTime::now());
+        assert!(
+            before.starts_with(&format!("before={}T", &day[..10])),
+            "{before}"
+        );
+        // The time goes on with every start: the version one starts may have come out since.
+        fs::write(&settings, "before=2020-01-01T00:00:00.000Z\n").expect("written");
+        no_project("An Agent", folder.path()).expect("there");
+        assert!(says() >= before, "{}", says());
+        let held = fs::read_dir(&at).expect("the folder").flatten();
+        assert_eq!(held.count(), 2, "nothing is left beside them");
     }
 }

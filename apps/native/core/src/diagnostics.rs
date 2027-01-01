@@ -29,20 +29,7 @@ impl Level {
     }
 }
 
-/// A UTC time as the log writes it: `2026-11-12T09:30:05.123Z`.
-pub fn iso_time(millis_since_1970: u64) -> String {
-    let seconds = millis_since_1970 / 1000;
-    let days = (seconds / 86_400) as i64;
-    let of_day = seconds % 86_400;
-    let (year, month, day) = crate::calendar::civil_from_days(days);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-        of_day / 3600,
-        of_day % 3600 / 60,
-        of_day % 60,
-        millis_since_1970 % 1000
-    )
-}
+pub use crate::calendar::iso_time;
 
 /// One log line, including its line break.
 pub fn format_line(millis_since_1970: u64, level: Level, pid: u32, message: &str) -> String {

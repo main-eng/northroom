@@ -306,7 +306,10 @@ fn says_account() -> i32 {
 }
 
 fn main() {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    // What it is listed to be started with comes first, as it does for the agents it goes by.
+    let listed = |argument: &String| matches!(argument.as_str(), "--acp" | "acp");
+    let arguments = std::env::args().skip(1).skip_while(listed);
+    let arguments: Vec<String> = arguments.collect();
     if arguments == [SIGNS_IN_BY, "auth", "status"] {
         std::process::exit(says_account());
     }

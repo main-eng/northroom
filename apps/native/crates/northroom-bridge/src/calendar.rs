@@ -1,8 +1,23 @@
 //! Converts between days since 1970-01-01 and Gregorian dates, for any year, using Howard
-//! Hinnant's `civil_from_days` and `days_from_civil`.
+//! Hinnant's `civil_from_days` and `days_from_civil`. The app's core goes by these too.
+
+/// A UTC time as a log writes it: `2026-11-12T09:30:05.123Z`. Of two, the later is the greater.
+pub fn iso_time(millis_since_1970: u64) -> String {
+    let seconds = millis_since_1970 / 1000;
+    let days = (seconds / 86_400) as i64;
+    let of_day = seconds % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        of_day / 3600,
+        of_day % 3600 / 60,
+        of_day % 60,
+        millis_since_1970 % 1000
+    )
+}
 
 /// The date `days` after 1970-01-01 (negative is before), as year, month (1 = January) and day.
-pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
+pub fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let shifted = days + 719_468;
     let era = shifted.div_euclid(146_097);
     let day_of_era = shifted.rem_euclid(146_097);
@@ -20,7 +35,7 @@ pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
 }
 
 /// Days from 1970-01-01 to a date (negative before it). `month` is 1 for January.
-pub(crate) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+pub fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let shifted = if month <= 2 { year - 1 } else { year };
     let era = shifted.div_euclid(400);
     let year_of_era = shifted.rem_euclid(400);

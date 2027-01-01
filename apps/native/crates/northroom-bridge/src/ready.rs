@@ -7,11 +7,12 @@
 //! started it may list another. So what the registry listed is kept beside each program
 //! (`LISTING`), and an older version is started as it was listed.
 //!
-//! An agent that comes as a package is fetched by its runner, which this has no say in. Where
-//! there is no runner for a Node package, the app's own is what is fetched first (`node`).
+//! An agent that comes as a package is fetched by its runner as it starts, at the version
+//! `settled` has chosen. Where there is no runner, the app's own is what is fetched first
+//! (`node`).
 
 use crate::registry::{self, How, Listed};
-use crate::{node, start, tidy};
+use crate::{node, settled, start, tidy};
 use serde_json::{json, Value};
 use std::fs::{self, File, TryLockError};
 use std::io;
@@ -26,6 +27,9 @@ const LISTING: &str = "northroom-listing.json";
 const UPDATING: &str = ".updating";
 /// What follows a program's id in the name of the file there that the bridge fetching it holds.
 const GETTING: &str = ".getting";
+/// What the log says of an agent that is not brought up to date with what the registry lists.
+const ELSEWHERE: &str = "The registry lists it from somewhere else, or started another way, than \
+    this version of Northroom knows.";
 
 /// The agent `agent` as a session starts it now, its program in `keeps_in`: at the version the
 /// registry kept there lists, else at the newest one that is there. With neither, the listed
@@ -67,6 +71,7 @@ fn started_by(
     note: impl FnMut(Value),
 ) -> Result<Listed, String> {
     let listed = registry::listed(registry, agent, registry::platform());
+    let listed = listed.map(|listed| settled::started(listed, keeps_in));
     if let Some(listed) = &listed {
         if is_here(listed, keeps_in)? {
             keep_listing(listed, registry, keeps_in);
@@ -76,8 +81,9 @@ fn started_by(
     if let Some(older) = newest_here(agent, keeps_in) {
         return Ok(older);
     }
-    let listed =
-        listed.ok_or_else(|| format!("The agent {agent} is not one that can be started here."))?;
+    let listed = listed.ok_or_else(|| {
+        format!("The agent {agent} is not one that can be started here. A newer Northroom may.")
+    })?;
     get(&listed, registry, keeps_in, note)?;
     Ok(listed)
 }
@@ -100,9 +106,15 @@ fn brought_up_to_date(agent: &str, keeps_in: &Path, note: impl FnMut(Value)) -> 
         Some(fresh) => fresh,
         None => start::fetched_registry(keeps_in)?,
     };
-    match registry::listed(&registry, agent, registry::platform()) {
-        Some(listed) if !is_here(&listed, keeps_in)? => get(&listed, &registry, keeps_in, note),
-        _ => Ok(()),
+    if let Some(listed) = registry::listed(&registry, agent, registry::platform()) {
+        if !is_here(&listed, keeps_in)? {
+            get(&listed, &registry, keeps_in, note)?;
+        }
+        settled::settle(&listed, keeps_in)?;
+    }
+    match registry::is_from_elsewhere(&registry, agent, registry::platform()) {
+        true => Err(ELSEWHERE.to_owned()),
+        false => Ok(()),
     }
 }
 
@@ -151,18 +163,18 @@ fn in_turn(id: &str, keeps_in: &Path) -> Result<Option<File>, String> {
 /// is not there.
 fn is_here(listed: &Listed, keeps_in: &Path) -> Result<bool, String> {
     match listed.how {
-        How::Package { .. } => Ok(fetches(listed, keeps_in).is_none()),
+        How::Package(_) => Ok(fetches(listed, keeps_in).is_none()),
         How::Program { .. } => Ok(start::place(listed, keeps_in)?.program.is_file()),
     }
 }
 
-/// The program that is fetched for `listed` to be started: its own, or for a Node package with
-/// no runner here the app's Node. `None` for a package that needs nothing this can fetch.
+/// The program that is fetched for `listed` to be started: its own, or for a package with no
+/// runner here the app's Node. `None` for a package that needs nothing this can fetch.
 pub(crate) fn fetches(listed: &Listed, keeps_in: &Path) -> Option<Listed> {
     match listed.how {
         How::Program { .. } => Some(listed.clone()),
-        How::Package { runner, .. } => {
-            let lacks = runner == node::RUNNER && !start::has_runner(runner, keeps_in);
+        How::Package(_) => {
+            let lacks = !start::has_runner(keeps_in);
             lacks.then(|| node::listed(registry::platform()))?
         }
     }
@@ -258,19 +270,20 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    fn registry(version: &str, argument: &str) -> Value {
+    /// A registry whose agent of `version` the app's tests know, and no address of which answers.
+    fn registry(version: &str) -> Value {
         let platform = registry::platform().expect("a platform the registry lists");
         json!({ "agents": [
             { "id": "other", "name": "Other", "version": "9", "distribution": {} },
             { "id": "an-agent", "name": "An Agent", "version": version,
               "distribution": { "binary": { platform: {
-                "archive": "http://nowhere.invalid/agent.zip", "cmd": "./agent",
-                "sha256": "00", "args": [argument] } } } },
+                "archive": format!("https://127.0.0.1:9/{version}.zip"), "cmd": "./agent",
+                "sha256": "00", "args": ["--its-own"] } } } },
         ] })
     }
 
-    fn list(keeps_in: &Path, version: &str, argument: &str) {
-        let registry = registry(version, argument).to_string();
+    fn list(keeps_in: &Path, version: &str) {
+        let registry = registry(version).to_string();
         fs::write(keeps_in.join("registry.json"), registry).expect("registry");
     }
 
@@ -279,6 +292,13 @@ mod tests {
         fs::create_dir_all(&home).expect("folder");
         fs::write(home.join("agent"), "").expect("program");
         home
+    }
+
+    fn archive(listed: &Listed) -> &str {
+        match &listed.how {
+            How::Program { archive, .. } => archive,
+            How::Package(package) => package,
+        }
     }
 
     /// What `ready` starts, and what it noted.
@@ -292,20 +312,20 @@ mod tests {
     fn an_update_is_not_waited_for_and_the_older_version_starts_as_it_was_listed() {
         let folder = tempfile::tempdir().expect("folder");
         let keeps_in = folder.path();
-        list(keeps_in, "1.0.0", "--first");
+        list(keeps_in, "1.0.0");
         put(keeps_in, "1.0.0");
         assert_eq!(started(keeps_in).0.expect("first").version, "1.0.0");
         // The registry lists another, which is not here: nothing is fetched first.
-        list(keeps_in, "2.0.0", "--second");
+        list(keeps_in, "2.0.0");
         let (older, notes) = started(keeps_in);
         let older = older.expect("older");
         assert_eq!((older.version.as_str(), &notes[..]), ("1.0.0", &[][..]));
-        assert_eq!(older.arguments, ["--first"]);
+        assert_eq!(archive(&older), "https://127.0.0.1:9/1.0.0.zip");
         // Once it is here, it is the one started.
         put(keeps_in, "2.0.0");
         let newer = started(keeps_in).0.expect("newer");
         assert_eq!(newer.version, "2.0.0");
-        assert_eq!(newer.arguments, ["--second"]);
+        assert_eq!(archive(&newer), "https://127.0.0.1:9/2.0.0.zip");
         // Of the two that are here, the one that came last goes on being it.
         let first = File::options()
             .write(true)
@@ -313,7 +333,7 @@ mod tests {
             .expect("listing");
         let before = SystemTime::now() - Duration::from_secs(60);
         first.set_modified(before).expect("made older");
-        list(keeps_in, "3.0.0", "--third");
+        list(keeps_in, "3.0.0");
         assert_eq!(started(keeps_in).0.expect("newest").version, "2.0.0");
     }
 
@@ -321,19 +341,19 @@ mod tests {
     fn with_no_version_that_can_be_started_the_listed_one_is_fetched_first() {
         let folder = tempfile::tempdir().expect("folder");
         let keeps_in = folder.path();
-        list(keeps_in, "2.0.0", "--second");
+        list(keeps_in, "2.0.0");
         // One with nothing kept of how it is started, one without its program, and one that
         // is still being unpacked.
         put(keeps_in, "0.9.0");
         for (name, version) in [("1.0.0", "1.0.0"), ("1.1.0.fetching-7", "1.1.0")] {
             let home = put(keeps_in, name);
-            let listing = registry(version, "--it").to_string();
+            let listing = registry(version).to_string();
             fs::write(home.join(LISTING), listing).expect("listing");
         }
         fs::remove_file(keeps_in.join("programs/an-agent/1.0.0/agent")).expect("removed");
         let (listed, notes) = started(keeps_in);
-        // The address given is not one that is fetched from.
-        assert!(listed.expect_err("not fetched").contains("not an https"));
+        let why = listed.expect_err("nothing is there to fetch");
+        assert!(why.contains("could not be fetched"), "{why}");
         assert_eq!(notes[0], json!({ "fetching": "An Agent" }));
     }
 
@@ -344,7 +364,7 @@ mod tests {
         let started = || ready_by("an-agent", folder.path(), fetched, |_| ());
         assert_eq!(started().err().as_deref(), Some("no network"));
         let home = put(folder.path(), "1.0.0");
-        let listing = registry("1.0.0", "--it").to_string();
+        let listing = registry("1.0.0").to_string();
         fs::write(home.join(LISTING), listing).expect("listing");
         assert_eq!(started().expect("started").version, "1.0.0");
     }
@@ -374,7 +394,7 @@ mod tests {
         let times = std::cell::Cell::new(0);
         let fetched = || {
             times.set(times.get() + 1);
-            Ok(registry("2.0.0", "--second"))
+            Ok(registry("2.0.0"))
         };
         let started = || ready_by("an-agent", keeps_in, fetched, |_| ());
         // A fresh one is believed.
@@ -385,7 +405,7 @@ mod tests {
         assert_eq!(started().expect("started").version, "2.0.0");
         assert_eq!(times.get(), 1);
         // One that starts it is not fetched again, however old it is.
-        list(keeps_in, "2.0.0", "--second");
+        list(keeps_in, "2.0.0");
         let file = File::options().write(true).open(&kept).expect("registry");
         file.set_modified(long_ago).expect("made older");
         assert!(started().is_ok() && times.get() == 1);
@@ -395,7 +415,7 @@ mod tests {
     fn one_bridge_at_a_time_brings_an_agent_up_to_date() {
         let folder = tempfile::tempdir().expect("folder");
         let keeps_in = folder.path();
-        list(keeps_in, "2.0.0", "--second");
+        list(keeps_in, "2.0.0");
         let updated = || {
             let mut notes = Vec::new();
             bring_up_to_date("an-agent", keeps_in, |note| notes.push(note));
@@ -413,7 +433,8 @@ mod tests {
             notes = updated();
         }
         let why = notes.last().and_then(|note| note["not-updated"].as_str());
-        assert!(why.expect("why").contains("not an https"), "{notes:?}");
+        let why = why.expect("why");
+        assert!(why.contains("could not be fetched"), "{notes:?}");
         // With the listed version here there is nothing to do.
         put(keeps_in, "2.0.0");
         assert_eq!(updated(), Vec::<Value>::new());

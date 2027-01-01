@@ -8,7 +8,7 @@ pub mod aloud;
 pub mod app_ffi;
 pub mod archive;
 pub mod board;
-mod calendar;
+use northroom_bridge::calendar;
 pub mod colour_picker;
 pub mod columns;
 pub mod commands;

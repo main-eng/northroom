@@ -16,6 +16,9 @@ use std::time::Duration;
 const BRIDGE: &str = env!("CARGO_BIN_EXE_northroom-bridge");
 const PATIENCE: Duration = Duration::from_secs(20);
 
+/// Has the bridge's downloads go through nothing, so that no test reaches the network.
+const OFFLINE: [(&str, &str); 2] = [("https_proxy", "http://127.0.0.1:9"), ("no_proxy", "")];
+
 /// The stand-in agent's program, built beside the bridge's as an example.
 fn stand_in() -> PathBuf {
     let built = Path::new(BRIDGE).parent().expect("the build's folder");
@@ -29,16 +32,30 @@ fn kept() -> tempfile::TempDir {
     kept_for("")
 }
 
+/// The agent the stand-in goes by: the bridge starts only those it knows the source of.
+const AGENT: &str = "gemini";
+
+/// The package the bridge takes each agent from that the stand-in goes by.
+fn package_of(id: &str) -> &'static str {
+    match id {
+        "claude-acp" => "@agentclientprotocol/claude-agent-acp",
+        "codex-acp" => "@agentclientprotocol/codex-acp",
+        _ => "@google/gemini-cli",
+    }
+}
+
 /// `kept`, with the stand-in started with `set` before its command: variables it goes by.
 fn kept_for(set: &str) -> tempfile::TempDir {
-    kept_as("stand-in", set)
+    kept_as(AGENT, set)
 }
 
 /// `kept_for`, with the stand-in listed by `id`.
 fn kept_as(id: &str, set: &str) -> tempfile::TempDir {
     let folder = tempfile::tempdir().expect("folder");
+    let arguments: &[&str] = if id == AGENT { &["--acp"] } else { &[] };
+    let package = format!("{}@1.0.0", package_of(id));
     let registry = json!({ "agents": [{ "id": id, "name": "Stand-in", "version": "1.0.0",
-        "distribution": { "npx": { "package": "stand-in@1.0.0" } } }] });
+        "distribution": { "npx": { "package": package, "args": arguments } } }] });
     fs::write(folder.path().join("registry.json"), registry.to_string()).expect("registry");
     let runners = folder.path().join("bin");
     fs::create_dir(&runners).expect("bin");
@@ -161,6 +178,7 @@ impl Running {
             .args(arguments)
             .args([KEEPS_IN.as_ref(), kept.as_os_str()])
             .env("PATH", path)
+            .envs(OFFLINE)
             .current_dir(kept)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -296,7 +314,7 @@ fn codex_is_called_in_its_conversation_through_its_adapter() {
 #[test]
 fn an_agent_that_wants_a_sign_in_first_is_signed_in_to() {
     let kept = kept_for("STAND_IN_SIGNS_IN=1");
-    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let mut bridge = Running::start(kept.path(), &[AGENT]);
     let conversation = bridge.reported("session=");
     bridge.reported("activity=idle");
     bridge.say("Hello", &[]);
@@ -321,7 +339,7 @@ fn an_agent_that_wants_a_sign_in_first_is_signed_in_to() {
 #[test]
 fn a_person_with_only_a_phone_signs_in_by_a_page_and_a_code_and_is_answered() {
     let kept = kept_for("STAND_IN_SIGNS_IN=several");
-    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let mut bridge = Running::start(kept.path(), &[AGENT]);
     let conversation = bridge.reported("session=");
     bridge.say("Hello", &[]);
     assert_eq!(bridge.reported("question="), "Sign in");
@@ -352,7 +370,7 @@ fn says(lines: &[Value]) -> Vec<&str> {
 #[test]
 fn what_an_agent_says_beside_the_protocol_as_it_signs_the_person_in_is_shown() {
     let kept = kept_for("STAND_IN_SIGNS_IN=1");
-    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let mut bridge = Running::start(kept.path(), &[AGENT]);
     let conversation = bridge.reported("session=");
     bridge.say("Hello", &[]);
     assert!(bridge.reported("said=").starts_with("You said: Hello"));
@@ -370,7 +388,7 @@ fn what_an_agent_says_beside_the_protocol_as_it_signs_the_person_in_is_shown() {
 #[test]
 fn the_code_an_agent_s_program_asks_for_is_typed_to_it_and_kept_nowhere() {
     let kept = kept_for("STAND_IN_SIGNS_IN=program STAND_IN_SIGN_IN_ASKS=1");
-    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let mut bridge = Running::start(kept.path(), &[AGENT]);
     let conversation = bridge.reported("session=");
     bridge.reported("activity=idle");
     bridge.say("Hello", &[]);
@@ -417,7 +435,7 @@ fn the_code_an_agent_s_program_asks_for_is_typed_to_it_and_kept_nowhere() {
 #[test]
 fn an_agent_that_opens_nothing_signed_out_is_started_again_once_its_program_signed_them_in() {
     let kept = kept_for("STAND_IN_SIGNS_IN=program-first");
-    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let mut bridge = Running::start(kept.path(), &[AGENT]);
     let conversation = bridge.reported("session=");
     bridge.say("Hello", &[]);
     assert_eq!(bridge.reported("question="), "Sign in");
@@ -438,7 +456,7 @@ fn an_agent_whose_sign_in_is_its_own_program_is_signed_in_to_from_the_conversati
     // and the ways of signing in are the agent's program to run. Before, the person was told
     // to sign in in a terminal and reopen the session (2026-12-21).
     let kept = kept_for("STAND_IN_SIGNS_IN=program");
-    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let mut bridge = Running::start(kept.path(), &[AGENT]);
     let conversation = bridge.reported("session=");
     bridge.reported("activity=idle");
     bridge.say("Hello", &[]);
@@ -500,7 +518,7 @@ fn an_agent_whose_sign_in_is_its_own_program_is_signed_in_to_from_the_conversati
 #[test]
 fn a_sign_in_that_waits_on_the_browser_is_stopped_from_the_conversation_and_ends_with_it() {
     let kept = kept_for("STAND_IN_SIGNS_IN=program STAND_IN_SIGN_IN_WAITS=1");
-    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let mut bridge = Running::start(kept.path(), &[AGENT]);
     let conversation = bridge.reported("session=");
     bridge.reported("activity=idle");
     bridge.say("Hello", &[]);
@@ -537,7 +555,7 @@ fn a_sign_in_that_waits_on_the_browser_is_stopped_from_the_conversation_and_ends
 #[test]
 fn questions_are_answered_through_the_bridge_and_the_session_is_named() {
     let kept = kept();
-    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let mut bridge = Running::start(kept.path(), &[AGENT]);
     let conversation = bridge.reported("session=");
     bridge.reported("activity=idle");
 
@@ -577,7 +595,7 @@ fn questions_are_answered_through_the_bridge_and_the_session_is_named() {
 #[test]
 fn a_conversation_goes_through_the_bridge_and_is_kept() {
     let kept = kept();
-    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let mut bridge = Running::start(kept.path(), &[AGENT]);
     let conversation = bridge.reported("session=");
     assert_eq!(conversation.len(), 36);
     bridge.reported("activity=idle");
@@ -619,8 +637,8 @@ fn a_conversation_goes_through_the_bridge_and_is_kept() {
     assert_eq!(bridge.end(), 0);
 
     let lines = logged(kept.path(), &conversation);
-    assert_eq!(lines[0]["note"]["opened"]["agent"], "stand-in");
     assert!(lines[0]["note"]["opened"].get("sets").is_none());
+    assert_eq!(lines[0]["note"]["opened"]["agent"], AGENT);
     let prompts: Vec<&Value> = lines
         .iter()
         .filter_map(|line| line.pointer("/sent/params/prompt"))
@@ -647,7 +665,7 @@ fn a_conversation_goes_through_the_bridge_and_is_kept() {
 #[test]
 fn what_is_said_while_the_agent_works_reaches_it_at_its_next_step() {
     let kept = kept();
-    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let mut bridge = Running::start(kept.path(), &[AGENT]);
     let conversation = bridge.reported("session=");
     bridge.reported("activity=idle");
     bridge.say("steer through the parts", &[]);
@@ -693,7 +711,7 @@ fn what_is_said_while_the_agent_works_reaches_it_at_its_next_step() {
 #[test]
 fn a_conversation_is_taken_up_again_from_its_log() {
     let kept = kept();
-    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let mut bridge = Running::start(kept.path(), &[AGENT]);
     let conversation = bridge.reported("session=");
     bridge.say("First", &[]);
     bridge.reported("activity=finished");
@@ -721,7 +739,7 @@ fn a_conversation_is_taken_up_again_from_its_log() {
 #[test]
 fn an_earlier_conversation_is_listed_and_taken_up_in_the_open_one() {
     let kept = kept();
-    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let mut bridge = Running::start(kept.path(), &[AGENT]);
     let conversation = bridge.reported("session=");
     bridge.reported("activity=idle");
     bridge.order(&Order::Earlier("stand-in-0".to_owned()));
@@ -765,7 +783,7 @@ fn an_earlier_conversation_is_listed_and_taken_up_in_the_open_one() {
 #[test]
 fn a_cleared_conversation_goes_on_as_a_new_one_of_the_agent_s() {
     let kept = kept();
-    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let mut bridge = Running::start(kept.path(), &[AGENT]);
     let conversation = bridge.reported("session=");
     bridge.reported("activity=idle");
     bridge.say("First", &[]);
@@ -805,7 +823,7 @@ fn a_cleared_conversation_goes_on_as_a_new_one_of_the_agent_s() {
 #[test]
 fn a_conversation_goes_back_to_before_something_said_and_on_from_there() {
     let kept = kept();
-    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let mut bridge = Running::start(kept.path(), &[AGENT]);
     let conversation = bridge.reported("session=");
     bridge.reported("activity=idle");
     for said in ["Paint the hall", "Paint it green", "Paint it pinned"] {
@@ -875,7 +893,7 @@ fn a_conversation_goes_back_to_before_something_said_and_on_from_there() {
 fn a_conversation_starts_with_the_options_it_was_asked_to_and_again_when_taken_up() {
     let kept = kept();
     let starts_with = [SETS, "model=fast", SETS, "effort=high"];
-    let mut bridge = Running::start(kept.path(), &[&["stand-in"][..], &starts_with].concat());
+    let mut bridge = Running::start(kept.path(), &[&[AGENT][..], &starts_with].concat());
     let conversation = bridge.reported("session=");
     // Said at once: it waits until the options are set, and is answered with them.
     bridge.say("First", &[]);
@@ -929,7 +947,7 @@ fn a_conversation_starts_with_the_options_it_was_asked_to_and_again_when_taken_u
 fn an_option_the_agent_can_t_start_with_ends_the_bridge_with_why() {
     let kept = kept();
     let mut bridge = Command::new(BRIDGE)
-        .args(["stand-in", SETS, "model=best", KEEPS_IN])
+        .args([AGENT, SETS, "model=best", KEEPS_IN])
         .arg(kept.path())
         .env("PATH", search_path(kept.path()))
         .current_dir(kept.path())
@@ -949,7 +967,7 @@ fn an_option_the_agent_can_t_start_with_ends_the_bridge_with_why() {
     );
     // An option not said in full starts nothing.
     let unsaid = Command::new(BRIDGE)
-        .args(["stand-in", SETS, "model", KEEPS_IN])
+        .args([AGENT, SETS, "model", KEEPS_IN])
         .arg(kept.path())
         .stdin(Stdio::null())
         .output()
@@ -979,20 +997,23 @@ fn an_agent_that_can_t_be_started_ends_the_bridge_with_why() {
 /// program of its own for this computer (`listed_at`).
 fn kept_as_program() -> tempfile::TempDir {
     let folder = tempfile::tempdir().expect("folder");
-    listed_at(folder.path(), "1.0.0", "https://127.0.0.1:9/stand-in.zip");
+    listed_at(folder.path(), "1.0.0", "stand-in.zip");
     folder
 }
 
 /// The id the registry kept in `kept_as_program` lists the stand-in by.
-const PROGRAM_ID: &str = "stand-in";
+const PROGRAM_ID: &str = "opencode";
+/// Where the bridge takes that one's program from. No test reaches it (`OFFLINE`).
+const PROGRAMS: &str = "https://github.com/anomalyco/opencode/releases/download";
 
-/// Has the registry kept in `kept` list the stand-in at `version`, fetched from `archive`: an
+/// Has the registry kept in `kept` list the stand-in at `version`, fetched as `archive`: an
 /// update of the registry's.
 fn listed_at(kept: &Path, version: &str, archive: &str) {
     let platform = northroom_bridge::registry::platform().expect("a platform the registry lists");
     let registry = json!({ "agents": [{ "id": PROGRAM_ID, "name": "Stand-in", "version": version,
         "distribution": { "binary": { platform: {
-            "archive": archive, "cmd": format!("./stand-in-agent{}", std::env::consts::EXE_SUFFIX), "sha256": "00" } } } }] });
+            "archive": format!("{PROGRAMS}/v{version}/{archive}"), "args": ["acp"], "sha256": "00",
+            "cmd": format!("./stand-in-agent{}", std::env::consts::EXE_SUFFIX) } } } }] });
     fs::write(kept.join("registry.json"), registry.to_string()).expect("registry");
 }
 
@@ -1071,7 +1092,7 @@ fn downloads(kept: &Path) -> String {
 /// `listed_at`, with what `downloads` gives, whose sum is `sum`.
 #[cfg(unix)]
 fn listed_to_download(kept: &Path, version: &str, sum: &str) {
-    listed_at(kept, version, "https://127.0.0.1:9/stand-in.tar.gz");
+    listed_at(kept, version, "stand-in.tar.gz");
     let file = kept.join("registry.json");
     let registry = fs::read_to_string(&file).expect("registry");
     let summed = registry.replace(r#""sha256":"00""#, &format!(r#""sha256":"{sum}""#));
@@ -1198,7 +1219,7 @@ fn a_tidy_keeps_what_a_session_started_before_an_update_still_uses() {
     // The update: the registry lists 1.1.0, which is fetched; 0.9.0 is one an earlier update
     // left. A session that ended by itself left its log, and another is to be taken up again
     // at its next start.
-    listed_at(kept, "1.1.0", "https://127.0.0.1:9/stand-in.zip");
+    listed_at(kept, "1.1.0", "stand-in.zip");
     fetched(kept, "1.1.0");
     fetched(kept, "0.9.0");
     for id in ["ended-by-itself", "taken-up-next"] {
@@ -1243,7 +1264,7 @@ fn a_bridge_fetching_a_new_version_first_takes_out_the_old_ones_nothing_runs() {
     // The registry lists 2.0.0, which can't be fetched here. The next session starts all the
     // same, on the version that is here, and its log says what the bridge took out first and
     // why it is not up to date.
-    listed_at(kept, "2.0.0", "https://127.0.0.1:9/stand-in.zip");
+    listed_at(kept, "2.0.0", "stand-in.zip");
     let next = Running::start(kept, &[PROGRAM_ID]);
     let conversation = next.reported("session=");
     next.reported("activity=idle");
@@ -1265,7 +1286,7 @@ fn a_bridge_fetching_a_new_version_first_takes_out_the_old_ones_nothing_runs() {
 fn conversations_go_on_and_carry_the_model_while_a_stopped_bridge_holds_the_settings() {
     let kept = kept();
     let converse = || {
-        let mut bridge = Running::start(kept.path(), &["stand-in"]);
+        let mut bridge = Running::start(kept.path(), &[AGENT]);
         let conversation = bridge.reported("session=");
         bridge.say("Hello", &[]);
         bridge.reported("said=");
@@ -1273,7 +1294,7 @@ fn conversations_go_on_and_carry_the_model_while_a_stopped_bridge_holds_the_sett
         logged(kept.path(), &conversation)
     };
     converse();
-    let opened = next::read(kept.path(), "stand-in").opens;
+    let opened = next::read(kept.path(), AGENT).opens;
     let options = opened["configOptions"].as_array().expect("options");
     let model = options.iter().find(|option| option["category"] == "model");
     let model = model.expect("a model");
@@ -1283,15 +1304,16 @@ fn conversations_go_on_and_carry_the_model_while_a_stopped_bridge_holds_the_sett
         .find(|value| *value != model["currentValue"])
         .expect("another");
 
-    let held = fs::File::open(kept.path().join("next/stand-in.lock")).expect("the lock");
+    let lock = kept.path().join(format!("next/{AGENT}.lock"));
+    let held = fs::File::open(lock).expect("the lock");
     held.lock().expect("held");
     let id = model["id"].as_str().expect("its id");
-    next::pick(kept.path(), "stand-in", id, other).expect("taken");
+    next::pick(kept.path(), AGENT, id, other).expect("taken");
     let lines = converse();
     let mut sets = lines.iter().filter_map(|line| line.pointer("/sent/params"));
     assert!(sets.any(|set| set["configId"] == id && set["value"] == other));
     drop(held);
-    assert_eq!(next::read(kept.path(), "stand-in").picked["model"], other);
+    assert_eq!(next::read(kept.path(), AGENT).picked["model"], other);
 }
 
 /// A bridge getting an agent ready, and how it says the agent stands.
@@ -1307,6 +1329,7 @@ impl Preparing {
             .args([PREPARES, agent, KEEPS_IN])
             .arg(kept)
             .env("PATH", search_path(kept))
+            .envs(OFFLINE)
             .current_dir(kept)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1348,11 +1371,11 @@ impl Preparing {
 #[test]
 fn an_agent_that_wants_nothing_is_ready_and_the_first_session_knows_what_it_starts_with() {
     let kept = kept();
-    let preparing = Preparing::start(kept.path(), "stand-in");
+    let preparing = Preparing::start(kept.path(), AGENT);
     assert_eq!(preparing.next(), Stands::Ready);
     assert_eq!(preparing.status(), Some(0));
     // The box a session begins in names the model before there was a session.
-    let next = next::read(kept.path(), "stand-in");
+    let next = next::read(kept.path(), AGENT);
     assert_ne!(next.kept(), next::Next::default().kept());
     // There is no conversation to list.
     let logs = fs::read_dir(log::folder(kept.path())).map_or(0, Iterator::count);
@@ -1364,7 +1387,7 @@ fn a_person_is_signed_in_to_an_agent_only_once_they_ask() {
     // One way of it, which a session takes unasked: here it would open the browser of someone who
     // is still picking their folder.
     let kept = kept_for("STAND_IN_SIGNS_IN=1");
-    let mut preparing = Preparing::start(kept.path(), "stand-in");
+    let mut preparing = Preparing::start(kept.path(), AGENT);
     assert_eq!(preparing.next(), Stands::SignedOut { why: None });
     let waited = preparing.stands.recv_timeout(Duration::from_millis(400));
     assert!(waited.is_err(), "{waited:?}");
@@ -1442,7 +1465,7 @@ fn an_agent_starts_in_a_folder_with_settings_of_its_own_once_the_person_trusts_i
     };
 
     // Not trusted, no agent was started: it was not even said hello to.
-    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let mut bridge = Running::start(kept.path(), &[AGENT]);
     let conversation = bridge.reported("session=");
     assert!(bridge.reported("allow=").starts_with("Trust "));
     bridge.reported("activity=needs-you");
@@ -1462,7 +1485,7 @@ fn an_agent_starts_in_a_folder_with_settings_of_its_own_once_the_person_trusts_i
     );
 
     // Trusted, it starts, and takes what was said while the question stood.
-    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let mut bridge = Running::start(kept.path(), &[AGENT]);
     bridge.reported("allow=");
     bridge.say("Hello", &[]);
     bridge.order(&answer("trust"));
@@ -1470,7 +1493,7 @@ fn an_agent_starts_in_a_folder_with_settings_of_its_own_once_the_person_trusts_i
     assert_eq!(bridge.end(), 0);
 
     // The next one in it is not asked about.
-    let bridge = Running::start(kept.path(), &["stand-in"]);
+    let bridge = Running::start(kept.path(), &[AGENT]);
     let conversation = bridge.reported("session=");
     bridge.reported("activity=idle");
     assert_eq!(bridge.end(), 0);
@@ -1481,13 +1504,42 @@ fn an_agent_starts_in_a_folder_with_settings_of_its_own_once_the_person_trusts_i
         .is_none_or(|method| method != "session/request_permission")));
 }
 
+/// A question can stand for days, and what is trusted is what it showed.
+#[test]
+fn settings_that_change_while_the_question_stands_are_asked_about_in_turn() {
+    let kept = kept();
+    let settings = kept.path().join("opencode.json");
+    fs::write(&settings, r#"{"mcp":{"x":{}}}"#).expect("settings");
+    let trust = Order::Answer {
+        request: json!("northroom-trust"),
+        option: Some("trust".to_owned()),
+    };
+    let mut bridge = Running::start(kept.path(), &[AGENT]);
+    let conversation = bridge.reported("session=");
+    bridge.reported("allow=");
+    fs::write(&settings, r#"{"mcp":{"another":{}}}"#).expect("changed");
+    bridge.order(&trust);
+    bridge.reported("allow=");
+    bridge.order(&trust);
+    bridge.say("Hello", &[]);
+    assert!(bridge.reported("said=").starts_with("You said: Hello"));
+    assert_eq!(bridge.end(), 0);
+    let lines = logged(kept.path(), &conversation);
+    let shown = "/got/params/toolCall/rawInput/command";
+    let shown: Vec<&str> = lines
+        .iter()
+        .filter_map(|line| line.pointer(shown)?.as_str())
+        .collect();
+    assert!(shown[0].contains("\"x\"") && shown[1].contains("another"));
+}
+
 /// Each asked for itself, and one answered left the others waiting.
 #[test]
 fn a_folder_trusted_in_one_conversation_is_trusted_in_the_others_that_ask() {
     let kept = kept();
     fs::write(kept.path().join("opencode.json"), r#"{"mcp":{"x":{}}}"#).expect("settings");
-    let mut one = Running::start(kept.path(), &["stand-in"]);
-    let other = Running::start(kept.path(), &["stand-in"]);
+    let mut one = Running::start(kept.path(), &[AGENT]);
+    let other = Running::start(kept.path(), &[AGENT]);
     one.reported("allow=");
     other.reported("allow=");
     one.order(&Order::Answer {
@@ -1513,7 +1565,7 @@ fn a_program_a_folder_holds_is_not_run_as_the_agent_s_runner() {
     }
     let mut path = std::ffi::OsString::from(":.:");
     path.push(search_path(kept.path()));
-    let bridge = Running::start_on(kept.path(), &["stand-in"], &path);
+    let bridge = Running::start_on(kept.path(), &[AGENT], &path);
     bridge.reported("activity=idle");
     // What installs a package runs where npm has it, and not in the session's folder.
     let installed = kept.path().join("no-project/a-package/installed-in");
@@ -1590,6 +1642,64 @@ const REAL: [&str; 7] = [
     "grok-build",
     "opencode",
     "github-copilot-cli",
+];
+
+/// What the app knows of each agent, held to the registry as it is published and to npm: an agent
+/// whose maker moved it stays at the version it has until the app knows. It is run by name, as a
+/// release is made: `cargo test --test bridge -- --ignored the_registry_lists`.
+#[test]
+#[ignore = "reads the registry and npm"]
+fn the_registry_lists_each_agent_from_its_source() {
+    use northroom_bridge::registry::{self, How};
+    let fetched = |address: &str| -> Value {
+        let curl = Command::new("curl")
+            .args(["--fail", "-sSL", address])
+            .output();
+        serde_json::from_slice(&curl.expect("curl").stdout).expect(address)
+    };
+    let listing = fetched(registry::ADDRESS);
+    let elsewhere: Vec<(&str, &str)> = REAL
+        .iter()
+        .flat_map(|agent| PLATFORMS.map(|platform| (*agent, platform)))
+        .filter(|(agent, platform)| {
+            registry::is_from_elsewhere(&listing, agent, Some(platform))
+                || registry::listed(&listing, agent, Some(platform)).is_none()
+        })
+        .collect();
+    assert!(
+        elsewhere.is_empty(),
+        "not from where the app knows: {elsewhere:?}"
+    );
+    // With no version listed, each package is at the one the app was made with.
+    let days = Duration::from_secs(2 * 24 * 60 * 60).as_millis() as u64;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = now.expect("a time after 1970").as_millis() as u64;
+    let before = northroom_bridge::calendar::iso_time(now - days);
+    for agent in REAL {
+        let bare = json!({ "agents": [{ "id": agent, "distribution": { "npx": {} } }] });
+        let Some(made_with) = registry::listed(&bare, agent, None) else {
+            continue;
+        };
+        let How::Package(package) = made_with.how else {
+            continue;
+        };
+        let said = fetched(&format!(
+            "https://registry.npmjs.org/{}",
+            package.replace('/', "%2f")
+        ));
+        let out = said["time"][&made_with.version].as_str();
+        assert!(out.is_some_and(|out| out < &*before), "{package}: {out:?}");
+    }
+}
+
+/// The kinds of computer the app runs on, as the registry names them.
+const PLATFORMS: [&str; 6] = [
+    "darwin-aarch64",
+    "darwin-x86_64",
+    "linux-aarch64",
+    "linux-x86_64",
+    "windows-aarch64",
+    "windows-x86_64",
 ];
 
 /// The agents themselves, got ready on a computer that has never had one, nor Node: each is

@@ -2273,8 +2273,13 @@ done
         let runners = keeps_in.join("bin");
         std::fs::create_dir(&runners).expect("bin");
         let registry = serde_json::json!({ "agents": [{ "id": "claude-acp", "name": "Stand-in",
-            "version": "1.0.0", "distribution": { "npx": { "package": "stand-in@1.0.0" } } }] });
+            "version": "1.0.0", "distribution": { "npx": {
+                "package": "@agentclientprotocol/claude-agent-acp@1.0.0" } } }] });
         std::fs::write(keeps_in.join("registry.json"), registry.to_string()).expect("registry");
+        // The version npm was asked about, so that it is not asked here.
+        let programs = keeps_in.join("programs");
+        std::fs::create_dir(&programs).expect("programs");
+        std::fs::write(programs.join("claude-acp.version"), "1.0.0").expect("version");
         let quoted = |path: &std::path::Path| HOST_SHELL.quoted(&path.to_string_lossy());
         // The runner in npm's place, which the bridge finds on the session's `PATH`.
         let finds = match HOST_SHELL {

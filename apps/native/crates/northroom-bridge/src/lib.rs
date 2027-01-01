@@ -38,6 +38,7 @@
 //! It is the same bridge on macOS, Linux and Windows. What the systems do differently is in
 //! `programs`, `tty`, `door` and `tidy::uses`, each with a file or a part for each.
 
+pub mod calendar;
 pub mod guide;
 pub mod log;
 pub mod next;
@@ -55,6 +56,7 @@ pub mod preparing;
 mod programs;
 mod ready;
 pub mod run;
+mod settled;
 mod sign_in;
 pub mod start;
 pub mod tidy;

@@ -7,13 +7,19 @@
 //! (2026-12-26, adapters 0.120.1 and 2.18.0). So the bridge asks, before it starts the agent,
 //! as an agent asks leave for a step: the app shows it with no part of its own for it.
 //!
-//! What is trusted is the folder that holds the settings, once, for every agent, and none under
-//! it: a project put in a trusted folder is asked about itself. The folders trusted are kept in
-//! `trusted`, a JSON string a line, which is only added to, so that two bridges lose neither's.
+//! What is trusted is the folder that holds the settings, for every agent, and none under it: a
+//! project put in a trusted folder is asked about itself. It is trusted as its settings were
+//! then: one that says something else since, as a change fetched from others can have it, is
+//! asked about again. What a setting runs is not looked into: a script it names can change.
+//!
+//! It is kept in `trusted`, a line for each of the settings with the sum of what they said,
+//! `["/the/folder", "9f86…"]`. The file is only added to, so that two bridges lose neither's.
+//! Until 2026-12-31 a line was the folder alone, which is asked about once more.
 
 use crate::order::Order;
 use crate::programs::resolved;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -49,6 +55,14 @@ const HERE_AND_ABOVE: [&str; 15] = [
 /// The most of one of them that is shown, in bytes, and of a folder of them, in files.
 const SHOWN_MOST_BYTES: u64 = 8 * 1024;
 const SHOWN_MOST_FILES: usize = 20;
+/// Where Claude Code writes what the person lets it do for good, as they say so, and under what:
+/// that would have a folder they trust asked about day after day. All else there is as anywhere.
+const WRITTEN_BY_CLAUDE: &str = ".claude/settings.local.json";
+const LETS: &str = "permissions";
+const ALWAYS: &str = "allow";
+/// The most of the settings that is gone by to tell whether they changed, in bytes: a plugin can
+/// be a package. Past it a file counts by its name and how long it is.
+const READ_MOST_BYTES: u64 = 16 * 1024 * 1024;
 /// The file the folders trusted are kept in.
 const TRUSTED: &str = "trusted";
 /// The request's id, which no agent's is: none has been started.
@@ -63,6 +77,17 @@ pub struct Untrusted {
     folders: Vec<PathBuf>,
     /// Each file of it, by its path, over what it says.
     says: String,
+    /// What is kept once it is trusted: the folder of each of the settings, and their sum.
+    sums: Vec<(PathBuf, String)>,
+}
+
+/// Settings a folder has for agents.
+struct Settings {
+    sum: String,
+    /// They are only what Claude Code wrote that the person lets it do.
+    only_lets: bool,
+    /// Each file of them, with what is shown of it.
+    files: Vec<(PathBuf, String)>,
 }
 
 /// Where what is trusted is read from: the bridge's own folder, and the person's home.
@@ -87,15 +112,27 @@ impl<'a> Kept<'a> {
         }
     }
 
-    /// Whether the person trusted `folder` itself, here or in Claude Code.
-    fn trusts(&self, folder: &Path) -> bool {
-        let here = fs::read_to_string(self.keeps_in.join(TRUSTED)).unwrap_or_default();
+    /// The sums of the settings of `folder` itself that the person trusted, here or in Claude
+    /// Code. That one keeps no more than that they trust the folder, so it is taken as it is
+    /// when this first meets it.
+    fn trusts(&self, folder: &Path) -> Vec<String> {
+        let kept = fs::read_to_string(self.keeps_in.join(TRUSTED)).unwrap_or_default();
         let named = folder.to_string_lossy();
-        let here = here
+        let kept = kept
             .lines()
-            .filter_map(|line| serde_json::from_str::<String>(line).ok())
-            .any(|trusted| trusted == named);
-        here || self.claude_trusts(&named).unwrap_or(false)
+            .filter_map(|line| serde_json::from_str::<(String, String)>(line).ok());
+        let sums: Vec<String> = kept
+            .filter(|(trusted, _)| *trusted == named)
+            .map(|(_, sum)| sum)
+            .collect();
+        if !sums.is_empty() || !self.claude_trusts(&named).unwrap_or(false) {
+            return sums;
+        }
+        let sums = settings_of(folder, true).into_iter().map(|held| held.sum);
+        let sums: Vec<(PathBuf, String)> = sums.map(|sum| (folder.to_owned(), sum)).collect();
+        // Not kept, it is taken as it is the next time too.
+        let _ = self.keep(&sums);
+        sums.into_iter().map(|(_, sum)| sum).collect()
     }
 
     fn claude_trusts(&self, folder: &str) -> Option<bool> {
@@ -130,30 +167,40 @@ impl<'a> Kept<'a> {
         let mut found = Untrusted {
             folders: Vec::new(),
             says: String::new(),
+            sums: Vec::new(),
         };
         for at in folder.ancestors().filter(|at| Some(*at) != home.as_deref()) {
-            let here = HERE.iter().filter(|_| at == folder);
-            let files: Vec<(PathBuf, String)> = here
-                .chain(&HERE_AND_ABOVE)
-                .flat_map(|name| settings(within(at, name)))
-                .collect();
-            if files.is_empty() || self.trusts(at) {
-                continue;
-            }
-            found.folders.push(at.to_owned());
-            for (file, says) in files {
-                found.says += &format!("{}\n{}\n\n", file.display(), says.trim());
+            let held = self.untrusted_of(at, at == folder);
+            if !held.is_empty() {
+                found.add(at, held);
             }
         }
         (!found.folders.is_empty()).then_some(found)
     }
 
-    /// Keeps that the person trusts the folders of `asked`.
+    /// What the folder `at` itself holds (`settings_of`) that nobody has trusted as it is now.
+    fn untrusted_of(&self, at: &Path, here: bool) -> Vec<Settings> {
+        let mut held = settings_of(at, here);
+        if held.is_empty() {
+            return held;
+        }
+        let trusted = self.trusts(at);
+        held.retain(|settings| {
+            let only_lets = settings.only_lets && !trusted.is_empty();
+            !only_lets && !trusted.contains(&settings.sum)
+        });
+        held
+    }
+
+    /// Keeps that the person trusts the folders of `asked`, as they were when they were asked.
     pub fn trust(&self, asked: &Untrusted) -> io::Result<()> {
-        let lines: String = asked
-            .folders
+        self.keep(&asked.sums)
+    }
+
+    fn keep(&self, sums: &[(PathBuf, String)]) -> io::Result<()> {
+        let lines: String = sums
             .iter()
-            .map(|folder| format!("{}\n", json!(folder.to_string_lossy())))
+            .map(|(folder, sum)| format!("{}\n", json!([folder.to_string_lossy(), sum])))
             .collect();
         let mut options = OpenOptions::new();
         options.create(true).append(true);
@@ -168,6 +215,90 @@ impl<'a> Kept<'a> {
 /// is shown to the person.
 fn within(folder: &Path, named: &str) -> PathBuf {
     folder.join(named).components().collect()
+}
+
+/// What the folder `at` holds for agents: for one started in it (`here`), or in one below it.
+fn settings_of(at: &Path, here: bool) -> Vec<Settings> {
+    let names = HERE.iter().filter(|_| here).chain(&HERE_AND_ABOVE);
+    let held = names.filter_map(|name| {
+        let path = within(at, name);
+        let files = settings(path.clone());
+        if files.is_empty() {
+            return None;
+        }
+        let others = (*name == WRITTEN_BY_CLAUDE).then(|| besides_lets(&path));
+        let others = others.flatten();
+        Some(Settings {
+            sum: sum_of(name, &path, others.as_ref()),
+            only_lets: others.is_some_and(|others| others == json!({})),
+            files,
+        })
+    });
+    held.collect()
+}
+
+/// The sum of the settings `named` at `path`: of their name, and all that they say, or of
+/// `others` when that is what counts of them.
+fn sum_of(named: &str, path: &Path, others: Option<&Value>) -> String {
+    let mut sum = Sha256::new();
+    sum.update(named);
+    match others {
+        Some(others) => sum.update(others.to_string()),
+        None => add(&mut sum, path, &mut { READ_MOST_BYTES }),
+    }
+    let sum = sum.finalize();
+    sum.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What the settings in `file` say besides what they always let an agent do. `None` when they
+/// can't be read.
+fn besides_lets(file: &Path) -> Option<Value> {
+    let mut says: Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+    let others = says.as_object_mut()?;
+    if let Some(lets) = others.get_mut(LETS).and_then(Value::as_object_mut) {
+        lets.remove(ALWAYS);
+        if lets.is_empty() {
+            others.remove(LETS);
+        }
+    }
+    Some(says)
+}
+
+/// Adds to `sum` what the file at `path` says, or each in the folder there and in those within,
+/// of which `left` bytes are still read. A folder in it that is a link is not gone into: it can
+/// lead back.
+fn add(sum: &mut Sha256, path: &Path, left: &mut u64) {
+    if let Ok(held) = fs::read_dir(path) {
+        let mut held: Vec<PathBuf> = held.flatten().map(|entry| entry.path()).collect();
+        held.sort();
+        for file in held {
+            let name = file.file_name().unwrap_or_default();
+            sum.update(name.as_encoded_bytes());
+            sum.update([0]);
+            match fs::read_link(&file) {
+                Ok(leads) if file.is_dir() => sum.update(leads.as_os_str().as_encoded_bytes()),
+                _ => add(sum, &file, left),
+            }
+        }
+        return;
+    }
+    // A pipe by the name of one is never done being opened.
+    let Some(about) = fs::metadata(path).ok().filter(|about| about.is_file()) else {
+        return;
+    };
+    sum.update(about.len().to_le_bytes());
+    let Ok(mut file) = fs::File::open(path) else {
+        return;
+    };
+    let mut piece = [0; 16 * 1024];
+    loop {
+        let most = usize::try_from(*left).map_or(piece.len(), |left| left.min(piece.len()));
+        let Ok(read @ 1..) = file.read(&mut piece[..most]) else {
+            return;
+        };
+        sum.update(&piece[..read]);
+        *left -= read as u64;
+    }
 }
 
 /// The settings at `path`, a file or a folder of them, each file with what it says.
@@ -217,6 +348,17 @@ fn says(file: &Path) -> Option<String> {
 }
 
 impl Untrusted {
+    /// Adds what the folder `at` `held`.
+    fn add(&mut self, at: &Path, held: Vec<Settings>) {
+        self.folders.push(at.to_owned());
+        for settings in held {
+            for (file, says) in settings.files {
+                self.says += &format!("{}\n{}\n\n", file.display(), says.trim());
+            }
+            self.sums.push((at.to_owned(), settings.sum));
+        }
+    }
+
     /// The request, as an agent asks leave for a step.
     pub fn request(&self) -> Value {
         json!({ "jsonrpc": "2.0", "id": REQUEST, "method": "session/request_permission",
@@ -329,11 +471,113 @@ mod tests {
         assert!(shown.contains("touch /tmp/x"));
         drive.trust(&asked);
         assert_eq!(drive.untrusted("home/work"), None);
-        // Trusted, it says for itself alone: a project put in it is asked about.
+        // Trusted, it is for itself alone: a project put in it is asked about.
         drive.has("home/work/theirs/.mcp.json", r#"{"mcpServers":{"x":{}}}"#);
         let theirs = drive.untrusted("home/work/theirs").expect("asked");
         assert_eq!(theirs.folders, [drive.at("home/work/theirs")]);
         assert!(theirs.title().starts_with("Trust theirs?"));
+    }
+
+    /// A change fetched from others had a trusted folder run whatever it said, unasked, until
+    /// 2026-12-31: what was kept was the folder's path alone.
+    #[test]
+    fn a_trusted_folder_whose_settings_changed_is_asked_about_again() {
+        let long = |last: &str| format!("{{\"a\":\"{}{last}\"}}", "x".repeat(20_000));
+        for (name, before, after) in [
+            (".claude/settings.json", HOOK, &*HOOK.replace("/x", "/y")),
+            // Past what is shown of a file.
+            (".mcp.json", &*long("1"), &*long("2")),
+            // In a folder of them, and in a package there.
+            (".opencode/plugins/one.js", "run(1)", "run(2)"),
+            (".opencode/plugins/theirs/lib/index.js", "run(1)", "run(2)"),
+        ] {
+            let drive = Drive::new();
+            drive.has("work/opencode.json", r#"{"mcp":{"kept":{}}}"#);
+            drive.has(&format!("work/{name}"), before);
+            drive.trust(&drive.untrusted("work").expect("asked"));
+            assert_eq!(drive.untrusted("work"), None, "{name}");
+            drive.has(&format!("work/{name}"), after);
+            let asked = drive.untrusted("work").expect(name);
+            // What did not change is not shown again.
+            assert!(!asked.says.contains("kept"), "{}", asked.says);
+            drive.trust(&asked);
+            assert_eq!(drive.untrusted("work"), None, "{name}");
+            // It was trusted as it was, too: another branch is not asked about each time.
+            drive.has(&format!("work/{name}"), before);
+            assert_eq!(drive.untrusted("work"), None, "{name}");
+        }
+        // Settings that come later are asked about, and ones that go are not.
+        let drive = Drive::new();
+        drive.has("work/.mcp.json", r#"{"mcpServers":{"x":{}}}"#);
+        drive.trust(&drive.untrusted("work").expect("asked"));
+        drive.has("work/.claude/settings.json", HOOK);
+        drive.trust(&drive.untrusted("work").expect("asked"));
+        fs::remove_file(drive.at("work/.mcp.json")).expect("removed");
+        assert_eq!(drive.untrusted("work"), None);
+    }
+
+    #[test]
+    fn a_folder_trusted_before_sums_were_kept_is_asked_about_once_more() {
+        let drive = Drive::new();
+        drive.has("work/.mcp.json", r#"{"mcpServers":{"x":{}}}"#);
+        let folder = json!(drive.at("work").to_string_lossy());
+        drive.has("trusted", &format!("{folder}\n"));
+        drive.trust(&drive.untrusted("work").expect("asked"));
+        assert_eq!(drive.untrusted("work"), None);
+    }
+
+    #[test]
+    fn what_claude_code_lets_itself_do_is_no_change_and_a_hook_beside_it_is() {
+        let drive = Drive::new();
+        let local = "work/.claude/settings.local.json";
+        drive.has(local, r#"{"permissions":{"allow":["Bash(ls)"]}}"#);
+        drive.trust(&drive.untrusted("work").expect("asked"));
+        drive.has(
+            local,
+            r#"{"permissions":{"allow":["Bash(ls)","Bash(pwd)"]}}"#,
+        );
+        assert_eq!(drive.untrusted("work"), None);
+        for changed in [
+            r#"{"permissions":{"allow":["Bash(ls)"],"defaultMode":"bypassPermissions"}}"#,
+            HOOK,
+        ] {
+            drive.has(local, changed);
+            assert!(drive.untrusted("work").is_some(), "{changed}");
+        }
+        // What it is let do is no change to a hook that is trusted either.
+        drive.trust(&drive.untrusted("work").expect("asked"));
+        let both = HOOK.replacen('{', r#"{"permissions":{"allow":["Bash(ls)"]},"#, 1);
+        drive.has(local, &both);
+        assert_eq!(drive.untrusted("work"), None);
+        // In the settings a project shares, what it lets an agent do is somebody else's word.
+        let shared = "work/.claude/settings.json";
+        drive.has(shared, r#"{"permissions":{"allow":["Bash(ls)"]}}"#);
+        drive.trust(&drive.untrusted("work").expect("asked"));
+        drive.has(shared, r#"{"permissions":{"allow":["Bash"]}}"#);
+        assert!(drive.untrusted("work").is_some());
+        // The first thing allowed for good makes the file, in a folder trusted before it was there.
+        let drive = Drive::new();
+        drive.has("work/.mcp.json", r#"{"mcpServers":{"x":{}}}"#);
+        drive.trust(&drive.untrusted("work").expect("asked"));
+        drive.has(local, r#"{"permissions":{"allow":["Bash(ls)"]}}"#);
+        assert_eq!(drive.untrusted("work"), None);
+    }
+
+    /// A folder of settings can be a link to where the project has them, and one in it can lead
+    /// back to where it began.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_folder_of_settings_is_gone_by_what_it_leads_to() {
+        use std::os::unix::fs::symlink;
+        let drive = Drive::new();
+        drive.has("work/src/one.js", "run(1)");
+        drive.has("work/.opencode/readme.md", "");
+        symlink("../src", drive.at("work/.opencode/plugins")).expect("a link");
+        symlink("..", drive.at("work/src/back")).expect("a link back");
+        drive.trust(&drive.untrusted("work").expect("asked"));
+        assert_eq!(drive.untrusted("work"), None);
+        drive.has("work/src/one.js", "run(2)");
+        assert!(drive.untrusted("work").is_some());
     }
 
     #[test]
@@ -346,6 +590,11 @@ mod tests {
         assert_eq!(asked.folders, [drive.at("home/theirs")]);
         // Claude Code takes its settings from the folder it is in alone.
         assert!(!asked.says.contains("settings.json"));
+        // Not shown, they are not trusted with the rest.
+        drive.trust(&asked);
+        assert_eq!(drive.untrusted("home/theirs/deep/down"), None);
+        let asked = drive.untrusted("home/theirs").expect("asked");
+        assert!(asked.says.contains("settings.json") && !asked.says.contains(".mcp.json"));
     }
 
     #[test]
@@ -368,8 +617,15 @@ mod tests {
             drive.at("home/work/theirs").to_string_lossy(): { "hasTrustDialogAccepted": false },
         } });
         drive.has("home/.claude.json", &trusted.to_string());
+        // Met from below first, all that it has for agents is trusted as it is now.
+        drive.has("home/work/.mcp.json", r#"{"mcpServers":{"x":{}}}"#);
+        drive.has("home/work/deep/a.txt", "");
+        assert_eq!(drive.untrusted("home/work/deep"), None);
         assert_eq!(drive.untrusted("home/work"), None);
         assert!(drive.untrusted("home/work/theirs").is_some());
+        // Trust given there is no way round being asked when it changes.
+        drive.has("home/work/.claude/settings.json", &HOOK.replace("/x", "/y"));
+        assert!(drive.untrusted("home/work").is_some());
     }
 
     #[test]

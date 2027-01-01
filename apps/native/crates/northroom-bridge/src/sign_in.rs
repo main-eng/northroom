@@ -218,7 +218,6 @@ mod tests {
                 command: "./agent".to_owned(),
             },
             arguments: vec!["--its-own".to_owned()],
-            environment: Vec::new(),
         };
         let home = start::programs(keeps_in).join("an-agent").join("1.0.0");
         fs::create_dir_all(&home).expect("its folder");
