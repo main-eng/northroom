@@ -16,6 +16,7 @@ pub mod layout;
 pub mod media;
 pub mod merge;
 pub mod players;
+pub mod versions;
 pub mod watch;
 pub mod words;
 

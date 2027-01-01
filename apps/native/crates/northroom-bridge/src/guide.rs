@@ -12,6 +12,7 @@ pub const SEE_WIDGET: &str = "see_widget";
 pub const PIN_WIDGET: &str = "pin_widget";
 pub const UNPIN_WIDGET: &str = "unpin_widget";
 pub const ARRANGE_WIDGETS: &str = "arrange_widgets";
+pub const PUT_WIDGET_BACK: &str = "put_widget_back";
 pub const SETTINGS_GUIDE: &str = "settings_guide";
 
 /// What the agent is told as a conversation opens. It is read in every conversation, so it
@@ -24,7 +25,7 @@ pinned to Home, which shows while no file or conversation does. Do not build an 
 panel for another program instead, unless they ask for one or are working on such code. Call \
 widget_guide first, write the file, look at it with see_widget until it looks right, then pin it \
 yourself with pin_widget. When they want one moved, resized or gone, use arrange_widgets or \
-unpin_widget. Change what is pinned only when they ask for something that needs it, and say what \
+unpin_widget; as it was before a change, put_widget_back. Change what is pinned only when they ask for something that needs it, and say what \
 you changed. To show them any other file you made, call open_file; it opens in Northroom. The tabs \
 of Northroom on their phone are in .phone-tabs.json, a hidden file at the top of their folder: \
 widget_guide says how to change them. Northroom's own settings (its keyboard shortcuts, theme, text size and the agents it \
@@ -166,5 +167,6 @@ when they want one on the computer only, or as an icon in a widget of links, whi
 Call see_widget, look at the pictures, and fix what is cut off, cramped, empty or hard to read.
 When it is right, pin it yourself with pin_widget. It loads again by itself when you change the
 file, so a pinned widget is changed by editing it. If the person wants it larger, or in another
-place, use arrange_widgets. Then say in a sentence what it does.
+place, use arrange_widgets. Northroom keeps how each widget was: when they want one back as it was,
+call put_widget_back, and don't write it again from memory. Then say in a sentence what it does.
 "#;

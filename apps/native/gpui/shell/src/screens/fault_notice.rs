@@ -1,7 +1,7 @@
 //! The notice at the foot of a live page in which something went wrong (`page::faults`): that it
-//! did, a button that has an agent fix it, and a mark that puts it away. It is drawn over the
-//! page and takes the presses on itself alone. The pointer resting on its words is told what the
-//! page said.
+//! did, a button that puts a widget back as it was, one that has an agent fix it, and a mark that
+//! puts the notice away. It is drawn over the page and takes the presses on itself alone. The
+//! pointer resting on its words is told what the page said.
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -18,6 +18,7 @@ use northroom_core::page::faults::{self, Fault, Placed, TITLE_FONT, Words};
 
 /// What the person answered, or rests the pointer on.
 pub enum Answer {
+    GoBack,
     Fix,
     PutAway,
     /// A part of the notice with something to say, and what (`None`: the pointer left it).
@@ -28,6 +29,7 @@ pub enum Answer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
     Title,
+    Back,
     Fix,
     Away,
 }
@@ -39,6 +41,7 @@ pub struct FaultNotice {
     /// The page's frame in the window, at whose foot it is.
     page: Bounds<Pixels>,
     laid: Placed,
+    back: Option<Entity<Button>>,
     fix: Option<Entity<Button>>,
     away: State,
     /// What the pointer rests on. A part can hear that the pointer left it after the next one
@@ -54,32 +57,44 @@ impl EventEmitter<Answer> for FaultNotice {}
 
 impl FaultNotice {
     pub fn new(words: Words, fault: &Fault, cx: &mut Context<Self>) -> Self {
-        let label = Label::Title {
-            title: words.fix.to_owned(),
-            icon: None,
-            inset: 10.0,
-        };
-        let asks = words.fix_hint.is_some();
-        let fix = asks.then(|| {
+        let mut button = |look, title: &str| {
+            let title = title.to_owned();
+            let label = Label::Title {
+                title,
+                icon: None,
+                inset: 10.0,
+            };
             cx.new(|_| Button {
                 enabled: false,
-                ..Button::new(Look::Primary, label)
+                ..Button::new(look, label)
             })
-        });
+        };
+        let back = words.back.map(|(title, _)| button(Look::Outline, title));
+        let asks = words.fix_hint.is_some();
+        let fix = asks.then(|| button(Look::Primary, words.fix));
         let settles = cx.spawn(async move |notice, cx| {
             cx.background_executor().timer(faults::SETTLES).await;
             let _ = notice.update(cx, Self::settle);
         });
         let mut heard = Vec::new();
+        if let Some(back) = &back {
+            heard.push(cx.subscribe(back, |_, _, _: &Pressed, cx| cx.emit(Answer::GoBack)));
+            heard.push(cx.observe(back, |notice, back, cx| {
+                notice.pointed_at(Part::Back, &back, cx);
+            }));
+        }
         if let Some(fix) = &fix {
             heard.push(cx.subscribe(fix, |_, _, _: &Pressed, cx| cx.emit(Answer::Fix)));
-            heard.push(cx.observe(fix, Self::pointed_at_fix));
+            heard.push(cx.observe(fix, |notice, fix, cx| {
+                notice.pointed_at(Part::Fix, &fix, cx);
+            }));
         }
         Self {
             words,
             says: fault.says.clone(),
             page: Bounds::default(),
-            laid: faults::lay_out(Rect::default(), 0.0, None),
+            laid: faults::lay_out(Rect::default(), 0.0, None, None),
+            back,
             fix,
             away: State::Resting,
             over: None,
@@ -89,12 +104,12 @@ impl FaultNotice {
         }
     }
 
-    /// Its button and its mark take presses from now on.
+    /// Its buttons and its mark take presses from now on.
     fn settle(&mut self, cx: &mut Context<Self>) {
         self.settled = true;
-        if let Some(fix) = &self.fix {
-            fix.update(cx, |fix, cx| {
-                fix.enabled = true;
+        for button in [&self.back, &self.fix].into_iter().flatten() {
+            button.update(cx, |button, cx| {
+                button.enabled = true;
                 cx.notify();
             });
         }
@@ -111,18 +126,24 @@ impl FaultNotice {
         let (origin, size) = (page.origin, page.size);
         let room = Rect::new(of(origin.x), of(origin.y), of(size.width), of(size.height));
         let title = kit::text::width(self.words.title, TITLE_FONT.face());
-        let fix = self.fix.as_ref().map(|fix| fix.read(cx).size().0);
-        self.laid = faults::lay_out(room, f64::from(title), fix.map(f64::from));
-        if let (Some(fix), Some(at)) = (&self.fix, self.laid.fix) {
-            fix.update(cx, |fix, cx| fix.place(at.bounds(), cx));
+        let wide = |button: &Option<Entity<Button>>| {
+            let button = button.as_ref()?;
+            Some(f64::from(button.read(cx).size().0))
+        };
+        let (back, fix) = (wide(&self.back), wide(&self.fix));
+        self.laid = faults::lay_out(room, f64::from(title), back, fix);
+        for (button, at) in [(&self.back, self.laid.back), (&self.fix, self.laid.fix)] {
+            if let (Some(button), Some(at)) = (button, at) {
+                button.update(cx, |button, cx| button.place(at.bounds(), cx));
+            }
         }
         cx.notify();
     }
 
-    /// The pointer came to the button or left it, which the button alone knows.
-    fn pointed_at_fix(&mut self, fix: Entity<Button>, cx: &mut Context<Self>) {
-        let over = fix.read_with(cx, |fix, _| fix.hovered && !fix.pressed);
-        self.rests(Part::Fix, over, cx);
+    /// The pointer came to the button that is `part` or left it, which the button alone knows.
+    fn pointed_at(&mut self, part: Part, button: &Entity<Button>, cx: &mut Context<Self>) {
+        let over = button.read_with(cx, |button, _| button.hovered && !button.pressed);
+        self.rests(part, over, cx);
     }
 
     /// The pointer is over `part`, or not.
@@ -141,6 +162,10 @@ impl FaultNotice {
                 self.laid.title.unwrap_or(self.laid.panel),
                 self.says.clone(),
             ),
+            Part::Back => {
+                let hint = self.words.back.map_or("", |(_, hint)| hint);
+                (self.laid.back.unwrap_or(self.laid.panel), hint.to_owned())
+            }
             Part::Fix => {
                 let hint = self.words.fix_hint.clone();
                 (
@@ -224,6 +249,7 @@ impl Render for FaultNotice {
         );
         let parts = at_window_frames(panel)
             .child(self.title(cx))
+            .children(self.back.clone().filter(|_| self.laid.back.is_some()))
             .children(self.fix.clone())
             .child(self.away(cx));
         placed("page-fault", cx.entity_id(), panel)
@@ -256,6 +282,7 @@ mod tests {
         cx.update(|cx| kit::text::install(cx.text_system().clone()));
         let words = Words {
             title: "Something went wrong",
+            back: Some(("Go Back", "As it was")),
             fix: "Fix",
             fix_hint: agent.map(|agent| format!("Ask {agent} to fix it")),
             away: "Dismiss",
@@ -271,6 +298,7 @@ mod tests {
             window.activate_window();
             cx.subscribe(&notice, move |_, answer: &Answer, _| {
                 heard.borrow_mut().push(match answer {
+                    Answer::GoBack => "back".to_owned(),
                     Answer::Fix => "fix".to_owned(),
                     Answer::PutAway => "away".to_owned(),
                     Answer::Rests(rest) => rest.clone().map_or(String::new(), |(_, says)| says),
@@ -293,10 +321,12 @@ mod tests {
         let (notice, answers, cx) = shown(cx, Some("Claude"));
         let laid = cx.update(|_, cx| notice.read(cx).laid);
         let (title, fix) = (laid.title.expect("room"), laid.fix.expect("an agent"));
+        let back = laid.back.expect("an earlier one");
         // Each hint takes the place of the one before it, and none is left behind: what counts is
         // the last thing said at each move, which is all the window draws.
         for (at, hint) in [
             (title.bounds().center(), "boom"),
+            (back.bounds().center(), "As it was"),
             (fix.bounds().center(), "Ask Claude to fix it"),
             (laid.away.bounds().center(), "Dismiss"),
             (title.bounds().center(), "boom"),
@@ -309,14 +339,15 @@ mod tests {
         cx.executor().advance_clock(SETTLES);
         cx.run_until_parked();
         answers.borrow_mut().clear();
-        cx.simulate_click(fix.bounds().center(), Modifiers::default());
-        cx.simulate_click(laid.away.bounds().center(), Modifiers::default());
+        for part in [back, fix, laid.away] {
+            cx.simulate_click(part.bounds().center(), Modifiers::default());
+        }
         let did = answers
             .borrow()
             .iter()
-            .filter(|did| ["fix", "away"].contains(&did.as_str()))
+            .filter(|did| ["back", "fix", "away"].contains(&did.as_str()))
             .count();
-        assert_eq!(did, 2, "{:?}", answers.borrow());
+        assert_eq!(did, 3, "{:?}", answers.borrow());
     }
 
     /// A page can throw at the first press of two, or as the pointer comes over a button that lies

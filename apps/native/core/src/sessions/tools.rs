@@ -66,6 +66,7 @@ enum Does {
     SeeWidget { path: PathBuf },
     PinWidget { path: PathBuf, place: Option<Cells> },
     UnpinWidget { path: PathBuf },
+    PutWidgetBack { path: PathBuf, at: Option<String> },
     ArrangeWidgets(Arrange),
     SettingsGuide {},
 }
@@ -271,6 +272,9 @@ fn does(by: &Asker, tool: &str) {
             in_drive(|columns| pin_first(columns, &path, place, asker.as_deref()))
         }
         Does::UnpinWidget { path } => in_drive(|columns| unpin(columns, &path)),
+        Does::PutWidgetBack { path, at } => {
+            in_drive(|columns| put_back(columns, &path, at.as_deref()))
+        }
         Does::ArrangeWidgets(to) => in_drive(|columns| arrange(columns, to)),
         Does::SettingsGuide {} => return reply(by, request, Ok(settings_now())),
         Does::SeeWidget { path } => match in_drive(|columns| seen_at(columns, &path)) {
@@ -428,6 +432,13 @@ fn unpin(columns: &mut Columns, path: &Path) -> Result<Value, String> {
         (_, WidgetAction::Pin | WidgetAction::Full) => return Err(NOT_PINNED.to_owned()),
     }
     Ok(pinned(columns))
+}
+
+/// Puts the widget at `path` back as it was before it last changed, or `at` a time.
+fn put_back(columns: &mut Columns, path: &Path, at: Option<&str>) -> Result<Value, String> {
+    let path = seen_at(columns, path)?;
+    let back = crate::page::versions::go_back(columns, &path, at)?;
+    Ok(json!({ "now": back.now, "kept": back.kept }))
 }
 
 /// Arranges the widgets as the agent asks; asked for nothing, it only says how they are.

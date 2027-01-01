@@ -38,7 +38,7 @@ reason it was rejected.
   - A catalog beside the drive: it drifts.
   - Hosted storage: quotas, deletion, and files leave the computer.
   - An app-owned store or custom formats: the folder stops being the truth, and models don't know the format.
-  - A Changes tab that listed and diffed what the terminals changed, with a snapshot store in the app's data folder: built, then removed on 2026-11-26 because the owner found it wasn't needed.
+  - A Changes tab that listed and diffed what the terminals changed, with a snapshot store in the app's data folder: built, then removed on 2026-11-26 because the owner found it wasn't needed. Going back a widget's change (ADR-0038) keeps copies there too, and is less: of widgets' pages alone, with no list and no differences to read.
 
 ## ADR-0003: No authoring format of our own; agents use their own tools
 
@@ -904,6 +904,7 @@ reason it was rejected.
 - **A page can report what it caught** with the web's own `reportError(error)`, so there is no call of ours to learn or to keep. The widget guide has agents use it, and has a press that asks something else to act wait for its answer and take silence for a failure. This is the part that would have caught the owner's button, and no app can do it for a page.
 - **A web address another program hands the app opens in a web tab** (`ffi::open_address_here`), in front or waiting as a file does (ADR-0024). macOS makes an app the default browser when a person has it open all their HTML files, so this happens to people who never chose a browser. A link opened with ⌥, or by a page that asks for the system's app, goes to another browser then, the one that is open before one that is not (`platform::open_in_another_browser`): the system would hand it back. What is neither a file nor a web address is said in the log.
 - **A later version** may add fields to what a page posts and to what is told of it. The messages are between a page and the app that serves it, so they are never older or newer than each other.
+- **Go Back beside Fix** (2026-12-31, ADR-0038), on a widget that has an earlier version. It asks no agent and costs nothing, and what broke a widget is most often the last change to it.
 - **Not done:** the phone shows a page's errors nowhere (Open).
 
 ## ADR-0034: The first run is a game's title screen: a theme, the AIs, a folder, and a first message
@@ -954,6 +955,15 @@ reason it was rejected.
 - **`NR_RULES` names a second folder for a check, and can only forbid more.** The plan had it only in builds made for checks. This is safer: the program that is checked is the one that ships, and a person who sets it can lock themselves out and no more.
 - **Rejected:** a setting in `settings.json` (the person can change it back, so it is no rule); leaving it to the company's network to block the relays (two devices on one network still link); a Northroom for companies without pairing (a second product, and anyone could install the other one); Windows' policies in the registry and Apple's profiles (three ways for one rule; read them too once a company asks).
 - **Limits:** an administrator can take the file away. Versions up to 1.27.0 don't read it, and the source is public, so a company also has to say which programs may run. That also answers a way round the review suspected and nobody has tried: a program of the person's own that makes Windows look for drive C: elsewhere. The other device isn't told why it can't get in.
+
+## ADR-0038: A widget goes back to how it was
+
+- An agent changes a widget by writing its file again, and the one before is gone. Asked in a new conversation to put back what another had redesigned, Claude Code did it for 4 of 5 pages, to the letter, by reading the other conversation's own records; for the fifth it found nothing and said so (2026-12-31). Those records are one maker's, on one computer, for as long as it keeps them. So Northroom keeps how each widget was (`page::versions`).
+- **A page is kept as it loads on Home**, whoever changed it, in the app's own folder. Watching what is shown catches every writer, which no agent's record does, and what nobody saw is no version to go back to. Only a pinned page is kept, and only its HTML file: a page in a tab may be anything, and a widget's data is the person's and goes on from where it is.
+- **Twenty versions of each at the most**, thinned by time so that the last hours have many and last month still has one; none of a page longer than 1 MB. Changes less than a minute apart are one, since an agent writes, looks and writes again. They go 30 days after the page does.
+- **Two ways back.** **Go Back** in the notice on a widget that broke (ADR-0033), and `put_widget_back` for an agent that is asked (ADR-0030), one change back or to how it was at a time. What is in place is kept first, so going back can itself be taken back, and a version the person went back from is passed over by the next one.
+- **Left out:** Undo on Home. A widget that a job writes every hour would put its figures on top of what the person moved, and ⌘Z would bring back old ones. A list of versions to look through (ADR-0002). One before the app that keeps them was installed, and the changes made while Home was not in sight, of which the last counts.
+- **Rejected:** leaving it to the agents (above). Git in the person's folder: it is theirs, and most have none. The system's own versions: Windows and Linux keep none unless the person set it up.
 
 ## Design rules
 

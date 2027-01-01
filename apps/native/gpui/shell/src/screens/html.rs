@@ -280,19 +280,24 @@ impl Html {
     /// Takes in what the page posted of what went wrong in it, the person having last `acted` in
     /// it so long ago, if they did.
     fn hear(&mut self, message: &str, acted: Option<Duration>, cx: &mut Context<Self>) {
-        let shown = match self.showing {
+        if self.faults.hear(message, self.shown(acted)) {
+            self.say_fault(cx);
+        }
+    }
+
+    fn shown(&self, acted: Option<Duration>) -> Shown {
+        match self.showing {
             Showing::Tab { .. } => Shown::Tab { acted },
             Showing::Widget { .. } => Shown::Widget,
-        };
-        if self.faults.hear(message, shown) {
-            self.say_fault(cx);
         }
     }
 
     /// Shows the notice of what went wrong, or takes it away once there is nothing to say.
     fn say_fault(&mut self, cx: &mut Context<Self>) {
+        let shown = self.shown(None);
         self.notice = self.faults.first().map(|fault| {
-            let notice = cx.new(|cx| FaultNotice::new(faults::words(), fault, cx));
+            let words = faults::words(&self.page.file, shown);
+            let notice = cx.new(|cx| FaultNotice::new(words, fault, cx));
             let heard = cx.subscribe(&notice, |html, _, said, cx| html.answered(said, cx));
             (notice, heard)
         });
@@ -307,6 +312,12 @@ impl Html {
         match said {
             Told::Rests(rest) => return cx.emit(Ask::Tooltip(rest.clone())),
             Told::PutAway => self.faults.put_away(),
+            Told::GoBack => {
+                if !self.faults.go_back(&self.page.file) {
+                    return;
+                }
+                cx.emit(Ask::Changed);
+            }
             Told::Fix => {
                 if !self.faults.fix(&self.page.file) {
                     return;

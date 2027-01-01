@@ -259,6 +259,28 @@ pub fn listed() -> Value {
             widget(),
         ),
         tool(
+            guide::PUT_WIDGET_BACK,
+            "Put a widget back",
+            "Put a widget's page back as it was before it last changed, or as it was at a time, when \
+             the person asks for that. Northroom keeps the last versions of each, whoever changed \
+             it. Only the HTML file changes, not its data, and how it is now is kept too. Answers \
+             with the times there are versions from.",
+            takes(
+                json!({
+                    "path": {
+                        "type": "string",
+                        "description": "The widget's HTML file, in the person's folder.",
+                    },
+                    "at": {
+                        "type": "string",
+                        "description": "When it was as they want it, in their own time, such as \
+                            2026-12-31 08:00. Left out, it goes back one change.",
+                    },
+                }),
+                &["path"],
+            ),
+        ),
+        tool(
             guide::ARRANGE_WIDGETS,
             "Arrange the widgets",
             "See what is pinned, or change how it is arranged when the person asks for that: the \
@@ -322,12 +344,14 @@ fn called(params: &Value, does: impl Fn(&str, &Value) -> Value) -> Value {
         .is_some_and(|path| !path.trim().is_empty());
     let done = match tool {
         guide::ARRANGE_WIDGETS | guide::SETTINGS_GUIDE => does(tool, with),
-        guide::OPEN_FILE | guide::SEE_WIDGET | guide::PIN_WIDGET | guide::UNPIN_WIDGET => {
-            match names_file {
-                true => does(tool, with),
-                false => wrong("Name the file with `path`."),
-            }
-        }
+        guide::OPEN_FILE
+        | guide::SEE_WIDGET
+        | guide::PIN_WIDGET
+        | guide::UNPIN_WIDGET
+        | guide::PUT_WIDGET_BACK => match names_file {
+            true => does(tool, with),
+            false => wrong("Name the file with `path`."),
+        },
         _ => wrong("Northroom has no such tool."),
     };
     if let Some(why) = done["wrong"].as_str() {
@@ -343,8 +367,20 @@ fn called(params: &Value, does: impl Fn(&str, &Value) -> Value) -> Value {
             "It is open in a tab beside the one the person is in, marked as new.",
             false,
         ),
+        guide::PUT_WIDGET_BACK => said(&went_back(&done), false),
         _ => said(&format!("Done. The widgets are now: {done}"), false),
     }
+}
+
+fn went_back(done: &Value) -> String {
+    let kept = done["kept"].as_array().into_iter().flatten();
+    let kept: Vec<&str> = kept.filter_map(Value::as_str).collect();
+    format!(
+        "Done. Its page is as it was written at {}, and shows so by itself. Look at it with \
+         see_widget before you say that it is what they wanted. There are versions from: {}.",
+        done["now"].as_str().unwrap_or("that time"),
+        kept.join(", ")
+    )
 }
 
 fn said(text: &str, wrong: bool) -> Value {
@@ -457,6 +493,7 @@ mod tests {
                 guide::SEE_WIDGET,
                 guide::PIN_WIDGET,
                 guide::UNPIN_WIDGET,
+                guide::PUT_WIDGET_BACK,
                 guide::ARRANGE_WIDGETS,
                 guide::SETTINGS_GUIDE
             ]
@@ -495,6 +532,14 @@ mod tests {
         let full = |_: &str, _: &Value| wrong("Eight are pinned.");
         let told = text(answer(&call(guide::PIN_WIDGET, json!("a.html")), full));
         assert_eq!(told, ("Eight are pinned.".to_owned(), true));
+        let back = |_: &str, with: &Value| {
+            assert_eq!(with["path"], "a.html");
+            json!({ "now": "2026-12-31 08:00:12", "kept": ["2026-12-30 09:00:00", "2026-12-31 08:00:12"] })
+        };
+        let (told, wrong_) = text(answer(&call(guide::PUT_WIDGET_BACK, json!("a.html")), back));
+        let kept = "versions from: 2026-12-30 09:00:00, 2026-12-31 08:00:12.";
+        assert!(told.contains("written at 2026-12-31 08:00:12,") && told.ends_with(kept));
+        assert!(!wrong_);
         // What is pinned is asked for with nothing given.
         let asks = json!({ "id": 4, "method": "tools/call",
             "params": { "name": guide::ARRANGE_WIDGETS } });

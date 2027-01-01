@@ -16,6 +16,7 @@
 
 use crate::board::card::Font;
 use crate::geometry::Rect;
+use crate::page::versions;
 use crate::sessions::begin;
 use crate::strings::{self, key};
 use serde_json::Value;
@@ -130,7 +131,8 @@ pub struct Faults {
     /// What is not said again while the page is open here: what the person put away, and in a tab
     /// what the page throws with nobody pressing it.
     quiet: Vec<String>,
-    /// An agent was asked to put it right, so nothing is said until the page loads again.
+    /// An agent was asked to put it right, or it went back: nothing is said until the page loads
+    /// again.
     asked: bool,
 }
 
@@ -224,6 +226,22 @@ impl Faults {
         true
     }
 
+    /// Puts the widget at `page` back as it was before it last changed (`page::versions`), which
+    /// loads it again. False when it could not be, and the notice stays.
+    pub fn go_back(&mut self, page: &Path) -> bool {
+        let back = crate::places::with_own(|own| versions::go_back(own, page, None));
+        if let Some(Err(why)) = &back {
+            eprintln!("widget\tit did not go back: {why}");
+        }
+        let went = matches!(back, Some(Ok(_)));
+        if went {
+            self.told.clear();
+            // What is left of it may go on throwing until it loads.
+            self.asked = true;
+        }
+        went
+    }
+
     /// What an agent is asked of the page it knows as `page`.
     fn asks(&self, page: &str, language: &str) -> String {
         let said: Vec<String> = self
@@ -259,26 +277,34 @@ fn named(page: &Path) -> String {
 
 // MARK: The notice
 
-/// The words of the notice's title, of its button, and of what the pointer resting on each part
+/// The words of the notice's title, of its buttons, and of what the pointer resting on each part
 /// is told.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Words {
     pub title: &'static str,
+    /// The button that puts a widget back as it was, and what it does; `None` where nothing of
+    /// that page is kept, and no button.
+    pub back: Option<(&'static str, &'static str)>,
     pub fix: &'static str,
     /// Which agent the button asks; `None` where there is none to ask, and no button.
     pub fix_hint: Option<String>,
     pub away: &'static str,
 }
 
-/// The notice's words now, with the agent the start box would start.
-pub fn words() -> Words {
+/// The notice's words now, on the page at `page`, with the agent the start box would start.
+pub fn words(page: &Path, shown: Shown) -> Words {
     let language = crate::ffi::interface_language();
+    let back = || {
+        let says = |key| strings::text(language, key);
+        (says(key::PAGE_FAULT_BACK), says(key::PAGE_FAULT_BACK_HINT))
+    };
     let asks = |begins: begin::Begins| {
         let agent = begins.agent.label();
         strings::format(language, key::PAGE_FAULT_FIX_HINT, &[("agent", agent)])
     };
     Words {
         title: strings::text(language, key::PAGE_FAULT),
+        back: (shown == Shown::Widget && versions::has_earlier(page)).then(back),
         fix: strings::text(language, key::PAGE_FAULT_FIX),
         fix_hint: begin::begins(None).map(asks),
         away: strings::text(language, key::PAGE_FAULT_AWAY),
@@ -291,9 +317,9 @@ pub const TITLE_FONT: Font = Font::sans(12.0, Font::REGULAR);
 const HEIGHT: f64 = 36.0;
 const IN: f64 = 10.0;
 pub const RADIUS: f64 = 10.0;
-/// The room at its ends and between its parts, and the sides of its button and its close mark.
+/// The room at its ends and between its parts, and the sides of its buttons and its close mark.
 const PAD: f64 = 6.0;
-const FIX_TALL: f64 = 26.0;
+const BUTTON_TALL: f64 = 26.0;
 const AWAY: f64 = 20.0;
 
 /// Where the notice and its parts are, in the window.
@@ -302,17 +328,23 @@ pub struct Placed {
     pub panel: Rect,
     /// Its title, where there is room for it.
     pub title: Option<Rect>,
+    /// The button that puts the page back, where there is room for it beside the other.
+    pub back: Option<Rect>,
     pub fix: Option<Rect>,
     pub away: Rect,
 }
 
-/// Lays the notice out at the foot of the page at `page`, with a title `title` wide and a button
-/// `fix` wide. A small widget has room for the button alone, or with none for the mark.
-pub fn lay_out(page: Rect, title: f64, fix: Option<f64>) -> Placed {
-    let button = fix.map_or(0.0, |wide| wide + PAD);
-    let bare = PAD + button + AWAY + PAD;
+/// Lays the notice out at the foot of the page at `page`, with a title `title` wide and its
+/// buttons, `back` and `fix`, as wide. A small widget has room for the buttons alone, or for one,
+/// or with none for the mark.
+pub fn lay_out(page: Rect, title: f64, back: Option<f64>, fix: Option<f64>) -> Placed {
+    let button = |wide: Option<f64>| wide.map_or(0.0, |wide| wide + PAD);
+    let room = page.width - 2.0 * IN;
+    let least = PAD + button(fix) + AWAY + PAD;
+    let back = back.filter(|_| fix.is_none() || least + button(back) <= room);
+    let bare = least + button(back);
     let whole = bare + title + 3.0 * PAD;
-    let says = whole <= page.width - 2.0 * IN;
+    let says = whole <= room;
     let width = if says { whole } else { bare };
     let left = page.x + (page.width - width) / 2.0;
     let panel = Rect::new(left, page.max_y() - IN - HEIGHT, width, HEIGHT);
@@ -320,10 +352,13 @@ pub fn lay_out(page: Rect, title: f64, fix: Option<f64>) -> Placed {
         Rect::new(x, panel.y + (HEIGHT - height) / 2.0, width, height)
     };
     let away = part(panel.x + width - PAD - AWAY, AWAY, AWAY);
+    let fix = fix.map(|wide| part(away.x - PAD - wide, wide, BUTTON_TALL));
+    let end = fix.unwrap_or(away).x - PAD;
     Placed {
         panel,
         title: says.then(|| part(panel.x + 2.0 * PAD, title, HEIGHT)),
-        fix: fix.map(|wide| part(away.x - PAD - wide, wide, FIX_TALL)),
+        back: back.map(|wide| part(end - wide, wide, BUTTON_TALL)),
+        fix,
         away,
     }
 }
@@ -493,16 +528,19 @@ mod tests {
 
     #[test]
     fn the_notice_is_in_the_page_and_says_less_in_a_small_one() {
-        for (width, height, says) in [
-            (1040.0, 700.0, true),
-            (340.0, 300.0, true),
-            (120.0, 100.0, false),
+        for (width, height, says, both) in [
+            (1040.0, 700.0, true, true),
+            (340.0, 300.0, true, true),
+            (200.0, 140.0, false, true),
+            (120.0, 100.0, false, false),
         ] {
             let page = Rect::new(30.0, 40.0, width, height);
-            let laid = lay_out(page, 122.0, Some(38.0));
+            let laid = lay_out(page, 122.0, Some(68.0), Some(38.0));
             assert_eq!(laid.title.is_some(), says, "{width}");
-            let parts = [Some(laid.panel), laid.title, laid.fix, Some(laid.away)];
-            for part in parts.into_iter().flatten() {
+            assert_eq!(laid.back.is_some(), both, "{width}");
+            let parts = [Some(laid.panel), laid.title, laid.back, laid.fix];
+            let parts = parts.into_iter().chain([Some(laid.away)]);
+            for part in parts.flatten() {
                 assert!(
                     part.x >= page.x && part.x + part.width <= page.x + width,
                     "{width}"
@@ -514,11 +552,17 @@ mod tests {
             }
             let fix = laid.fix.expect("a button");
             assert!(fix.x + fix.width <= laid.away.x);
+            let back = laid.back.unwrap_or(fix);
+            assert!(laid.back.is_none_or(|back| back.x + back.width <= fix.x));
             assert!(laid
                 .title
-                .is_none_or(|title| title.x + title.width <= fix.x));
+                .is_none_or(|title| title.x + title.width <= back.x));
         }
         let page = Rect::new(0.0, 0.0, 340.0, 300.0);
-        assert_eq!(lay_out(page, 122.0, None).fix, None);
+        assert_eq!(lay_out(page, 122.0, None, None).fix, None);
+        // With no agent to ask, a widget can still go back.
+        let alone = lay_out(page, 122.0, Some(68.0), None);
+        let back = alone.back.expect("a button");
+        assert!(back.x + back.width <= alone.away.x);
     }
 }

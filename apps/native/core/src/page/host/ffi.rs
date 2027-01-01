@@ -152,7 +152,7 @@ fn answer_box(reply: Reply) -> *mut NrHostAnswer {
 
 /// Opens a host that runs the drive's HTML file `file` as a live page, serving its folder. The
 /// files the page reads and the databases it asks are watched with the window's pages
-/// (`page::watch`), whenever it does so.
+/// (`page::watch`), whenever it does so, and a widget's page is kept as it is (`page::versions`).
 ///
 /// # Safety
 /// `file` and `resources` must point to NUL-terminated strings.
@@ -166,6 +166,9 @@ pub unsafe extern "C" fn nr_host_open_page(
     let host = Host::page(Path::new(&file), Path::new(&resources));
     let page = PathBuf::from(file);
     NrHost::opened(host.telling(Box::new(move |used| {
+        if used == Used::File(&page) {
+            crate::page::versions::shown(&page);
+        }
         let is_new = crate::page::watch::with(|pages| match used {
             Used::Database(database) => pages.asked(database),
             Used::File(file) => pages.read(&page, file),

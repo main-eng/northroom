@@ -417,6 +417,8 @@
   "page_fault_asks_pressed": "It came after I pressed “{name}”. ",
   "page_fault_asks_pressed_it": "It came after I pressed something in the page. ",
   "page_fault_away": "Dismiss",
+  "page_fault_back": "Go Back",
+  "page_fault_back_hint": "Put the widget back as it was before it last changed",
   "page_fault_fix": "Fix",
   "page_fault_fix_hint": "Ask {agent} to fix it",
   "page_media_board": "Board media",

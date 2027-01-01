@@ -159,6 +159,15 @@ again.
   each one a fallback: `var(--nr-foreground, light-dark(#202722, #f0f4f1))`.
 - To tell a phone from a computer, ask `matchMedia("(hover: none)").matches`.
 
+## Put a widget back as it was
+
+Northroom keeps the last versions of each widget's page as it shows them on Home. When you don't like what
+a change made of one, ask your agent: "Put my habits widget back as it was", or "as it was this
+morning". How it is now is kept too, so you can change your mind.
+
+Only the page goes back. What you wrote in the widget stays as it is. Up to 20 versions of each are kept
+on your computer, fewer the longer ago, and none of a page larger than 1 MB.
+
 ## When a widget breaks
 
 A widget whose script fails says **Something went wrong** at its foot. Rest the pointer on that to
@@ -166,6 +175,8 @@ read what the page said.
 
 - **Fix** starts a session that asks your agent to put it right. It is told which page it is, what
   went wrong and what you had pressed. Nothing is sent until you press it.
+- **Go Back** puts the widget back as it was before it last changed. It is there when Northroom has an
+  earlier version.
 - **×** puts it away. The same error is not shown again until you reopen Northroom.
 
 An HTML file open in a tab says so too, but only when the error follows something you pressed or
