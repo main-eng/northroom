@@ -12,8 +12,8 @@
 //! place of the grid (`conversation`). The terminal stays attached under it and takes the keys.
 //!
 //! With ⌘ held (Control elsewhere) the link, address or path under the pointer is underlined
-//! and a press opens it (`terminal::links`): a web address in a web tab, or with ⌥ also held in
-//! the browser (`kit::platform::follow_address`); ⌘F finds in the grid's text (`find`).
+//! and a press opens it (`terminal::links`): a web address in the default browser, or with ⌥ also
+//! held in the other (`kit::platform::follow_address`); ⌘F finds in the grid's text (`find`).
 
 pub(super) mod conversation;
 mod find;
@@ -1073,9 +1073,9 @@ impl Terminal {
     }
 
     /// A single left press with ⌘ held (Control elsewhere) on a link, an address or a path
-    /// that exists opens it: a file in a tab, an address in a web tab, or with ⌥ also held in
-    /// the browser. True when it opened
-    /// something, so neither the press nor its release is the terminal's.
+    /// that exists opens it: a file in a tab, an address in the default browser, or with ⌥ also
+    /// held in the other (`follow_address`). True when it opened something, so neither the press
+    /// nor its release is the terminal's.
     fn open_link(
         &mut self,
         event: &MouseDownEvent,

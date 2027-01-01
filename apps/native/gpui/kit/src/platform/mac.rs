@@ -25,7 +25,7 @@ pub use accessibility::{
     forget_hosted, hosted_element, report_accessibility_focus, show_hosted, show_placeholder,
 };
 pub use alert::{Alert, AlertStyle, run_alert};
-pub use browser::open_in_another_browser;
+pub use browser::{is_default_browser, open_in_another_browser};
 pub use dock::{show_app_icon, tell_dock};
 pub use drag::drag_files_out;
 pub use files::{reveal, share};

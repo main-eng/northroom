@@ -1257,12 +1257,9 @@ impl Page {
     }
 
     /// The address of the link a press at page point `at` would open with the keys `held`, as
-    /// the core says (`page_link_pressed`): a plain press, or one with ⌘ alone.
+    /// the core says (`page_link_pressed`, `opens_links`).
     fn link_at(&self, at: Point<Pixels>, held: Modifiers, cx: &Context<Self>) -> Option<String> {
-        let always = held.platform;
-        if held.shift || held.alt || (held.control || held.platform) != always {
-            return None;
-        }
+        let always = opens_links(held)?;
         page_link_pressed(self.key(cx), f64::from(at.x), f64::from(at.y), always)
     }
 
@@ -2373,6 +2370,13 @@ fn media(step: &Step, _: &mut Pointer, window: &mut Window, cx: &mut App) -> Don
     Done::Done
 }
 
+/// Whether a press with the keys `held` opens a link (`None` when it does not), and then whether
+/// it does in the block being typed in too, as one with ⌘ does. ⌥ chooses only where the link
+/// opens (`kit::platform::follow_address`).
+fn opens_links(held: Modifiers) -> Option<bool> {
+    (!held.shift && (held.platform || !held.control)).then_some(held.platform)
+}
+
 /// The slots `layout` lends, copied out.
 fn slots_of(layout: &NrPageLayout) -> Vec<Slot> {
     if layout.slot_count == 0 {
@@ -2395,4 +2399,30 @@ fn blocks_of(layout: &NrPageLayout) -> Vec<Bounds<Pixels>> {
         .iter()
         .map(|block| rect(&block.frame))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn option_chooses_where_a_link_opens_and_not_whether() {
+        for alt in [false, true] {
+            let plain = Modifiers {
+                alt,
+                ..Modifiers::default()
+            };
+            assert_eq!(opens_links(plain), Some(false));
+            let platform = Modifiers {
+                platform: true,
+                ..plain
+            };
+            assert_eq!(opens_links(platform), Some(true));
+            let shift = Modifiers {
+                shift: true,
+                ..plain
+            };
+            assert_eq!(opens_links(shift), None);
+        }
+    }
 }

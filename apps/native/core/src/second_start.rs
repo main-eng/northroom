@@ -96,7 +96,7 @@ impl Handed {
 
 /// `said` as what it names. The open window works in another folder, so a path is told whole.
 fn arrival_of(said: &str) -> Arrival {
-    if crate::web::follow(said, false) == crate::web::Follow::Tab {
+    if crate::web::follow(said, true, false) == crate::web::Follow::Tab {
         return Arrival::Page(said.to_owned());
     }
     let path = Path::new(said);

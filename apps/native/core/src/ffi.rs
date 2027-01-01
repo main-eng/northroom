@@ -1596,7 +1596,7 @@ pub unsafe extern "C" fn nr_open_path(path: *const c_char) -> NrText {
 /// or waits, and waits for the drive, as a file does (`nr_open_path`). False for what is no web
 /// address, and where there are no web tabs (`web::TABS`).
 pub fn open_address_here(address: &str) -> bool {
-    if crate::web::follow(address, false) != crate::web::Follow::Tab {
+    if crate::web::follow(address, true, false) != crate::web::Follow::Tab {
         return false;
     }
     let arrival = Arrival::Page(address.to_owned());

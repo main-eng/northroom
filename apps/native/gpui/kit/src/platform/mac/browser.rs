@@ -1,6 +1,6 @@
-//! Opening a web address outside Northroom while Northroom is the default browser. macOS makes an
-//! app the default browser when a person has it open all their HTML files (the Finder's Change
-//! All), so this is no rare case for an app that shows them.
+//! Whether Northroom is the default browser, and opening a web address outside it while it is.
+//! macOS makes an app the default browser when a person has it open all their HTML files (the
+//! Finder's Change All), so this is no rare case for an app that shows them.
 
 use super::appkit::{Id, ns_string};
 use objc2::runtime::AnyObject;
@@ -29,6 +29,21 @@ fn another(browsers: &[Browser], own: &str) -> Option<usize> {
     };
     let running = others().find(|(_, browser)| browser.running);
     running.or_else(|| others().next()).map(|(at, _)| at)
+}
+
+/// Whether macOS opens the web address `address` in this app: it is the default browser.
+pub fn is_default_browser(address: &str) -> bool {
+    // SAFETY: as in `open_in_another_browser`.
+    unsafe {
+        let url: Id = msg_send![class!(NSURL), URLWithString: ns_string(address)];
+        let own = identifier(msg_send![class!(NSBundle), mainBundle]);
+        let (false, Some(own)) = (url.is_null(), own) else {
+            return false;
+        };
+        let workspace: Id = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let default: Id = msg_send![workspace, URLForApplicationToOpenURL: url];
+        browser(default).is_some_and(|default| default.identifier == own)
+    }
 }
 
 /// Opens `address` in the browser the person has besides Northroom, when Northroom is the default
@@ -158,6 +173,7 @@ mod tests {
     /// Asks the system for real, which only a debug build checks the types of.
     #[test]
     fn a_program_that_is_no_app_leaves_the_address_to_the_system() {
+        assert!(!is_default_browser("https://example.com/"));
         assert!(!open_in_another_browser("https://example.com/"));
         // SAFETY: on this thread alone, with the shared workspace and an autoreleased URL.
         let apps = unsafe {

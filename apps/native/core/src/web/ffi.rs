@@ -176,11 +176,11 @@ pub fn web_layout(frame: crate::board::Frame, finding: bool) -> web::Layout {
     web::layout(frame, finding)
 }
 
-/// Where a link to `address` opens, pressed with ⌥ (`elsewhere`) or not (`web::follow`): a web
-/// tab beside the one in use, which this opens, or the system. The shell hands `System` to
-/// the system's browser or mail app.
-pub fn web_follow(address: &str, elsewhere: bool) -> Follow {
-    let follow = web::follow(address, elsewhere);
+/// Where a link to `address` opens, pressed with ⌥ (`elsewhere`) or not, while Northroom is the
+/// default browser (`default`) or not (`web::follow`): a web tab beside the one in use, which
+/// this opens, or the system. The shell hands `System` to the system's browser or mail app.
+pub fn web_follow(address: &str, default: bool, elsewhere: bool) -> Follow {
+    let follow = web::follow(address, default, elsewhere);
     if follow == Follow::Tab {
         web_open(address, Opening::Front);
     }

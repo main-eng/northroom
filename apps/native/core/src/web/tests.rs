@@ -142,14 +142,20 @@ fn a_web_tab_is_named_by_its_page_else_its_host() {
 }
 
 #[test]
-fn a_link_opens_in_a_web_tab_and_with_option_in_the_systems_browser() {
+fn a_link_opens_in_the_default_browser_and_with_option_in_the_other() {
     let tab = if TABS { Follow::Tab } else { Follow::System };
-    assert_eq!(follow("https://example.com", false), tab);
-    assert_eq!(follow("http://example.com", false), tab);
-    assert_eq!(follow("https://example.com", true), Follow::System);
-    assert_eq!(follow("mailto:ada@example.com", false), Follow::System);
-    assert_eq!(follow("file:///etc/hosts", false), Follow::Nothing);
-    assert_eq!(follow("nr://files/a.html", true), Follow::Nothing);
+    for address in ["https://example.com", "http://example.com"] {
+        assert_eq!(follow(address, false, false), Follow::System, "{address}");
+        assert_eq!(follow(address, false, true), tab, "{address}");
+        assert_eq!(follow(address, true, false), tab, "{address}");
+        assert_eq!(follow(address, true, true), Follow::System, "{address}");
+    }
+    for default in [false, true] {
+        let mail = follow("mailto:ada@example.com", default, false);
+        assert_eq!(mail, Follow::System);
+        assert_eq!(follow("file:///etc/hosts", default, false), Follow::Nothing);
+        assert_eq!(follow("nr://files/a.html", default, true), Follow::Nothing);
+    }
 }
 
 #[test]

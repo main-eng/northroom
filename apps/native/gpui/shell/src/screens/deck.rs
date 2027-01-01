@@ -836,9 +836,9 @@ impl Deck {
         }
     }
 
-    /// Follows the link at window point `at`: a web address opens in a web tab, or with ⌥
-    /// (`elsewhere`) in the browser, a mail address in the mail app, and a page of the document
-    /// scrolls into view.
+    /// Follows the link at window point `at`: a web address opens in the default browser, or with
+    /// ⌥ (`elsewhere`) in the other (`follow_address`), a mail address in the mail app, and a page
+    /// of the document scrolls into view.
     fn follow_link(&mut self, at: Point<Pixels>, elsewhere: bool, cx: &mut Context<Self>) {
         let Some(page) = self.page.as_ref() else {
             return;

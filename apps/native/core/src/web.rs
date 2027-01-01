@@ -488,12 +488,13 @@ pub fn title(page: &str, url: &str, untitled: &str) -> String {
     }
 }
 
-/// Where a link to `address` opens: an `http` or `https` address in a web tab, or with
-/// `elsewhere` (⌥ held) in the system's browser; a mail address in the system's mail app.
-/// Where there are no web tabs (`TABS`) the web goes to the system's browser too.
-pub fn follow(address: &str, elsewhere: bool) -> Follow {
+/// Where a link to `address` opens: an `http` or `https` address in the person's default
+/// browser, which is a web tab when that is Northroom (`default`), or with `elsewhere` (⌥ held)
+/// in the other of the two; a mail address in the system's mail app. Where there are no web tabs
+/// (`TABS`) the web always goes to the system's browser.
+pub fn follow(address: &str, default: bool, elsewhere: bool) -> Follow {
     match scheme_of(address).as_str() {
-        "http" | "https" if TABS && !elsewhere => Follow::Tab,
+        "http" | "https" if TABS && default != elsewhere => Follow::Tab,
         "http" | "https" | "mailto" => Follow::System,
         _ => Follow::Nothing,
     }
