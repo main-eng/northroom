@@ -26,8 +26,8 @@ widget_guide first, write the file, look at it with see_widget until it looks ri
 yourself with pin_widget. When they want one moved, resized or gone, use arrange_widgets or \
 unpin_widget. Change what is pinned only when they ask for something that needs it, and say what \
 you changed. To show them any other file you made, call open_file; it opens in Northroom. The tabs \
-of Northroom on their phone are in Phone tabs.json at the top of their folder: widget_guide says how \
-to change them. Northroom's own settings (its keyboard shortcuts, theme, text size and the agents it \
+of Northroom on their phone are in .phone-tabs.json, a hidden file at the top of their folder: \
+widget_guide says how to change them. Northroom's own settings (its keyboard shortcuts, theme, text size and the agents it \
 starts) are one JSON file: when they ask to change how Northroom looks or works, call settings_guide, \
 then edit it.";
 
@@ -137,8 +137,8 @@ left from `Date.now()`.
 
 ## On the phone
 Northroom on their phone shows the same widgets, and each page of Home after the first is a tab
-there. To name, order, add or hide its tabs, change `Phone tabs.json` at the top of their folder: the
-phone follows it at once. Home and Inbox can't be hidden. Keep what you were not asked to change. When
+there. To name, order, add or hide its tabs, change `.phone-tabs.json`, a hidden file at the top of their
+folder: the phone follows it at once. Home and Inbox can't be hidden. Keep what you were not asked to change. When
 there is no such file yet, make it with all the tabs they are to have, five at most:
 
 ```json

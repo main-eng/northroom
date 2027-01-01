@@ -3,9 +3,10 @@ import PhoneLink
 
 /// The file that says what is in the phone's bar, at the top of the drive. It is the one place
 /// that says so: the phone follows it as it changes, whoever wrote it, and writes what the person
-/// changes here into it. While there is none, the bar follows the computer's Home alone.
+/// changes here into it. While there is none, the bar follows the computer's Home alone. Its name
+/// begins with a dot, so it is hidden among the person's own files.
 struct TabsFile: Codable {
-    static let name = "Phone tabs.json"
+    static let name = ".phone-tabs.json"
 
     private var about: String?
     private var tabs: [Entry]

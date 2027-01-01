@@ -841,7 +841,7 @@ file or folder is named by its path from the root (`/`), here and in the `file` 
 `folders` naming the drive itself, to be told how Home is laid out (`drive-look`) and what is at the
 drive's top (`listing`), at once and each time that changes, and with it the folder of each widget
 or tab whose file was not there, to show the file once it is. It runs the pages pinned to Home as live
-pages, each by its path, and reads and writes the file of its tabs there, `Phone tabs.json`
+pages, each by its path, and reads and writes the file of its tabs there, `.phone-tabs.json`
 ([Widgets](widgets.md), _On your phone_).
 
 What the device asks:

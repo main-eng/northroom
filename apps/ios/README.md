@@ -37,8 +37,8 @@ website in that site's app. Pin them on the computer. A widget that is held is m
 Each page of Home after the first has a tab (`Tabs.swift`). Settings, at the end of Home, names,
 moves, removes and adds tabs, says how loud a session's notice is (`SessionAlert.swift`), forgets the
 computer and lists the acknowledgments (`Settings.swift`).
-What the tabs are is in `Phone tabs.json` at the top of the drive, which the phone follows and writes
-(`TabsFile.swift`).
+What the tabs are is in `.phone-tabs.json`, hidden at the top of the drive, which the phone follows and
+writes (`TabsFile.swift`).
 
 The phone is for talking to agents and looking at what they made. What a computer does better is left
 to it (ADR-0016): before adding a button here, see whether the screen can do without it.
@@ -168,7 +168,7 @@ to `TEST_RUNNER_NR_SPEAKER_SAYS` and never played (`CheckSound.swift`).
 `BarTests` touches each tab, slides from one to another and touches the lit one again.
 `TabsTests` needs a Home of two pages. `TEST_RUNNER_NR_TAB` is the title of the second page's tab, and
 `TEST_RUNNER_NR_TAB_FILE=<folder>|<file>` is a page to give a tab, and `TEST_RUNNER_NR_DRIVE` the path
-of its drive. It renames, moves, removes and adds tabs, then writes `Phone tabs.json` there as an
+of its drive. It renames, moves, removes and adds tabs, then writes `.phone-tabs.json` there as an
 agent does and sees the open app follow. Use a scratch drive: it deletes that file at the end.
 `MovingTests` needs a Home of three widgets or more and `TEST_RUNNER_NR_DRIVE`: it holds a widget, moves
 it down and up again, writes another order as an agent does, and deletes that file too.

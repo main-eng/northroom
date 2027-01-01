@@ -291,14 +291,14 @@ struct PhoneLinkTests {
 
         // What a folder holds comes in parts, cut anywhere.
         let parts = [
-            "i65WykvMTVWyUlAKyMjPS1UoSUwq1ssqzs9T0lFQKs6sAkmZGAHZyRmJeempK",
-            "UCuobmZmakBFNTqKCCMCEkszi4GaUzLz0lJLQKqLSkqTUUYZIBijkFtLAA=",
+            "i65WykvMTVWyUlDSK8jIz0vVLUlMKtbLKs7PU9JRUCrOrALJmRgB2ckZiXnpq",
+            "SlArqG5mZmpARTU6iggzAhJLM4uBmlMy89JSS0CCpUUlaYiDDJAMcegNhYA",
         ]
         let told = Tell(
             Data(#"{"type":"listing","folder":"","at":"/d","data":"\#(parts[0])","more":true}"#.utf8))
         #expect(told == .listing(folder: "", at: "/d", part: parts[0], more: true))
         let list = try #require(Listed.all(in: parts.joined()))
-        #expect(list.map(\.name) == ["Phone tabs.json", "Tasks"])
+        #expect(list.map(\.name) == [".phone-tabs.json", "Tasks"])
         #expect(list.map(\.stamp) == [Stamp(size: 42, changed: 1_766_500_000_000), nil])
         #expect(Listed.all(in: parts[0] + "!") == nil)
 

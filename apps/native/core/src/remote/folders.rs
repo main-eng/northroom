@@ -37,7 +37,8 @@ pub struct Listed {
 }
 
 /// What `folder` holds, in the order of the names; `None` when it can't be read. A link is what
-/// it leads to, and one that leads nowhere is left out.
+/// it leads to, and one that leads nowhere is left out. Hidden files are in it: the phone finds the
+/// file of its tabs by it.
 pub fn listed(folder: &Path) -> Option<Vec<Listed>> {
     first_listed(folder, LISTED_MOST)
 }
@@ -278,8 +279,8 @@ mod tests {
     fn a_folder_in_view_is_listed_at_once_and_again_when_it_changes_or_goes() {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path().canonicalize().unwrap();
-        std::fs::write(root.join("b.txt"), "one").unwrap();
-        std::fs::write(root.join(".b.txt.nrwrite"), "half").unwrap();
+        std::fs::write(root.join(".b.json"), "one").unwrap();
+        std::fs::write(root.join(".b.json.nrwrite"), "half").unwrap();
         std::fs::create_dir(root.join("a")).unwrap();
         let views = Views::default();
         let (sink, said) = sink();
@@ -288,14 +289,14 @@ mod tests {
             ("a".to_owned(), root.join("a")),
         ];
         views.show(1, shown, sink);
-        assert_eq!(next(&said), (String::new(), holds(&["a/", "b.txt 3"])));
+        assert_eq!(next(&said), (String::new(), holds(&[".b.json 3", "a/"])));
         assert_eq!(next(&said), ("a".to_owned(), holds(&[])));
-        std::fs::write(root.join("b.txt"), "three").unwrap();
-        assert_eq!(next(&said), (String::new(), holds(&["a/", "b.txt 5"])));
+        std::fs::write(root.join(".b.json"), "three").unwrap();
+        assert_eq!(next(&said), (String::new(), holds(&[".b.json 5", "a/"])));
         std::fs::remove_dir(root.join("a")).unwrap();
         let mut both = [next(&said), next(&said)];
         both.sort();
-        assert_eq!(both[0], (String::new(), holds(&["b.txt 5"])));
+        assert_eq!(both[0], (String::new(), holds(&[".b.json 5"])));
         assert_eq!(both[1], ("a".to_owned(), None));
     }
 

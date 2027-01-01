@@ -360,7 +360,7 @@ final class NoticeTests: XCTestCase {
         keep("2 opened")
     }
 
-    /// `NR_FILES_OVER=1` says that the drive's `Phone tabs.json` has the inbox in the bar and Files
+    /// `NR_FILES_OVER=1` says that the drive's `.phone-tabs.json` has the inbox in the bar and Files
     /// not, so that Files opens over the tabs. The notice handed in names a session and says "Needs
     /// you".
     @MainActor
@@ -1405,7 +1405,7 @@ final class TabsTests: XCTestCase {
             let file = given["NR_TAB_FILE"]?.split(separator: "|").map(String.init), file.count == 2,
             let drive = given["NR_DRIVE"]
         else { throw XCTSkip("no pairing link, tab, file or drive given") }
-        let tabs = URL(fileURLWithPath: drive).appendingPathComponent("Phone tabs.json")
+        let tabs = URL(fileURLWithPath: drive).appendingPathComponent(".phone-tabs.json")
         let own = (file[1] as NSString).deletingPathExtension
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -1668,7 +1668,7 @@ final class MovingTests: XCTestCase {
         let given = ProcessInfo.processInfo.environment
         guard let link = given["NR_PAIR_LINK"], let url = URL(string: link), let drive = given["NR_DRIVE"]
         else { throw XCTSkip("no pairing link or drive given") }
-        let file = URL(fileURLWithPath: drive).appendingPathComponent("Phone tabs.json")
+        let file = URL(fileURLWithPath: drive).appendingPathComponent(".phone-tabs.json")
         try? FileManager.default.removeItem(at: file)
         continueAfterFailure = false
         let app = XCUIApplication()

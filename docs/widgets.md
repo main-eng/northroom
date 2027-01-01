@@ -123,9 +123,9 @@ has no tab, open it at the end of Home.
 
 Or ask your agent: "Put my to-do list in a tab on my phone", or "Leave my finances off the phone's
 Home." The tabs are in one file at the top of
-your drive, `Phone tabs.json`, and the phone follows it as it changes. Settings writes the same file,
-and so does moving a widget.
-Until you change something there is no such file.
+your drive, `.phone-tabs.json`, and the phone follows it as it changes. Settings writes the same file,
+and so does moving a widget. It is hidden, since its name begins with a dot: **Show or
+Hide Hidden Files** in the menu shows it. Until you change something there is no such file.
 
 ```json
 {

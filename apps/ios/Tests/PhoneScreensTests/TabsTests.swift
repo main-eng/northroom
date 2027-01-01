@@ -249,7 +249,7 @@ struct TabsTests {
 
     /// The computer lists the drive's top, with the tabs' file as of `changed`.
     private func listing(_ changed: Int?) throws -> Tell {
-        let file = changed.map { #"{"name":"Phone tabs.json","size":9,"changed":\#($0)},"# } ?? ""
+        let file = changed.map { #"{"name":".phone-tabs.json","size":9,"changed":\#($0)},"# } ?? ""
         let list = Data("[\(file){\"name\":\"Tasks\",\"folder\":true,\"size\":0,\"changed\":0}]".utf8)
         let packed = try (list as NSData).compressed(using: .zlib) as Data
         return .listing(folder: "", at: "/d", part: packed.base64EncodedString(), more: false)
@@ -259,7 +259,7 @@ struct TabsTests {
     @MainActor
     @Test func theFileWinsOverWhatIsChangedHere() throws {
         defer { Keep().bar = Bar() }
-        let (phone, file) = (Phone(), "/d/Phone tabs.json")
+        let (phone, file) = (Phone(), "/d/.phone-tabs.json")
         let agents = Data(#"{"tabs":[{"show":"home"},{"show":"Agent.md"}]}"#.utf8)
         func came(_ data: Data) {
             phone.take(.bytes(file: file, picture: nil, from: 0, size: data.count, data))
@@ -311,7 +311,7 @@ struct TabsTests {
     @MainActor
     @Test func whatIsChangedWhileTheFileIsReadGoesIntoWhatItSays() throws {
         defer { Keep().bar = Bar() }
-        let (phone, file) = (Phone(), "/d/Phone tabs.json")
+        let (phone, file) = (Phone(), "/d/.phone-tabs.json")
         let agents = Data(#"{"tabs":[{"show":"home"},{"show":"Agent.md"},{"show":"files"}]}"#.utf8)
         phone.state = .connected
         phone.can = ["folders", "write"]
