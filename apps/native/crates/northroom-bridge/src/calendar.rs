@@ -16,6 +16,25 @@ pub fn iso_time(millis_since_1970: u64) -> String {
     )
 }
 
+/// A UTC time as HTTP writes it: `Thu, 12 Nov 2026 09:30:05 GMT`.
+pub fn http_time(seconds_since_1970: u64) -> String {
+    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let days = seconds_since_1970 / 86_400;
+    let of_day = seconds_since_1970 % 86_400;
+    let (year, month, day) = civil_from_days(days as i64);
+    format!(
+        "{}, {day:02} {} {year:04} {:02}:{:02}:{:02} GMT",
+        DAYS[(days % 7) as usize],
+        MONTHS[(month - 1) as usize],
+        of_day / 3600,
+        of_day % 3600 / 60,
+        of_day % 60
+    )
+}
+
 /// The date `days` after 1970-01-01 (negative is before), as year, month (1 = January) and day.
 pub fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let shifted = days + 719_468;
@@ -47,6 +66,14 @@ pub fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_is_written_as_http_has_it() {
+        // The example of RFC 9110, 5.6.7.
+        assert_eq!(http_time(784_111_777), "Sun, 06 Nov 1994 08:49:37 GMT");
+        assert_eq!(http_time(0), "Thu, 01 Jan 1970 00:00:00 GMT");
+        assert_eq!(http_time(951_782_400), "Tue, 29 Feb 2000 00:00:00 GMT");
+    }
 
     /// Each direction undoes the other, across leap days, centuries and 1970 itself.
     #[test]

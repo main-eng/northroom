@@ -97,6 +97,17 @@ There is no network: no CDN, web font, API or remote picture. Write styles and s
 file. It can read files of its own folder, `await (await fetch('sales.csv')).text()`, and is
 loaded again when one it read changes. Read the person's file; don't copy its contents in.
 
+Figures that a job, an export or another program brings stop coming one day, and nothing changes then.
+Show in small when they are from, and say so in its place, in `--nr-status-warning`, once the next
+ones are late: "Not updated since Tuesday". Leave the last good figures in sight. Go by the time in
+the file, or where it has none by when it was written, never by when the page read it:
+
+```js
+const said = await fetch('sales.csv');
+const from = new Date(said.headers.get('last-modified'));
+setTimeout(draw, from.getTime() + LATE_AFTER - Date.now()); // one timer, for when it will be late
+```
+
 ## Keeping data
 `localStorage`, IndexedDB and cookies are thrown away when the page closes. What they type, tick
 or count goes in a small database beside the page, made by the first write:

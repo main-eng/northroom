@@ -186,6 +186,17 @@ If you write a widget yourself, hand on what you catch with `reportError(error)`
 same way. Do that when a button asks another program for something and no answer comes: otherwise the
 press ends in nothing and nobody is told.
 
+## Say how old its figures are
+
+When a job or another program writes the file a widget reads, old figures look like new ones once it
+stops. Your agent has a widget say when they are from, and that they are late. In a page you write
+yourself, the file tells you when it was written:
+
+```js
+const said = await fetch("sales.csv");
+const written = new Date(said.headers.get("last-modified"));
+```
+
 ## Make a page work in a small space
 
 Start with a normal HTML file. A widget uses the same local page host, folder access

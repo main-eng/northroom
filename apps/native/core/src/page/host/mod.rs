@@ -909,6 +909,15 @@ fn mime(path: &Path) -> &'static str {
     }
 }
 
+/// The header that says when `file` was last written. Figures that a job brings look like new ones
+/// for as long as they stand there, and a page has no other way to tell that the job has stopped.
+fn written_at(file: &Path) -> Option<(&'static str, String)> {
+    let written = std::fs::metadata(file).and_then(|about| about.modified());
+    let since = written.ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    let at = northroom_bridge::calendar::http_time(since.as_secs());
+    Some(("Last-Modified", at))
+}
+
 /// Whether the database `file`, which a page calls `name`, can be asked. One that is not there can:
 /// it is made.
 fn is_there(name: &str, file: &Path) -> Result<(), String> {
@@ -1437,10 +1446,13 @@ impl Host {
                 if name.is_some() {
                     self.tell(Used::File(&file));
                 }
+                let written = written_at(&file);
                 match self.read(&file, rewrite) {
                     Some(content) => {
                         self.log().served.extend(name);
-                        self.respond(content, mime(&file), range)
+                        let mut reply = self.respond(content, mime(&file), range);
+                        reply.headers.extend(written);
+                        reply
                     }
                     None => self.missing(&address),
                 }

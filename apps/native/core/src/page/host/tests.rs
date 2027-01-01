@@ -84,6 +84,16 @@ fn a_file_of_the_folder_is_served_whole_with_the_headers_pages_rely_on() {
     assert_eq!(header(&answer, "Cache-Control"), Some("no-store"));
     assert_eq!(header(&answer, "Content-Length"), Some("100"));
     assert_eq!(header(&answer, "Content-Range"), None);
+    // A page tells old figures by it: nothing changes when a job stops writing them.
+    let clip = File::options()
+        .write(true)
+        .open(fixture.root.join("media/clip.mp4"));
+    let long_ago = std::time::UNIX_EPOCH + Duration::from_secs(784_111_777);
+    clip.and_then(|clip| clip.set_modified(long_ago))
+        .expect("dated");
+    let answer = host.answer("nr://files/media/clip.mp4", None);
+    let written = Some("Sun, 06 Nov 1994 08:49:37 GMT");
+    assert_eq!(header(&answer, "Last-Modified"), written);
     // Media is left in its file for the shell to read.
     assert!(matches!(
         &answer.body,
@@ -95,7 +105,7 @@ fn a_file_of_the_folder_is_served_whole_with_the_headers_pages_rely_on() {
     ));
     assert_eq!(bytes(&answer), (0..100u8).collect::<Vec<_>>());
     let log = host.log_json();
-    assert_eq!(log["requests"], 1);
+    assert_eq!(log["requests"], 2);
     assert_eq!(log["rangeRequests"], 0);
     assert_eq!(log["served"], json!(["media/clip.mp4"]));
 }
@@ -177,8 +187,8 @@ fn a_range_is_answered_with_its_part_or_416() {
     let past = host.answer("nr://files/media/clip.mp4", Some("bytes=200-"));
     assert_eq!(past.status, 416);
     assert_eq!(
-        past.headers,
-        vec![
+        past.headers[..2],
+        [
             ("Content-Range", "bytes */100".to_owned()),
             ("Content-Length", "0".to_owned())
         ]
