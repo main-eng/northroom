@@ -2,7 +2,7 @@
 //! sessions. It works on a `Desk` (the running terminals) and returns what to send, so the rules
 //! are checked without a network or a terminal.
 
-use crate::columns::DriveLook;
+use crate::columns::{DriveLook, SharedTab};
 use crate::commands::files::{DotNames, Walk};
 use crate::deck::Origin;
 use crate::remote::alike::{Alike, Exchange, Wearer};
@@ -103,6 +103,14 @@ pub trait Desk {
     }
     /// Makes the drive look so. False when none is open.
     fn set_drive_look(&self, _look: DriveLook) -> bool {
+        false
+    }
+    /// The drive's tabs; `None` when none is open.
+    fn tabs(&self) -> Option<Vec<SharedTab>> {
+        None
+    }
+    /// Does to the drive's tabs what made the row `was` the row `now`. False when none is open.
+    fn take_tabs(&self, _was: Vec<SharedTab>, _now: Vec<SharedTab>) -> bool {
         false
     }
     /// What a new session can start with; `None` when none can be started.
@@ -681,6 +689,7 @@ struct Linked {
     drive: Option<PathBuf>,
     folders: Vec<String>,
     drive_look_told: Option<DriveLook>,
+    tabs_told: Option<Vec<SharedTab>>,
     /// How its Northroom and this one look, for a computer.
     alike: Exchange,
     /// It says who the person's devices are, and is told (`remote::set`): the set it last was.
@@ -1496,6 +1505,7 @@ impl Service {
                 sessions_told: None,
                 look_told: None,
                 drive_look_told: None,
+                tabs_told: None,
                 alike: Exchange::default(),
                 keeps_set: false,
                 set_told: None,
@@ -1535,6 +1545,7 @@ impl Service {
                 sessions_told: None,
                 look_told: None,
                 drive_look_told: None,
+                tabs_told: None,
                 alike: Exchange::default(),
                 keeps_set: false,
                 set_told: None,
@@ -1920,6 +1931,7 @@ impl Service {
             Ask::Folders { folders } => self.show_folders(link, folders, desk),
             Ask::Arrange { token, change } => self.arrange(link, token, &change, desk),
             Ask::DriveLook { token, look } => self.set_drive_look(link, token, look, desk),
+            Ask::Tabs { token, was, now } => self.take_tabs(link, token, (was, now), desk),
             Ask::Alike(said) => self.alike(link, said, desk),
             Ask::Set(said) => self.heard_set(link, &said, desk),
             Ask::StartsWith {
@@ -2075,6 +2087,24 @@ impl Service {
         }
         // First how it is now: the receipt says that holds.
         let mut out = self.tell_drive_look(link, desk);
+        out.push(receipt(link, token, ok.then(String::new)));
+        out
+    }
+
+    /// Does to the drive's tabs what `link`'s device did to them, as it asked by `token`.
+    fn take_tabs(
+        &mut self,
+        link: u64,
+        token: String,
+        (was, now): (Vec<SharedTab>, Vec<SharedTab>),
+        desk: &dyn Desk,
+    ) -> Vec<Out> {
+        let ok = desk.take_tabs(was, now);
+        if let Some(linked) = self.links.get_mut(&link) {
+            linked.tabs_told = None;
+        }
+        // First how they are now, as with the look.
+        let mut out: Vec<Out> = self.tell_tabs(link, desk).into_iter().collect();
         out.push(receipt(link, token, ok.then(String::new)));
         out
     }
@@ -2488,10 +2518,11 @@ impl Service {
         )]
     }
 
-    /// What changed of the drive for `link`'s device, which shows it: how it looks, what a new
-    /// session can start with, and the files that were opened.
+    /// What changed of the drive for `link`'s device, which shows it: how it looks, its tabs, what a
+    /// new session can start with, and the files that were opened.
     fn tell_drive(&mut self, link: u64, desk: &dyn Desk) -> Vec<Out> {
         let mut out = self.tell_drive_look(link, desk);
+        out.extend(self.tell_tabs(link, desk));
         out.extend(self.tell_alike(link, desk));
         out.extend(self.tell_starts(link, desk));
         out.extend(self.tell_opened(link, desk));
@@ -2564,6 +2595,20 @@ impl Service {
             }
         }
         vec![Out::Tell(link, Tell::DriveLook { look })]
+    }
+
+    /// The drive's tabs, when they differ from what `link`'s device, which shows it, was last told.
+    fn tell_tabs(&mut self, link: u64, desk: &dyn Desk) -> Option<Out> {
+        let linked = self.links.get_mut(&link).filter(|linked| linked.sees_drive);
+        let (linked, tabs) = linked.zip(desk.tabs())?;
+        if linked.tabs_told.as_ref() == Some(&tabs) {
+            return None;
+        }
+        linked.tabs_told = Some(tabs.clone());
+        let named = |path: &Path| told_path(path).map(PathBuf::from);
+        let tabs = tabs.into_iter().filter_map(|tab| tab.placed(named));
+        let tabs = tabs.collect();
+        Some(Out::Tell(link, Tell::Tabs { tabs }))
     }
 
     /// The watched screen, when it differs from what `link`'s device was last told, or that the

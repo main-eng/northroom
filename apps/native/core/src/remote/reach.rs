@@ -23,8 +23,9 @@ mod drive;
 mod look;
 mod orders;
 mod pages;
+mod tabs;
 
-use crate::columns::DriveLook;
+use crate::columns::{read_tabs, DriveLook, SharedTab, TabsTold};
 use crate::commands::files::{Finds, Found, Kind, Walk};
 use crate::remote::alike::{Alike, Exchange, Wearer};
 use crate::remote::devices::{key_hex, parse_key_hex, write_keys};
@@ -32,13 +33,14 @@ use crate::remote::host::{MISSING, OLDER};
 use crate::remote::install::{self, Ssh};
 use crate::remote::logs::Copies;
 use crate::remote::pairing::Invite;
-use crate::remote::protocol::{Ask, Match, Stamp, FOLDERS, LANES, LIVE, OUTPUT, SET};
+use crate::remote::protocol::{Ask, Match, Stamp, FOLDERS, LANES, LIVE, OUTPUT, SET, TABS};
 use crate::remote::set::{At, Member, Set};
 use crate::sessions::conversation::gap::Checks;
 use crate::sessions::starts::Starts;
 use crate::terminal::activity::Activity;
 use crate::terminal::agent::Agent;
 use crate::terminal::cells::GridSize;
+use crate::terminal::launch::Elsewhere;
 use crate::terminal::{Checked, Far, Logged, Palette, Terminal, ViewSize};
 use crate::Relock;
 use drive::{Drive, Event, Hands};
@@ -54,6 +56,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
+use tabs::Tabs;
 
 /// The file in the app's folder that keeps this computer's key as a device and the computers
 /// it has paired with.
@@ -289,6 +292,10 @@ enum Told {
         #[serde(flatten)]
         look: DriveLook,
     },
+    Tabs {
+        #[serde(deserialize_with = "read_tabs")]
+        tabs: Vec<SharedTab>,
+    },
     Matches {
         matches: Vec<Match>,
     },
@@ -506,6 +513,7 @@ struct Linked {
     /// The person's own folder there, once it said which.
     home: Mutex<Option<PathBuf>>,
     look: Mutex<Look>,
+    tabs: Mutex<Tabs>,
     alike: Mutex<Exchange>,
     /// Who hears what is found in its drive, while something is searched, and what was found last.
     finds: Mutex<Option<Finds>>,
@@ -587,6 +595,7 @@ impl Linked {
                 can: Mutex::new(Vec::new()),
                 home: Mutex::default(),
                 look: Mutex::default(),
+                tabs: Mutex::default(),
                 alike: Mutex::default(),
                 finds: Mutex::default(),
                 matched: Mutex::default(),
@@ -788,6 +797,7 @@ impl Linked {
         self.listings.relock().clear();
         self.orders.relock().link_went();
         self.look.relock().link_went();
+        self.tabs.relock().link_went();
         self.pages.relock().link_went();
         *self.alike.relock() = Exchange::default();
         *self.set_told.relock() = None;
@@ -1438,6 +1448,46 @@ impl Reach {
         }
     }
 
+    /// The tabs of the drive of the computer with `key`, its files by their paths here. `None`
+    /// before that computer said, and while it is asked to change them. A file not known here yet is
+    /// asked for, and a session that computer does not list yet is left out: `Events::changed` hears
+    /// when there is more.
+    pub fn tabs(&self, key: &str) -> Option<TabsTold> {
+        let linked = self.inner.linked(key)?;
+        let sessions: Vec<String> = {
+            let sessions = linked.sessions.relock();
+            sessions.iter().map(|one| one.id.clone()).collect()
+        };
+        let call = |session: &str| {
+            let far = Elsewhere {
+                computer: key.to_owned(),
+                session: session.to_owned(),
+            };
+            sessions.iter().any(|one| one == session).then(|| far.id())
+        };
+        let mut tabs = linked.tabs.relock();
+        tabs.here(|there| linked.drive.find(there), call)
+    }
+
+    /// The tabs of the drive of the computer with `key` were `was` there and here, and are `now`
+    /// here: the same is done to them there.
+    pub fn set_tabs(&self, key: &str, was: Vec<SharedTab>, now: Vec<SharedTab>) {
+        let Some(linked) = self.inner.linked(key) else {
+            return;
+        };
+        let mut tabs = linked.tabs.relock();
+        if let Some(ask) = tabs.set(was, now, |here| linked.drive.there(here)) {
+            linked.ask(&ask);
+        }
+    }
+
+    /// Whether the file `here` of the computer with `key`, which the window has open
+    /// (`Reach::view`), is there as well by now.
+    pub fn is_there(&self, key: &str, here: &Path) -> bool {
+        let linked = self.inner.linked(key);
+        linked.is_some_and(|linked| linked.drive.is_there(here))
+    }
+
     /// The person changed how the app looks: every computer there is a link to is told.
     pub fn look_changed(&self) {
         let links = self.inner.links.relock().clone();
@@ -1940,11 +1990,17 @@ impl Inner {
                 }
                 (self.events.changed)();
             }
+            Told::Tabs { tabs } => {
+                linked.tabs.relock().told(tabs);
+                (self.events.changed)();
+            }
             Told::Alike(said) => self.alike(linked, said),
             Told::Starts { starts } => {
                 *linked.starts.relock() = Some(starts);
                 (self.events.changed)();
             }
+            // It is among the tabs, which that computer says as well.
+            Told::Opened { .. } if linked.can(TABS) => {}
             Told::Opened { path, stamp } => self.opened(linked, path, stamp),
             Told::Matches { matches } => {
                 linked.matches(matches);
@@ -2014,7 +2070,8 @@ impl Inner {
             let computer = linked.computer.relock().name.clone();
             return (self.events.failed)(Failed::Start { computer, token });
         }
-        if linked.look.relock().answered(&token) {
+        let is_look = linked.look.relock().answered(&token);
+        if is_look || linked.tabs.relock().answered(&token) {
             (self.events.changed)();
         }
         linked.answered(&token, ok, value.clone().filter(|_| ok));

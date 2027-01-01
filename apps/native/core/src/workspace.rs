@@ -2204,6 +2204,18 @@ impl Workspace {
             .id)
     }
 
+    /// The id of the file listed at `path`: of a link to a file itself, where `id_at` gives the file
+    /// it leads to. `path_of` checks where it leads.
+    pub(crate) fn id_listed_at(&mut self, path: &Path) -> DriveResult<String> {
+        let is_link = fs::symlink_metadata(path).is_ok_and(|stat| stat.is_symlink());
+        let Some((folder, name)) = path.parent().zip(path.file_name()).filter(|_| is_link) else {
+            return self.id_at(path);
+        };
+        let folder =
+            fs::canonicalize(folder).map_err(|cause| io_error("resolve", folder, &cause))?;
+        Ok(self.record_at(&folder.join(name))?.id)
+    }
+
     /// The current path for `id`.
     pub fn path_of(&mut self, id: &str) -> DriveResult<PathBuf> {
         Ok(self.require_record(id)?.path)

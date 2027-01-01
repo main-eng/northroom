@@ -283,6 +283,13 @@ The Mac a review runs on never runs this code.
   and dialled all the same).
 - Two computers' clocks compared as if they were one (1.26.0: Forget did nothing to a device paired
   by a clock that ran ahead).
+- What happened told to another device, and not how things are now: it misses all that happens with no
+  link (up to 1.27.0: a page an agent opened while the laptop slept had no tab there). Tell the state
+  once linked, and again when it changes.
+- Something gone from a list taken for something the person took out of it (ADR-0039: a tab whose file
+  is being written anew).
+- What another device acts on, kept only as the app quits: after a crash it is told what was true long
+  before (ADR-0039: it would close every tab opened since).
 - An answer acted on that does not say how old it is (1.26.0: a computer paired again was told that
   it was taken out, by one that had not heard yet, and forgot it).
 - What a program said is heard again when the app returns to it, by a shell the program has left too.

@@ -865,6 +865,10 @@ What the device asks:
   `matches`, and again as the walk finds more.
 - `{"type":"drive-look","token":"…","widgets":{…},"icons":{…}}`: the drive is to look so, all of it:
   how Home is laid out and the icons chosen for files. Answered with `drive-look`, then a `receipt`.
+- `{"type":"tabs","token":"…","was":[…],"now":[…]}`: the drive's tabs were `was` when both computers
+  last had the same and are `now` on the asking one. The computer does to its own tabs what makes one
+  the other, so what was done there meanwhile stays. Answered with `tabs`, then a `receipt`. Only for
+  a computer whose `can` lists `tabs`.
 - `{"type":"alike","about":"look",…}`: how the person's Northroom looks on the asking computer
   (_Both computers look alike_, below).
 - `{"type":"starts-with","agent":"claude-acp","option":"model","value":"…"}`: that agent's next
@@ -889,10 +893,16 @@ What the computer sends:
 - `{"type":"matches","words":"plan","matches":[{"path":"Films/Plan.md","kind":"file","size":…,"changed":…}]}`:
   best first, each `path` from the drive down.
 - `{"type":"drive-look",…}` after `folders` and whenever how the drive looks changes there.
+- `{"type":"tabs","tabs":[{"file":"<path>","opened":1767225600000,"waits":true},{"session":"<id>",…}]}`
+  after `folders` and whenever the drive's tabs change: all of them, in their order (ADR-0039).
+  `opened` is when a tab was last opened by that computer's clock, and `waits` says that an agent
+  opened it and the person has not been to it on any computer. A tab that shows neither a `file` nor
+  a `session` is of a later version and is passed over.
 - `{"type":"starts","commands":["claude"],"converses":["claude"],"next":{…}}` after `folders` and
   whenever it changes: what a new session can start with, which of those are conversations, and
   what each agent's next one opens with.
 - `{"type":"opened","path":"…","size":…,"changed":…}`: a program or an agent there opened this file.
+  For a device that does not know `tabs`.
 - `{"type":"checks","session":"<id>","tests":"bun test","bench":null}`.
 - `started` has the `token` of the `start` it answers. `welcome` has `home`, the person's own folder,
   and a session's row has `works_in`, the folders its programs work in, so that a file its text

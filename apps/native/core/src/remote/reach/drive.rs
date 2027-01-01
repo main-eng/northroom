@@ -130,12 +130,13 @@ pub(super) struct Drive {
 
 /// What the views show of the link. What did not cross: the names of the files that could not be
 /// written there, and the paths there of those that could not be read. And the folders in view
-/// that it said what is in, since the link came.
-#[derive(Default)]
+/// that it said what is in, since the link came, and which of the files open here are there.
+#[derive(Clone, Default)]
 struct Known {
     not_sent: Vec<String>,
     not_read: HashSet<String>,
     listed: HashSet<String>,
+    open_there: HashSet<String>,
 }
 
 /// Starts to watch folders, and tells the drive of what changes in them.
@@ -294,6 +295,13 @@ impl Drive {
         there.is_some_and(|there| self.known.relock().not_read.contains(&there))
     }
 
+    /// Whether the file `here`, one open here, is on the other computer too: one made here a moment
+    /// ago is still on its way.
+    pub(super) fn is_there(&self, here: &Path) -> bool {
+        let there = self.there(here);
+        there.is_some_and(|there| self.known.relock().open_there.contains(&there))
+    }
+
     /// Whether what is in the folder `here` is what that computer says is in it now.
     pub(super) fn is_listed(&self, here: &Path) -> bool {
         let there = self.there(here);
@@ -441,11 +449,15 @@ impl Keeper {
             !known
         });
         *self.places.relock() = self.state.places.clone();
-        *self.known.relock() = Known {
+        let known = Known {
             not_sent: self.state.names_not_sent(),
             not_read: self.state.not_read.clone(),
             listed: self.state.listed().map(str::to_owned).collect(),
+            open_there: self.state.open_there(),
         };
+        let before = std::mem::replace(&mut *self.known.relock(), known.clone());
+        // A tab is shared once its file is there (`columns::shared`).
+        self.state.changed |= !known.open_there.is_subset(&before.open_there);
         // Only now does the drive say where things are by what was seen to.
         for answer in self.reached.drain(..) {
             // Who asked may have stopped waiting.

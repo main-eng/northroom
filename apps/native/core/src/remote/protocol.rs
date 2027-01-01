@@ -3,7 +3,7 @@
 //! change an older device can't read takes the link's next protocol number
 //! (`northroom_link::PROTOCOL`).
 
-use crate::columns::DriveLook;
+use crate::columns::{read_tabs, DriveLook, SharedTab};
 use crate::remote::alike::Alike;
 use crate::remote::blocks::{Landed, Shown, Step};
 use crate::remote::change::{Field, Why};
@@ -299,6 +299,17 @@ pub enum Ask {
         token: String,
         #[serde(flatten)]
         look: DriveLook,
+    },
+    /// The drive's tabs were `was` when this computer and the one that asks last had the same, and
+    /// are `now` there: do the same to the row here (`columns::merge`), its files named by their
+    /// paths. Answered with `tabs` and then a `receipt`. Only for a computer whose `can` lists
+    /// `tabs`.
+    Tabs {
+        token: String,
+        #[serde(deserialize_with = "read_tabs")]
+        was: Vec<SharedTab>,
+        #[serde(deserialize_with = "read_tabs")]
+        now: Vec<SharedTab>,
     },
     /// How the person's Northroom looks on the computer that asks, or part of the theme it has on
     /// (`remote::alike`): both computers show the look that was changed last. Answered with an
@@ -640,7 +651,7 @@ impl From<Given> for GivenFields {
 pub const CAN: &[&str] = &[
     "end", "start-in", "write", "change", "notify", "history", "decide", "message", "upload", LIVE,
     "resolve", "answer", "blocks", "source", "colours", "charts", "diagrams", "models", "log",
-    "order", LANES, FOLDERS, "hear", CHANGES, "call", SET, OUTPUT, "compose",
+    "order", LANES, FOLDERS, "hear", CHANGES, "call", SET, OUTPUT, TABS, "compose",
 ];
 
 /// That a computer says when a page a device has open changed (`Tell::BlocksChanged`), so the
@@ -656,6 +667,10 @@ pub const OUTPUT: &str = "output";
 /// That a computer shows its drive to another: the folders in view are listed as they change,
 /// files are read and written by their paths, and the drive is arranged (`folders`, `arrange`).
 pub const FOLDERS: &str = "folders";
+
+/// That the tabs of a computer's drive are the same on every computer that shows it
+/// (`columns::shared`).
+pub const TABS: &str = "tabs";
 
 /// That a computer runs the HTML files of its drive as live pages (`remote::live`).
 pub const LIVE: &str = "live";
@@ -1017,6 +1032,11 @@ pub enum Tell {
         #[serde(flatten)]
         look: DriveLook,
     },
+    /// The drive's tabs, in their order. Sent after `folders`, again whenever they change, and for
+    /// each the device asks.
+    Tabs {
+        tabs: Vec<SharedTab>,
+    },
     /// The other side of the ask of this name. A computer says how it looks after `folders`, and
     /// again whenever that changes.
     Alike(Alike),
@@ -1029,7 +1049,8 @@ pub enum Tell {
         starts: Starts,
     },
     /// A program or an agent there opened the file at `path`, for a device that has asked for
-    /// `folders`.
+    /// `folders`. A computer that knows `tabs` has it from those, and this can go once nobody runs
+    /// 1.27.0 or older.
     Opened {
         path: String,
         #[serde(flatten)]

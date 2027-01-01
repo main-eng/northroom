@@ -827,7 +827,10 @@ pub extern "C" fn nr_title_bar_carry(x: f64, y: f64, scale: f64) -> NrBarCarry {
         crate::window::title_bar::Carry::Still => NrBarCarry::Still,
         crate::window::title_bar::Carry::Carried => NrBarCarry::Carried,
         crate::window::title_bar::Carry::Moved(from, to) => {
-            with_columns(|columns| columns.move_tab(from, to));
+            with_columns(|columns| {
+                columns.move_tab(from, to);
+                columns.tabs_changed();
+            });
             NrBarCarry::Moved
         }
     }

@@ -3,7 +3,7 @@
 //! Device asks, so a computer nobody paired listens to no network. With it, the app's links out
 //! to the computers this one paired with (`reach`).
 
-use crate::columns::DriveLook;
+use crate::columns::{DriveLook, SharedTab, TabsTold};
 use crate::commands::files::Walk;
 use crate::remote::alike::{Kept, Wearer};
 use crate::remote::devices::{key_hex, parse_key_hex, Devices, Key, FILE};
@@ -266,6 +266,26 @@ pub fn set_look(key: &str, look: &DriveLook) {
     if let Some(reach) = reach_if_open() {
         reach.set_look(key, look);
     }
+}
+
+/// The tabs of the drive of the computer with `key`, its files by their paths here, once that
+/// computer said and unless it is asked to change them.
+pub fn tabs(key: &str) -> Option<TabsTold> {
+    reach_if_open()?.tabs(key)
+}
+
+/// The tabs of the drive of the computer with `key` were `was` there and here, and are `now` here:
+/// the same is done to them there.
+pub fn set_tabs(key: &str, was: Vec<SharedTab>, now: Vec<SharedTab>) {
+    if let Some(reach) = reach_if_open() {
+        reach.set_tabs(key, was, now);
+    }
+}
+
+/// Whether the file `here` of the computer with `key`, which the window has open, is there as well
+/// by now.
+pub fn is_there(key: &str, here: &Path) -> bool {
+    reach_if_open().is_some_and(|reach| reach.is_there(key, here))
 }
 
 /// What was at `from` in another computer's drive here was moved to `to`: it is moved there.

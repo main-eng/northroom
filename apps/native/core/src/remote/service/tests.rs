@@ -1434,7 +1434,7 @@ fn a_welcome_says_which_newer_messages_this_computer_takes() {
     let told = String::from_utf8(welcome().encoded()).unwrap();
     assert!(told.starts_with(r#"{"type":"welcome","host":"Mac","version":""#));
     assert!(
-        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","charts","diagrams","models","log","order","lanes","folders","hear","blocks-changed","call","set","output","compose"]}"#)
+        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","charts","diagrams","models","log","order","lanes","folders","hear","blocks-changed","call","set","output","tabs","compose"]}"#)
     );
 }
 

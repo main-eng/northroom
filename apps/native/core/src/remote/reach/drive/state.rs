@@ -648,6 +648,16 @@ impl State {
         self.view_folders();
     }
 
+    /// The files open here that are there too, by their paths there: copied from there or sent, or
+    /// known of and not copied yet.
+    pub fn open_there(&self) -> HashSet<String> {
+        let is_there = |there: &&String| {
+            self.ledger.files.contains_key(*there)
+                || matches!(self.here(there), Some(Here::Away(_)))
+        };
+        self.open.iter().filter(is_there).cloned().collect()
+    }
+
     /// What is in the folder `here` is to be as it is there from now on: a conversation names
     /// files in it.
     pub fn look_in(&mut self, here: &Path) {

@@ -14,10 +14,13 @@ use std::sync::Arc;
 
 mod arrivals;
 mod look;
+mod shared;
 mod web;
 mod widgets;
 pub use arrivals::{Arrival, Arrivals, HandedOn};
 pub use look::DriveLook;
+use shared::TabsKept;
+pub use shared::{merge, read_tabs, SharedTab, Shows, TabsTold};
 pub use web::{WebAsk, WebShown};
 pub use widgets::{Arrangement, KeptDock, Widget, WidgetAction};
 
@@ -157,6 +160,14 @@ struct KeptTabs {
     /// (`with_put_away`), and the next keeping leaves them out.
     #[serde(default, skip_serializing)]
     away: Vec<PutAway>,
+    /// The tabs as the computer whose drive it is last had them too (`Columns::tabs_agreed`). Kept
+    /// with the tabs here, so what was done to them with no link is still known at the next one.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "read_tabs"
+    )]
+    agreed: Vec<SharedTab>,
 }
 
 impl KeptTabs {
@@ -211,6 +222,10 @@ struct KeptTab {
     settings: bool,
     /// The address a web tab showed (ADR-0028).
     web: Option<String>,
+    /// When it was last opened (`Tab::opened_at`), and whether it waits for the person: they may be
+    /// on another computer, which hears of it from the next launch too.
+    opened_at: u64,
+    unseen: bool,
 }
 
 impl KeptTab {
@@ -265,9 +280,12 @@ struct Tab {
     /// The Settings tab: it shows Settings in the window's place. Showing a file or a session
     /// in it makes it that one's tab.
     settings: bool,
-    /// Another program opened a file in it while another tab was in use, and the person has not
-    /// been to it since (`Opening::Behind`).
+    /// Another program opened a file in it behind the tab in use, or in the one in use itself while
+    /// the person may have been at another computer, and they have not been to it since, on any
+    /// computer (`Opening::Behind`).
     unseen: bool,
+    /// When it was last opened (`SharedTab::opened`).
+    opened_at: u64,
 }
 
 impl Tab {
@@ -279,6 +297,7 @@ impl Tab {
             future: Vec::new(),
             settings: false,
             unseen: false,
+            opened_at: 0,
         }
     }
 
@@ -444,6 +463,12 @@ pub struct Columns {
     /// How the drive looks as the computer whose it is last said (`follow_look`); `None` once it
     /// was made to look otherwise here.
     look_taken: Option<DriveLook>,
+    /// The tabs of another computer's drive as that computer and this one last both had them
+    /// (`shared::merge`), and those of this one's as last told, at which `revision`.
+    tabs_agreed: Vec<SharedTab>,
+    tabs_told: Option<(u64, Vec<SharedTab>)>,
+    /// The tabs as last kept for the next launch (`keep_changed_tabs`).
+    tabs_kept: TabsKept,
     /// The drive's own folder as listed: the top of the tree, the same in every tab.
     top: Arc<[Entry]>,
     /// Like the top, expanded folders keep their listing across tab and selection changes.
@@ -500,6 +525,9 @@ impl Columns {
             dock: None,
             widgets_past: widgets::Past::default(),
             look_taken: None,
+            tabs_agreed: Vec::new(),
+            tabs_told: None,
+            tabs_kept: TabsKept::default(),
             top: Arc::default(),
             children: Default::default(),
             expanded: std::collections::HashSet::new(),
@@ -568,7 +596,13 @@ impl Columns {
     /// Opens `kept`'s tabs again in their order, each showing what it showed, and makes the
     /// kept one active, unless Home was showing. A tab whose file is gone does not come back.
     fn restore_tabs(&mut self, kept: KeptTabs) {
+        self.tabs_agreed = kept.agreed;
         for tab in kept.tabs {
+            let file = tab.opened.as_ref().map(|(path, _)| path.clone());
+            let session = tab.session.as_ref().map(|(id, _)| id.clone());
+            let showed = file
+                .map(Shows::File)
+                .or_else(|| session.map(Shows::Session));
             let opened = tab
                 .opened
                 .and_then(|(path, _)| self.workspace.id_at(&path).ok())
@@ -581,27 +615,31 @@ impl Columns {
                 web: tab.web.filter(|_| crate::web::TABS),
             };
             self.place_tab(closed);
+            if let Some(placed) = self.tabs.last_mut() {
+                (placed.opened_at, placed.unseen) = (tab.opened_at, tab.unseen);
+                if !placed.shows_something() {
+                    self.was_not_closed(showed.as_ref());
+                }
+            }
         }
         self.active = kept.active.min(self.tabs.len().saturating_sub(1));
         self.at_home = kept.home || self.tabs.is_empty();
         self.from_home = false;
         self.drop_empty_tabs();
+        self.tabs_kept = self.tabs_to_keep();
     }
 
     /// Keeps the open tabs for the next launch (`restore_tabs`). A failure to write is only
     /// reported: the next launch then opens the tabs kept before.
     pub fn keep_tabs(&mut self) {
-        let (workspace, sessions) = (&mut self.workspace, &self.sessions);
-        let mut kept_of = |tabs: &[Tab]| -> Vec<KeptTab> {
-            tabs.iter()
-                .map(|tab| Self::kept_tab(workspace, sessions, tab))
-                .collect()
-        };
+        self.tabs_kept = self.tabs_to_keep();
+        let tabs = self.tabs.iter();
         let kept = KeptTabs {
-            tabs: kept_of(&self.tabs),
+            tabs: tabs.map(|tab| self.kept_tab(tab)).collect(),
             active: self.active,
             home: self.at_home,
             away: Vec::new(),
+            agreed: self.tabs_agreed.clone(),
         };
         let directory = self.workspace.metadata_directory().to_path_buf();
         if let Err(error) = write_kept(&directory, TABS_FILE, &kept) {
@@ -609,23 +647,20 @@ impl Columns {
         }
     }
 
-    /// `tab` by path: the file or session it shows, or that it shows Settings.
-    fn kept_tab(
-        workspace: &mut Workspace,
-        sessions: &crate::sessions::open::Open,
-        tab: &Tab,
-    ) -> KeptTab {
-        let settings = tab.settings;
-        let id = tab.opened.as_ref().map(|opened| opened.id.clone());
-        let session = id.clone().filter(|id| sessions.get(id).is_some());
+    /// `tab` by path: the file or session it shows, or that it shows Settings. A file that is away
+    /// just now is kept too: it may only be written anew.
+    fn kept_tab(&self, tab: &Tab) -> KeptTab {
+        let opened = tab.opened.as_ref();
+        let file = opened.and_then(|opened| self.workspace.listed_path(&opened.id));
+        let session = opened.filter(|opened| opened.kind == EntryKind::Terminal);
         KeptTab {
-            opened: id
-                .and_then(|id| workspace.path_of(&id).ok())
-                .map(|path| (path, false)),
-            session: session.map(|id| (id, false)),
-            scroll: tab.opened.as_ref().map_or(0.0, |opened| opened.scroll),
-            settings,
-            web: tab.opened.as_ref().and_then(web::kept_address),
+            opened: file.map(|path| (path.to_owned(), false)),
+            session: session.map(|opened| (opened.id.clone(), false)),
+            scroll: opened.map_or(0.0, |opened| opened.scroll),
+            settings: tab.settings,
+            web: opened.and_then(web::kept_address),
+            opened_at: tab.opened_at,
+            unseen: tab.unseen,
         }
     }
 
@@ -658,11 +693,15 @@ impl Columns {
 
     /// A tab not opened before, which shows nothing beside the sidebar yet.
     fn new_tab(&mut self) -> Tab {
-        Tab::new(TabId(next_opened()))
+        Tab {
+            opened_at: self.opened_now(0),
+            ..Tab::new(TabId(next_opened()))
+        }
     }
 
     /// Puts `tab` in the row beside the one used last and makes it active.
     fn add_tab(&mut self, tab: Tab) {
+        self.saw_tab_in_use();
         let at = self.beside();
         self.tabs.insert(at, tab);
         self.go_to_tab(at);
@@ -1009,6 +1048,8 @@ impl Columns {
             self.chosen = chosen;
             self.revision += 1;
         }
+        // The person may be at another computer, or not come back before this one restarts.
+        self.keep_changed_tabs();
         opened
     }
 
@@ -1018,11 +1059,11 @@ impl Columns {
             return self.go_to_path(path);
         }
         if let Some(index) = self.tab_showing(path) {
-            match opening {
-                Opening::Front => self.select_tab(index),
-                Opening::Behind => self.mark_unseen(index),
-            }
+            self.open_again(index, opening);
             return Ok(());
+        }
+        if opening == Opening::Front {
+            self.saw_tab_in_use();
         }
         // What opens from Home takes a tab of its own.
         let before = (self.active, self.at_home, self.from_home);
@@ -1048,11 +1089,21 @@ impl Columns {
         opened
     }
 
-    /// Marks tab `index` as not yet seen, unless it is the one in use.
-    fn mark_unseen(&mut self, index: usize) {
-        if self.active_tab() == Some(index) {
-            return;
+    /// Tab `index`, which was there, was opened now: it becomes the one in use or waits, as
+    /// `opening` says.
+    fn open_again(&mut self, index: usize, opening: Opening) {
+        let now = self.opened_now(self.tabs[index].opened_at);
+        self.tabs[index].opened_at = now;
+        self.revision += 1;
+        match opening {
+            Opening::Front => self.select_tab(index),
+            Opening::Behind => self.mark_unseen(index),
         }
+    }
+
+    /// Marks tab `index` as not yet seen. The one in use is marked too, which shows on the person's
+    /// other computers alone (`tab_unseen`): they may be at one of those.
+    fn mark_unseen(&mut self, index: usize) {
         if let Some(tab) = self.tabs.get_mut(index) {
             tab.unseen = true;
             self.revision += 1;
@@ -1060,9 +1111,9 @@ impl Columns {
     }
 
     /// Whether tab `index` holds a file another program opened that the person has not been to
-    /// yet. Its tab shows a dot until they go to it.
+    /// yet. Its tab shows a dot until they go to it; the one in use shows none.
     pub fn tab_unseen(&self, index: usize) -> bool {
-        self.tabs.get(index).is_some_and(|tab| tab.unseen)
+        self.active_tab() != Some(index) && self.tabs.get(index).is_some_and(|tab| tab.unseen)
     }
 
     /// Whether a tab shows the file at `path`.
@@ -1341,18 +1392,22 @@ impl Columns {
 
     /// Shows the session `id` in the active tab. One that has ended leaves the tab as it is.
     fn open_session(&mut self, id: &str) {
-        let Some(title) = self.sessions.get(id).map(|session| session.title.clone()) else {
-            return;
-        };
-        self.show_opened(Opened {
+        if let Some(opened) = self.session_opened(id) {
+            self.show_opened(opened);
+        }
+    }
+
+    /// The session `id` as a tab shows it. `None` when it has ended.
+    fn session_opened(&self, id: &str) -> Option<Opened> {
+        Some(Opened {
             id: id.to_owned(),
             kind: EntryKind::Terminal,
-            title,
+            title: self.sessions.get(id)?.title.clone(),
             together: Vec::new(),
             starts_playing: false,
             scroll: 0.0,
             web: None,
-        });
+        })
     }
 
     /// The glyph a tab shows before its name: what it holds, the same in the active tab as in
@@ -1407,6 +1462,7 @@ impl Columns {
 
     /// Shows Home. The tabs stay as they are, and the one used last is where new ones open beside.
     pub fn open_home(&mut self) {
+        self.saw_tab_in_use();
         if !std::mem::replace(&mut self.at_home, true) {
             self.revision += 1;
             self.choose_opened();
@@ -1432,6 +1488,7 @@ impl Columns {
     /// Makes the tab at `index` the active one, which the person has then seen.
     pub fn select_tab(&mut self, index: usize) {
         if index < self.tabs.len() && self.active_tab() != Some(index) {
+            self.saw_tab_in_use();
             self.go_to_tab(index);
             self.tab_mut().unseen = false;
             self.revision += 1;
@@ -1538,6 +1595,7 @@ impl Columns {
     /// active. A terminal comes back live, since closing its tab never ends its session. One
     /// whose file is gone is passed over for the one closed before it.
     pub fn reopen_closed_tab(&mut self) {
+        self.saw_tab_in_use();
         let before = (self.active, self.at_home, self.from_home);
         while let Some(closed) = self.closed.pop() {
             self.place_tab(closed);
@@ -1583,8 +1641,7 @@ impl Columns {
         if index >= self.tabs.len() {
             return;
         }
-        let was_active = self.active_tab() == Some(index);
-        let tab = self.tabs.remove(index);
+        let tab = self.take_tab_out(index);
         if self.closed.len() == CLOSED_TABS_KEPT {
             self.closed.remove(0);
         }
@@ -1595,6 +1652,12 @@ impl Columns {
             opened: tab.opened.map(|opened| opened.id),
             settings: tab.settings,
         });
+    }
+
+    /// Takes the tab at `index` out of the row, as `close_tab` says, and returns it.
+    fn take_tab_out(&mut self, index: usize) -> Tab {
+        let was_active = self.active_tab() == Some(index);
+        let tab = self.tabs.remove(index);
         if index < self.active || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
@@ -1603,6 +1666,7 @@ impl Columns {
         self.revision += 1;
         self.choose_opened();
         self.forget_closed();
+        tab
     }
 
     /// Lets go of the document last read when no tab shows it any more.
@@ -2336,6 +2400,7 @@ impl Columns {
             self.refresh_tab(tab);
         }
         self.drop_empty_tabs();
+        self.follow_tabs();
         self.revision += 1;
         Ok(())
     }
@@ -2353,11 +2418,11 @@ impl Columns {
         if kind == EntryKind::Web || self.sessions.get(&id).is_some() {
             return;
         }
-        let placed = self.workspace.place_of(&id);
-        let shown = &mut self.tabs[tab];
-        match (placed, shown.opened.as_mut()) {
-            (Ok(placed), Some(opened)) => opened.title = placed.title,
-            _ => shown.opened = None,
+        let Ok(placed) = self.workspace.place_of(&id) else {
+            return self.forget_gone(tab);
+        };
+        if let Some(opened) = self.tabs[tab].opened.as_mut() {
+            opened.title = placed.title;
         }
     }
 }
@@ -3966,7 +4031,7 @@ mod tests {
         columns.open_settings_tab();
         assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
         // The next launch opens the tab again.
-        let kept = Columns::kept_tab(&mut columns.workspace, &columns.sessions, &columns.tabs[1]);
+        let kept = columns.kept_tab(&columns.tabs[1]);
         assert!(kept.settings);
         // It closes with its cross, and Reopen Closed Tab brings it back.
         columns.close_tab(1);

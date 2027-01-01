@@ -5,7 +5,7 @@
 //! by key (`northroom_link::Host`), and through this computer's own socket
 //! (`northroom_link::local`), which is how another computer reaches it over SSH.
 
-use crate::columns::DriveLook;
+use crate::columns::{Columns, DriveLook, SharedTab};
 use crate::commands::files::{DotNames, Walk};
 use crate::deck::{Deck, Kind};
 use crate::drive::replace::{keep_nature, place_of, reach_disk};
@@ -183,6 +183,13 @@ fn path_from_root(file: &str) -> Option<PathBuf> {
     let mut parts = path.components();
     let down = parts.all(|part| !matches!(part, std::path::Component::ParentDir));
     (path.is_absolute() && down).then_some(path)
+}
+
+/// `tabs` as a device names their files, by the paths those have here.
+fn tabs_from_root(tabs: Vec<SharedTab>) -> Vec<SharedTab> {
+    let tabs = tabs.into_iter();
+    tabs.filter_map(|tab| tab.placed(|path| path_from_root(path.to_str()?)))
+        .collect()
 }
 
 /// What devices put in the trash lately, by where it was, the last last.
@@ -754,6 +761,17 @@ impl Desk for AppDesk {
 
     fn opened_since(&self, count: usize) -> (Vec<PathBuf>, usize) {
         crate::places::opened_since(count)
+    }
+
+    fn tabs(&self) -> Option<Vec<SharedTab>> {
+        with_own(Columns::tabs_to_tell)
+    }
+
+    fn take_tabs(&self, was: Vec<SharedTab>, now: Vec<SharedTab>) -> bool {
+        let (was, now) = (tabs_from_root(was), tabs_from_root(now));
+        let taken = with_own(|columns| columns.take_tabs(was, now)).is_some();
+        crate::notify_changed();
+        taken
     }
 
     fn set_drive_look(&self, look: DriveLook) -> bool {

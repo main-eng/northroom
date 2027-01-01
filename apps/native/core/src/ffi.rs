@@ -1122,6 +1122,8 @@ pub(crate) fn watch_open_columns() {
         let looked = folders.iter().cloned().chain(beside).collect();
         crate::remote::app::view(&key, looked, files);
     }
+    // Whatever the person did to the tabs comes by here.
+    with_columns(|columns| columns.tabs_changed());
     if let Some(watch) = app().watcher.relock().as_mut() {
         let unwatched = watch.watch(&folders);
         UNWATCHED.store(
@@ -2506,6 +2508,7 @@ pub extern "C" fn nr_home_open() {
 #[no_mangle]
 pub extern "C" fn nr_tab_select(index: usize) {
     with_columns(|columns| columns.select_tab(index));
+    watch_open_columns();
 }
 
 /// Whether the tab at `index` holds a file another program opened that the person has not gone

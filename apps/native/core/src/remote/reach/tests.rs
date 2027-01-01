@@ -3,6 +3,7 @@ mod family;
 mod wakes;
 
 use super::*;
+use crate::columns::{Columns, Opening, Shows};
 use crate::remote::alike::tests::Worn;
 use crate::remote::run::tests::OneTerminal;
 use crate::remote::run::Link;
@@ -124,6 +125,123 @@ fn a_link_ends_once_the_rules_forbid_it_and_is_made_again_once_they_do_not() {
     found("the terminal goes on", || {
         terminal.transcript().contains("and back").then_some(())
     });
+}
+
+/// A computer's drive as the window of this one shows it, with what the app does as it changes.
+struct Window {
+    reach: Reach,
+    key: String,
+    columns: Columns,
+}
+
+impl Window {
+    fn looks(&mut self) -> Vec<String> {
+        self.columns.refresh().unwrap();
+        let files = self.columns.open_files();
+        let beside = files.iter().filter_map(|file| file.parent());
+        let mut folders = self.columns.directories();
+        folders.extend(beside.map(Path::to_owned));
+        self.reach.view(&self.key, folders, files);
+        let (reach, key) = (&self.reach, &self.key);
+        let is_there = |shows: &Shows| match shows {
+            Shows::File(path) => reach.is_there(key, path),
+            Shows::Session(_) => true,
+        };
+        if let Some(told) = reach.tabs(key) {
+            self.columns.meet_tabs(told, is_there);
+        }
+        if let Some((was, now)) = self.columns.tabs_to_ask(is_there) {
+            reach.set_tabs(key, was, now);
+        }
+        titles(&self.columns)
+    }
+}
+
+/// The names of the tabs, with a dot after each that waits for the person.
+fn titles(columns: &Columns) -> Vec<String> {
+    let dot = |at| if columns.tab_unseen(at) { "." } else { "" };
+    let tabs = 0..columns.tab_count();
+    tabs.map(|at| columns.tab_title(at) + dot(at)).collect()
+}
+
+fn columns(drive: &Path, kept: &Path) -> Columns {
+    Columns::open(crate::workspace::Workspace::open(drive, kept).unwrap()).unwrap()
+}
+
+#[test]
+fn a_page_an_agent_opens_while_this_computer_is_away_waits_in_a_tab_once_it_is_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let at = |name: &str| {
+        let path = folder.path().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let there = at("Work");
+    std::fs::write(there.join("Notes.md"), "# Notes\n").unwrap();
+    let desk = OneTerminal::default();
+    *desk.drive.relock() = Some(there.canonicalize().unwrap());
+    let opens = |name: &str| {
+        let mut window = desk.window.relock();
+        let window = window.as_mut().unwrap();
+        let path = there.join(name).canonicalize().unwrap();
+        window.open_from_outside(&path, Opening::Behind).unwrap();
+    };
+    *desk.window.relock() = Some(columns(&there, &at("kept there")));
+    opens("Notes.md");
+
+    let named = "Desk".to_owned();
+    let link = Link::start(&at("there"), Relays::None, named, desk.clone()).unwrap();
+    let reach = Reach::open(&at("here"), "Laptop".to_owned(), quiet());
+    assert!(reach.pair(&local(&link.invite().unwrap())));
+    let key = connected(&reach).key;
+    let (drive, _) = found("its drive is here", || reach.drive(&key));
+    let mut shown = columns(&drive, &at("kept here"));
+    shown.is_of(&key);
+    let here = Mutex::new(Window {
+        reach,
+        key,
+        columns: shown,
+    });
+    let both_show = |what: &str, tabs: &[&str]| {
+        found(what, || {
+            let here = here.relock().looks();
+            let there = titles(desk.window.relock().as_ref().unwrap());
+            (here == tabs && there == tabs).then_some(())
+        });
+    };
+    both_show("what is open there is open here", &["Notes."]);
+
+    // The laptop is closed. An agent makes a page in a folder nobody looked in and opens it, and
+    // the person, with no link, closes the tab they have read.
+    let bar = |barred| {
+        let here = here.relock();
+        here.reach.inner.barred.store(barred, Ordering::Relaxed);
+        here.reach.inner.bell.ring();
+    };
+    bar(true);
+    found("the link is gone", || {
+        let seen = here.relock().reach.computers().remove(0);
+        (seen.standing != Standing::Connected).then_some(())
+    });
+    std::fs::create_dir_all(there.join("made/today")).unwrap();
+    std::fs::write(there.join("made/today/Report.html"), "<p>Done</p>").unwrap();
+    opens("made/today/Report.html");
+    here.relock().columns.close_tab(0);
+    assert!(here.relock().looks().is_empty());
+
+    bar(false);
+    both_show("the page waits on both", &["Report.html."]);
+
+    // A page begun here is open there once it has got there.
+    let begun = drive.join("Begun here.md");
+    std::fs::write(&begun, "# Begun\n").unwrap();
+    let begun = begun.canonicalize().unwrap();
+    let opened = here
+        .relock()
+        .columns
+        .open_from_outside(&begun, Opening::Front);
+    opened.unwrap();
+    both_show("it is open on both", &["Report.html.", "Begun here"]);
 }
 
 #[test]

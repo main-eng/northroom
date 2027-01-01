@@ -45,6 +45,8 @@ pub(crate) struct OneTerminal {
     views: Arc<Views>,
     /// How its drive looks.
     pub(crate) look: Arc<Mutex<DriveLook>>,
+    /// Its drive as its window shows it, when it has one: whose tabs the other computers show.
+    pub(crate) window: Arc<Mutex<Option<Columns>>>,
     /// How its Northroom looks.
     pub(crate) worn: Worn,
     /// What a new session of its can start with, and the files that were opened there.
@@ -203,6 +205,19 @@ impl Desk for OneTerminal {
         let opened = self.opened.relock();
         let since = opened.get(count..).unwrap_or_default();
         (since.to_vec(), opened.len())
+    }
+
+    fn tabs(&self) -> Option<Vec<SharedTab>> {
+        self.window.relock().as_mut().map(Columns::tabs_to_tell)
+    }
+
+    fn take_tabs(&self, was: Vec<SharedTab>, now: Vec<SharedTab>) -> bool {
+        let (was, now) = (tabs_from_root(was), tabs_from_root(now));
+        let mut window = self.window.relock();
+        window
+            .as_mut()
+            .map(|window| window.take_tabs(was, now))
+            .is_some()
     }
 
     fn set_drive_look(&self, look: DriveLook) -> bool {
