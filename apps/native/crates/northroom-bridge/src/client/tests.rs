@@ -2141,12 +2141,12 @@ fn a_new_conversation_is_set_to_the_model_and_effort_last_picked_before_anything
 fn a_carried_option_the_agent_refuses_or_the_command_names_is_left_as_it_is() {
     // Refused, the conversation goes on with what the agent has.
     let (mut client, outs) = opens_after_a_pick(&[("effort", "medium")]);
-    let [_, Out::Send(asked)] = outs.as_slice() else {
+    let [_, Out::Note(_), Out::Send(asked)] = outs.as_slice() else {
         panic!("{outs:?}");
     };
     assert_eq!(asked["params"]["configId"], "effort");
     let outs = client.heard(&answer(asked, set_as("opus", "medium")));
-    let [Out::Note(_), Out::Send(model)] = outs.as_slice() else {
+    let [Out::Send(model)] = outs.as_slice() else {
         panic!("{outs:?}");
     };
     assert_eq!(model["params"]["configId"], "model");
@@ -2204,10 +2204,14 @@ fn the_options_a_conversation_starts_with_are_set_before_anything_is_said() {
     // Said while the agent still starts.
     client.say(words("Plan the move"));
     let outs = client.heard(&answer(sent(&new), json!({ "sessionId": "theirs" })));
-    let [Out::Report(idle), Out::Send(mode), Out::Send(model)] = outs.as_slice() else {
+    let [Out::Report(idle), Out::Note(settles), Out::Send(mode), Out::Send(model)] =
+        outs.as_slice()
+    else {
         panic!("{outs:?}");
     };
     assert_eq!(idle, "activity=idle");
+    // Until they are, what the agent says it is set to is not what it will be.
+    assert_eq!(settles, &json!({ "settles": true }));
     assert_eq!(mode["method"], "session/set_config_option");
     assert_eq!(
         mode["params"],
@@ -2218,9 +2222,10 @@ fn the_options_a_conversation_starts_with_are_set_before_anything_is_said() {
     // What was said waits for the last of them: no turn begins in another mode.
     assert_eq!(client.heard(&answer(mode, json!({}))), []);
     let outs = client.heard(&answer(model, json!({})));
-    let [Out::Deliver(prompt), Out::Report(working)] = outs.as_slice() else {
+    let [Out::Note(settled), Out::Deliver(prompt), Out::Report(working)] = outs.as_slice() else {
         panic!("{outs:?}");
     };
+    assert_eq!(settled, &json!({ "settles": false }));
     assert_eq!(prompt["params"]["prompt"][0]["text"], "Plan the move");
     assert_eq!(working, "activity=working");
 }
@@ -2230,7 +2235,7 @@ fn an_option_the_agent_refuses_to_start_with_fails_the_conversation() {
     let (mut client, new) = begin_with_options();
     client.say(words("Plan the move"));
     let outs = client.heard(&answer(sent(&new), json!({ "sessionId": "theirs" })));
-    let [_, Out::Send(mode), Out::Send(model)] = outs.as_slice() else {
+    let [_, Out::Note(_), Out::Send(mode), Out::Send(model)] = outs.as_slice() else {
         panic!("{outs:?}");
     };
     let outs = client.heard(&refuse(mode, -32602, "Invalid mode."));
@@ -2257,7 +2262,7 @@ fn a_conversation_cleared_or_taken_up_starts_with_the_same_options() {
     let can = json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true } });
     let new = client.heard(&answer(sent(&first), can));
     let outs = client.heard(&answer(sent(&new), json!({ "sessionId": "theirs" })));
-    let [_, Out::Send(mode)] = outs.as_slice() else {
+    let [_, Out::Note(_), Out::Send(mode)] = outs.as_slice() else {
         panic!("{outs:?}");
     };
     client.heard(&answer(mode, json!({})));
@@ -2269,7 +2274,7 @@ fn a_conversation_cleared_or_taken_up_starts_with_the_same_options() {
     };
     client.say(words("Start over"));
     let outs = client.heard(&answer(new, json!({ "sessionId": "fresh" })));
-    let [Out::Send(mode)] = outs.as_slice() else {
+    let [Out::Note(_), Out::Send(mode)] = outs.as_slice() else {
         panic!("{outs:?}");
     };
     assert_eq!(
@@ -2277,14 +2282,11 @@ fn a_conversation_cleared_or_taken_up_starts_with_the_same_options() {
         json!({ "sessionId": "fresh", "configId": "mode", "value": "plan" })
     );
     let outs = client.heard(&answer(mode, json!({})));
-    assert!(
-        matches!(&outs[0], Out::Deliver(prompt) if prompt["params"]["sessionId"] == "fresh"),
-        "{outs:?}"
-    );
-    let turn = match &outs[0] {
-        Out::Deliver(prompt) => prompt.clone(),
-        other => panic!("{other:?}"),
+    let [Out::Note(_), Out::Deliver(turn), ..] = outs.as_slice() else {
+        panic!("{outs:?}");
     };
+    assert_eq!(turn["params"]["sessionId"], "fresh");
+    let turn = turn.clone();
     client.heard(&answer(&turn, json!({ "stopReason": "end_turn" })));
 
     // An earlier one taken up in its place: the same.
@@ -2293,7 +2295,7 @@ fn a_conversation_cleared_or_taken_up_starts_with_the_same_options() {
         panic!("{outs:?}");
     };
     let outs = client.heard(&answer(load, json!({})));
-    let [Out::Send(mode)] = outs.as_slice() else {
+    let [Out::Note(_), Out::Send(mode)] = outs.as_slice() else {
         panic!("{outs:?}");
     };
     assert_eq!(

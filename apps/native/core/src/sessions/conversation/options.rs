@@ -1,8 +1,9 @@
 //! What a conversation's agent is set to, in its message box before the buttons at the right
 //! (ADR-0020): its model, as the agent names it, and the menu a press on it opens, which has how
 //! hard it thinks too. Beside the model is only what is set for this conversation alone (`alone`):
-//! a mode a new one would not open with, or the hardest thinking. The start box says the model of
-//! the conversation it would start (`sessions::begin`), where the menu also has the other agents.
+//! a mode a new one begun the same way would not open with, or the hardest thinking. The start
+//! box says the model of the conversation it would start (`sessions::begin`), where the menu also
+//! has the other agents.
 //!
 //! Until an agent is open, and set to what the person last picked, the box names what its next
 //! conversation opens with (`history::opens_with`), which no press acts on yet. Shift-Tab sets
@@ -79,6 +80,27 @@ pub fn opens(live: &Live) -> bool {
     let says_nothing =
         live.settings.is_empty() && live.commands.is_empty() && live.earlier.is_empty();
     says_nothing || live.settles
+}
+
+/// What a conversation begun as the one of `live` was opens with: what the agent's new ones do,
+/// `next`, and over it what the command that began it asks for (`Live::asked`), which the person
+/// asked for by starting it. An option `next` has not is taken from those of `live`, and a value
+/// the agent does not list is passed over.
+pub fn usual(next: &[Setting], live: &Live) -> Vec<Setting> {
+    let mut usual = next.to_vec();
+    for (id, value) in &live.asked {
+        let lists = |setting: &Setting| {
+            setting.id == *id && setting.values.iter().any(|one| one.id == *value)
+        };
+        if !usual.iter().any(|setting| setting.id == *id) {
+            let listed = live.settings.iter().find(|setting| lists(setting));
+            usual.extend(listed.cloned());
+        }
+        if let Some(setting) = usual.iter_mut().find(|setting| lists(setting)) {
+            setting.current.clone_from(value);
+        }
+    }
+    usual
 }
 
 /// The first of `settings` with `role`.

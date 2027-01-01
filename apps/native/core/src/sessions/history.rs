@@ -434,8 +434,11 @@ pub struct Live {
     pub account: Option<Account>,
     /// The agent signs the person out when asked.
     pub signs_out: bool,
-    /// The conversation just opened is being set to what the person last picked
-    /// (`northroom_bridge::next`): what the agent says it is set to is about to change.
+    /// What the command that began the conversation has it start with (`northroom_bridge::SETS`):
+    /// options of the agent's, each by its id, and the value it asks for.
+    pub asked: Vec<(String, String)>,
+    /// The conversation just opened is being set to what was `asked` and what the person last
+    /// picked (`northroom_bridge::next`): what the agent says it is set to is about to change.
     pub settles: bool,
     /// The agent's own voice.
     pub voice: Voice,

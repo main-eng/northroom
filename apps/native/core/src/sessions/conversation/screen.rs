@@ -630,32 +630,30 @@ impl OnScreen {
 
     // MARK: What the agent is set to
 
-    /// The names the message box shows of what the agent is set to, and whether a press on them
-    /// acts on the agent's own: while it opens they are those the one before opened with, and
-    /// while it asks to be signed in to first there are none.
-    fn names(&self) -> (options::Names<'_>, bool) {
-        let opens = options::opens(&self.live);
-        let usual = self.usual.as_deref().unwrap_or_default();
-        let settings = match opens {
-            false => self.live.settings.as_slice(),
-            true if self.live.asks.is_empty() => usual,
-            true => &[],
-        };
-        (options::Names::of(settings, usual), !opens)
+    /// What a conversation begun as this one was opens with (`options::usual`).
+    fn usual(&self) -> Vec<Setting> {
+        options::usual(self.usual.as_deref().unwrap_or_default(), &self.live)
     }
 
     /// What the pointer resting on the model is told (`options::hint`).
     pub fn options_hint(&self) -> String {
-        let usual = self.usual.as_deref().unwrap_or_default();
-        options::hint(&self.live.settings, usual, interface_language())
+        options::hint(&self.live.settings, &self.usual(), interface_language())
     }
 
     /// What the agent is set to, laid out in at most `room` of the message box
-    /// (`options::lay_out`), with no words a press acts on while it opens.
+    /// (`options::lay_out`). While it opens, the words are what it will be set to, and no press
+    /// acts on them; while it asks to be signed in to first there are none.
     pub fn options(&self, room: f64) -> options::Options {
-        let (names, its_own) = self.names();
+        let opens = options::opens(&self.live);
+        let usual = self.usual();
+        let settings = match opens {
+            false => self.live.settings.as_slice(),
+            true if self.live.asks.is_empty() => usual.as_slice(),
+            true => &[],
+        };
+        let names = options::Names::of(settings, &usual);
         let mut laid = options::lay_out(names, room, &mut typeset::measure);
-        if !its_own {
+        if opens {
             laid.words.clear();
         }
         laid
@@ -2533,6 +2531,86 @@ mod tests {
         let mut shown = OnScreen::of((Agent::Claude, "one".to_owned()));
         shown.reading = Some(Arc::clone(reading));
         shown
+    }
+
+    #[test]
+    fn what_the_command_that_began_a_conversation_asks_for_is_not_named_as_unusual() {
+        const ID: &str = "5b0c9d1e-0b7d-4e55-9a41-c91d2f6e8b12";
+        // The model, how hard it thinks and the mode, as Claude's adapter gives them.
+        let set_to = |effort: &str, mode: &str| {
+            let option = |id: &str, category: &str, now: &str, values: &[&str]| {
+                let values = values.iter();
+                let values: Vec<_> = values
+                    .map(|value| serde_json::json!({ "value": value, "name": value }))
+                    .collect();
+                serde_json::json!({ "id": id, "category": category, "type": "select",
+                    "name": id, "currentValue": now, "options": values })
+            };
+            serde_json::json!({ "sessionId": "theirs", "configOptions": [
+                option("model", "model", "opus", &["opus"]),
+                option("effort", "thought_level", effort, &["high", "max"]),
+                option("mode", "mode", mode, &["auto", "plan", "bypass"]),
+            ] })
+        };
+        let of = |said: serde_json::Value| {
+            opens_with(&next::Next {
+                opens: said,
+                ..next::Next::default()
+            })
+        };
+        let folder = tempfile::tempdir().expect("folder");
+        let file = northroom_bridge::log::file(folder.path(), ID);
+        let mut log = northroom_bridge::log::Log::open(&file).expect("log");
+        let named = |usual: &[Setting]| {
+            let mut reading = Reading::bridged(folder.path(), ID).expect("a log");
+            reading.catch_up();
+            let mut shown = on_screen_with(&Arc::new(Mutex::new(reading)));
+            shown.live = offers(shown.reading.as_ref().expect("a reading"), 0).expect("offers");
+            shown.usual = Some(usual.to_vec());
+            let marks = shown.options(400.0).marks.into_iter();
+            marks
+                .map(|(mark, _)| match mark {
+                    crate::board::card::Mark::Line { text, .. } => text,
+                    _ => panic!("a line of words"),
+                })
+                .collect::<Vec<_>>()
+        };
+        let begins = |sets: serde_json::Value| {
+            serde_json::json!({ "opened":
+                { "agent": "claude-acp", "folder": "/work", "sets": sets } })
+        };
+        let opened = |effort: &str, mode: &str| {
+            let result = set_to(effort, mode);
+            serde_json::json!({ "id": 2, "result": result })
+        };
+        let settles = |settles: bool| serde_json::json!({ "settles": settles });
+        let usual = of(set_to("high", "auto"));
+
+        // The same word from before the agent is there until after it is set: none comes late.
+        log.note(&begins(serde_json::json!({ "mode": "bypass" })));
+        assert_eq!(named(&usual), ["opus"]);
+        log.got(&opened("high", "auto"));
+        log.note(&settles(true));
+        assert_eq!(named(&usual), ["opus"]);
+        log.got(&opened("high", "bypass"));
+        log.note(&settles(false));
+        assert_eq!(named(&usual), ["opus"]);
+        // So where no conversation opened without that command, and nothing is known of one.
+        assert_eq!(named(&[]), ["opus"]);
+        // Another mode than it was begun with is named, though new ones open with it.
+        log.got(&opened("high", "auto"));
+        assert_eq!(named(&usual), ["auto", "opus"]);
+        // Its agent gone, it was begun as it was.
+        log.got(&opened("high", "bypass"));
+        log.note(&serde_json::json!({ "ended": 0 }));
+        assert_eq!(named(&usual), ["opus"]);
+        // Taken up with another command, it goes by that one.
+        log.note(&begins(serde_json::json!({ "effort": "max" })));
+        log.got(&opened("max", "bypass"));
+        assert_eq!(named(&usual), ["bypass", "opus"]);
+        // A mode set with no command that asks for it is named, as before.
+        log.note(&serde_json::json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
+        assert_eq!(named(&usual), ["bypass", "opus", "max"]);
     }
 
     #[test]

@@ -7,7 +7,8 @@
 //!
 //! - `{"opened":{"agent":"claude-acp","folder":"/the/folder"}}`: the bridge started, for this
 //!   agent of the registry's, in this folder. Written again each time the conversation is
-//!   taken up.
+//!   taken up. With `"sets":{"mode":"plan"}` in it when the command that began it asks for
+//!   options of the agent's (`crate::SETS`), each by its id.
 //! - `{"fetching":"Claude Agent"}`: the agent's program is being downloaded, for this
 //!   conversation when no version of it was here, else for the ones begun after it (`ready`).
 //! - `{"not-updated":"…"}`: a newer version of the agent could not be looked for or fetched,
@@ -15,9 +16,9 @@
 //! - `{"no-tools":"…"}`: the agent has none of the app's own tools (`tools`) in this run, for
 //!   this reason.
 //! - `{"no-voice":"…"}`: the agent's voice can't be reached in this run, for this reason.
-//! - `{"settles":true}`: a conversation just opened is being set to the model and effort the
-//!   person last picked (`next`), so what the agent says it is set to is about to change;
-//!   `false` once it is.
+//! - `{"settles":true}`: a conversation just opened is being set to what the command that began
+//!   it asks for, and to the model and effort the person last picked (`next`), so what the agent
+//!   says it is set to is about to change; `false` once it is.
 //! - `{"not-carried":"…"}`: what the next conversation opens with could not be kept, for
 //!   this reason.
 //! - `{"anew":true}`: the agent could not take its conversation up again and began another.

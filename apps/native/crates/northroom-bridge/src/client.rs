@@ -247,7 +247,7 @@ pub struct Client {
     picked: Picked,
     carrying: VecDeque<(String, String)>,
     opens: Option<Value>,
-    /// The log says the conversation is being set to them.
+    /// The log says the conversation is being set to them, or to what it starts with.
     settles: bool,
     /// The options the person picked a value of, by the request that sets each.
     picking: BTreeMap<u64, String>,
@@ -711,8 +711,12 @@ impl Client {
     /// Sets each option the conversation starts with, in the conversation just opened. What
     /// the person says waits until the agent has answered them all (`next_turn`).
     fn start_with(&mut self) -> Vec<Out> {
+        let sets = self.starts_with.sets.clone();
         let mut outs = Vec::new();
-        for (option, value) in self.starts_with.sets.clone() {
+        if !sets.is_empty() {
+            outs.extend(self.settling());
+        }
+        for (option, value) in sets {
             let params = json!({
                 "sessionId": self.session,
                 "configId": option,
@@ -742,6 +746,13 @@ impl Client {
             }
             Err(error) => self.fail(&not_started_with(set, error)),
         }
+    }
+
+    /// What the agent says it is set to is about to change: the log says so, once until it is so
+    /// no more (`carry_on`).
+    fn settling(&mut self) -> Option<Out> {
+        let begins = !std::mem::replace(&mut self.settles, true);
+        begins.then(|| Out::Note(json!({ "settles": true })))
     }
 
     // MARK: What is carried from one conversation to the next (`next`)
@@ -778,7 +789,7 @@ impl Client {
     /// since the efforts there are depend on the model. One the agent has not, or that is so
     /// already, is passed over. After the last, what the conversation opened with is kept.
     fn carry_on(&mut self) -> Vec<Out> {
-        if !self.starting.is_empty() {
+        if self.failed || !self.starting.is_empty() {
             return Vec::new();
         }
         let asked = self.asked_for();
@@ -797,9 +808,11 @@ impl Client {
             if let Some(number) = wire::number(&set["id"]) {
                 self.starting.insert(number, (option, value));
             }
-            let begins = !std::mem::replace(&mut self.settles, true);
-            let note = begins.then(|| Out::Note(json!({ "settles": true })));
-            return note.into_iter().chain([Out::Send(set)]).collect();
+            return self
+                .settling()
+                .into_iter()
+                .chain([Out::Send(set)])
+                .collect();
         }
         let ended = std::mem::take(&mut self.settles);
         let note = ended.then(|| Out::Note(json!({ "settles": false })));

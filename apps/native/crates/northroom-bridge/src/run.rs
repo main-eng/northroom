@@ -11,7 +11,7 @@ use crate::tools::{Call, Tools};
 use crate::voice::{self, Does, Voice};
 use crate::words::{self, Words};
 use crate::{attach, next, programs, ready, start, trust, tty};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
@@ -148,7 +148,12 @@ pub fn run(asked: &Asked) -> i32 {
     };
     let _quiet = tty::quiet();
     tty::report(&format!("session={}", conversation.id));
-    let opened = json!({ "agent": conversation.agent, "folder": conversation.folder });
+    let mut opened = json!({ "agent": conversation.agent, "folder": conversation.folder });
+    let sets = asked.starts_with.sets.iter();
+    let sets: Map<String, Value> = sets.map(|(id, value)| (id.clone(), json!(value))).collect();
+    if !sets.is_empty() {
+        opened["sets"] = Value::Object(sets);
+    }
     conversation.log.note(&json!({ "opened": opened }));
     match converse(&mut conversation, asked) {
         Ok(status) => status,

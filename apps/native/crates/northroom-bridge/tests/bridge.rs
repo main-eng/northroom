@@ -620,6 +620,7 @@ fn a_conversation_goes_through_the_bridge_and_is_kept() {
 
     let lines = logged(kept.path(), &conversation);
     assert_eq!(lines[0]["note"]["opened"]["agent"], "stand-in");
+    assert!(lines[0]["note"]["opened"].get("sets").is_none());
     let prompts: Vec<&Value> = lines
         .iter()
         .filter_map(|line| line.pointer("/sent/params/prompt"))
@@ -917,6 +918,11 @@ fn a_conversation_starts_with_the_options_it_was_asked_to_and_again_when_taken_u
     ];
     assert_eq!(sets_of(&lines[..before]), asked);
     assert_eq!(sets_of(&lines[before..]), asked);
+    // The log says so from its first line on, before the agent is there to.
+    for opened in [&lines[0], &lines[before]] {
+        let sets = &opened["note"]["opened"]["sets"];
+        assert_eq!(*sets, json!({ "model": "fast", "effort": "high" }));
+    }
 }
 
 #[test]

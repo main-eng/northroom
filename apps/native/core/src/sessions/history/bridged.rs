@@ -626,6 +626,7 @@ fn noted(note: &Value, held: &mut Held) {
     // Its agent went with a bridge that ended, as one that begins has a new one.
     if let Some(opened) = note.get("opened") {
         held.agent = agents::named(text_at(opened, "/agent").unwrap_or(""));
+        starts_with(opened, held);
         return begun(held);
     }
     if note.get("ended").is_some() {
@@ -654,6 +655,19 @@ fn noted(note: &Value, held: &mut Held) {
     let step = signing_noted(note, held).or_else(|| conversation_noted(note, held));
     if let Some(step) = step {
         did(&mut held.log.parts, step_of(&step));
+    }
+}
+
+/// What the command the bridge `opened` the conversation for asks of it (`Live::asked`).
+fn starts_with(opened: &Value, held: &mut Held) {
+    let sets = opened.get("sets").and_then(Value::as_object);
+    let sets = sets.into_iter().flatten();
+    let asked: Vec<_> = sets
+        .filter_map(|(id, value)| Some((id.clone(), value.as_str()?.to_owned())))
+        .collect();
+    if asked != held.live.asked {
+        held.live.asked = asked;
+        held.live.revision += 1;
     }
 }
 
