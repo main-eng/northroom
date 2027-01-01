@@ -2,7 +2,9 @@
 # Starts the native app for a check (ADR-0001). A check must never touch the real user's app
 # data, so NR_SUPPORT (app folder), NR_METADATA (catalog), NR_TRASH (deletions) and
 # NR_WORKSPACE (drive) must all be set and inside NR_SCRATCH, which must be under a system temp
-# folder. The app is stopped after <seconds>; only the process this script started is killed.
+# folder. The app is stopped after <seconds>, or as soon as it has said a line NR_UNTIL (a pattern of
+# grep's) finds, so a check can give a slow machine long and take no longer than it needs on a fast
+# one. Only the process this script started is killed.
 #
 # NR_APP is a copy from scripts/snapshot-app.sh, so a concurrent build can't change or remove
 # it. Without NR_APP, the current build is copied into <NR_SCRATCH>/app-snapshot first.
@@ -36,7 +38,12 @@ fi
 [ -x "$app" ] || refuse "NR_APP ($app) is not a program"
 "$app" >/dev/null 2>"$log" &
 started=$!
-sleep "$seconds"
+waited=0
+while [ "$waited" -lt "$seconds" ]; do
+  [ -n "${NR_UNTIL:-}" ] && grep -q "$NR_UNTIL" "$log" && break
+  sleep 1
+  waited=$((waited + 1))
+done
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*)
     # shellcheck source=windows/tools.sh

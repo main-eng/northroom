@@ -34,10 +34,11 @@ EFFORT = ("thought_level", ["Low", "Medium", "High", "Xhigh"])
 NAME = "1050:762"
 # Where the slider is, and the least of it that is white: the handle is a fiftieth of it.
 SLIDER, HANDLE = (0.60, 0.80, 0.90, 0.92), 0.012
-# How long each window is up, and how much of that is left once its picture is asked for. With no GPU
-# the theme's painting and the widget's page can come many seconds after the window does.
-SECONDS = int(os.environ.get("NR_START_SECONDS", "15"))
-LEFT = 10
+# How many seconds each window has before its picture is asked for, and how many it has in all. With
+# no GPU the theme's painting and the widget's page can come many seconds after the window does, and
+# each step takes long. It is ended once it has said its menus, the last thing asked of it.
+SECONDS = int(os.environ.get("NR_START_SECONDS", "15")) - 10
+AT_MOST, LAST = 150, ("menubar", "^Northroom: ")
 # Where nothing is written, in shares of the window: left, top, right and foot.
 PLACES = {"title bar": (0.45, 0.008, 0.97, 0.042), "widget": (0.62, 0.40, 0.97, 0.90)}
 # How much neighbouring pixels differ on average, of 255: 0.3 blurred and 1.6 to 1.9 clear, on a Mac.
@@ -164,12 +165,15 @@ def start(program, folder, changes):
         NR_SNAPSHOT_AFTER="120",
         # A wait is half a second.
         NR_DO=",".join(
-            ["ev:wait"] * 2 * (SECONDS - LEFT)
-            + ["ev:shot:home", f"ev:click:{NAME}", "ev:wait", "ev:wait", "ev:shot:menu"]
+            ["ev:wait"] * 2 * SECONDS
+            + ["ev:shot:home", f"ev:click:{NAME}", "ev:wait", "ev:wait", "ev:shot:menu", LAST[0]]
         ),
+        NR_UNTIL=LAST[1],
+        # When a step is not done in time, which one took how long.
+        NR_STEPS_TIMED="1",
     )
     script, log = (HERE / "native-run.sh").as_posix(), (folder / "app.log").as_posix()
-    subprocess.run(["sh", script, str(SECONDS), log], env=env, check=True)
+    subprocess.run(["sh", script, str(AT_MOST), log], env=env, check=True)
     shots = [folder / f"shots/{shot}.png" for shot in ("home", "menu")]
     missing = [shot.stem for shot in shots if not shot.exists()]
     if missing:
