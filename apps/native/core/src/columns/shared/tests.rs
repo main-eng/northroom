@@ -345,6 +345,14 @@ fn a_session_that_computer_lists_no_more_while_it_quits_keeps_its_tab_there() {
     here.columns.end_session(&far.id());
     let asked = here.columns.tabs_to_ask(|_| true);
     assert_eq!(asked, Some((told.clone(), Vec::new())));
+    // That computer has not heard yet, and says its tabs as they were.
+    let tabs = told.clone();
+    let told = TabsTold {
+        answered: None,
+        tabs,
+    };
+    here.columns.meet_tabs(told, |_| true);
+    assert_eq!(here.shows(), "", "it does not come back");
 }
 
 #[test]

@@ -13,7 +13,8 @@
 //! The two may be of different versions, so the line only grows, and what one end does not know it
 //! passes over.
 //!
-//! A start while the setup replaces the program on Windows opens no window either (`setup`).
+//! With no window open, a start while the setup replaces the program on Windows opens none either
+//! (`setup`).
 
 use crate::columns::Arrival;
 use crate::Relock;
@@ -170,14 +171,11 @@ pub enum Start {
 /// Hands what this start was given to the window this program already has open, or listens for
 /// later starts. `wake` is called, on another thread, when there is something to `take`.
 pub fn start(said: Option<&str>, wake: fn()) -> Start {
-    #[cfg(windows)]
-    if setup::is_told() {
-        return Start::HandedOver;
-    }
     let Some(program) = crate::update::package::started_from() else {
         return Start::Opens(None);
     };
-    Place::of(&crate::paths::get().support, &program).start(&Handed::of(said), wake)
+    let place = Place::of(&crate::paths::get().support, &program);
+    place.start(&Handed::of(said), wake, setup::is_told)
 }
 
 /// The setup that replaces this program (`scripts/windows/northroom.iss`). It holds an event of the
@@ -222,6 +220,14 @@ mod setup {
     }
 }
 
+#[cfg(not(windows))]
+mod setup {
+    /// Another system's update is in place at once.
+    pub(super) fn is_told() -> bool {
+        false
+    }
+}
+
 /// Where the starts of one program that keeps its files in one folder find each other.
 struct Place {
     keeps_in: PathBuf,
@@ -241,11 +247,13 @@ impl Place {
 
     /// Hands `handed` over, or listens here. A window that closes says so a moment before it lets go
     /// of the door, and of two starts in a row the second finds the first at it: both are asked
-    /// again. One that hangs has had its time by then.
-    fn start(&self, handed: &Handed, wake: fn()) -> Start {
+    /// again. One that hangs has had its time by then. `is_replaced` says whether the setup replaces
+    /// the program and opens it after. A window that is open takes what comes all the same: the
+    /// setup waits for it.
+    fn start(&self, handed: &Handed, wake: fn(), is_replaced: fn() -> bool) -> Start {
         let until = Instant::now() + SETTLES_WITHIN;
         loop {
-            if self.hand_over(handed, HEARD_WITHIN) {
+            if self.hand_over(handed, HEARD_WITHIN) || is_replaced() {
                 return Start::HandedOver;
             }
             match self.listen(TAKEN_WITHIN, wake) {
@@ -419,6 +427,10 @@ mod tests {
 
     fn nobody() {}
 
+    fn no_setup() -> bool {
+        false
+    }
+
     fn a_file(by: StartedBy) -> Handed {
         Handed {
             arrival: Some(Arrival::File(PathBuf::from("/drive/Plans/a plan é.html"))),
@@ -502,18 +514,20 @@ mod tests {
 
         // One that closes keeps the door until it has kept its tabs. Windows has a door held a
         // moment after it closes, some of the time, so each here starts as the app does.
-        let closes = listens(place().start(&a_file(StartedBy::Person), nobody));
+        let closes = listens(place().start(&a_file(StartedBy::Person), nobody, no_setup));
         closes.refuse();
         assert!(!place().hand_over(&a_file(StartedBy::Person), LONG));
         assert!(place().listen(LONG, nobody).is_err());
         drop(closes);
 
         // Each start must listen all the same: later ones would open windows of their own.
-        let mut open = listens(place().start(&a_file(StartedBy::Person), nobody));
+        let mut open = listens(place().start(&a_file(StartedBy::Person), nobody, no_setup));
         for _ in 0..10 {
             let asked = Arc::clone(&open.asked);
             let next = place();
-            let next = std::thread::spawn(move || next.start(&a_file(StartedBy::Person), nobody));
+            let next = std::thread::spawn(move || {
+                next.start(&a_file(StartedBy::Person), nobody, no_setup)
+            });
             while asked.0.relock().waiting.is_empty() {
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -521,6 +535,20 @@ mod tests {
             open = listens(next.join().expect("the next start"));
             assert!(!asked.ask(a_file(StartedBy::Person), LONG, nobody));
         }
+    }
+
+    #[test]
+    fn a_start_while_the_setup_works_ends_and_an_open_window_still_has_its_file() {
+        let folder = folder();
+        let place = || Place::of(folder.path(), Path::new("/apps/Northroom"));
+        let start = |place: Place| place.start(&a_file(StartedBy::Person), nobody, || true);
+        assert!(matches!(start(place()), Start::HandedOver));
+        // The setup waits for a window that was opened before it began.
+        let listening = place().listen(LONG, nobody).expect("listening");
+        let second = place();
+        let second = std::thread::spawn(move || matches!(start(second), Start::HandedOver));
+        assert_eq!(taken(&listening), [a_file(StartedBy::Person)]);
+        assert!(second.join().expect("the second start"));
     }
 
     #[cfg(windows)]

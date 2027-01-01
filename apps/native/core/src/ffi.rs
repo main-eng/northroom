@@ -5650,7 +5650,7 @@ pub(crate) fn end_session(id: &str) {
     // the row here is the session, not a view of it.
     if let Some(far) = Elsewhere::of(id) {
         crate::remote::app::end(&far);
-        return places::ended(&far.computer, std::slice::from_ref(&far.session));
+        return places::end(&far);
     }
     let session = app().sessions.relock().remove(id);
     if let Some(session) = session {

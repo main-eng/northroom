@@ -151,21 +151,33 @@ pub(crate) fn started(key: &str, session: &str) {
     crate::notify_changed();
 }
 
-/// These sessions of the computer with `key` ended there: they end here too, with their tabs.
+/// These sessions of the computer with `key` are not there any more: they end here too, with their
+/// tabs.
 pub(crate) fn ended(key: &str, sessions: &[String]) {
     for session in sessions {
         let far = Elsewhere {
             computer: key.to_owned(),
             session: session.clone(),
         };
-        let id = far.id();
-        with_drive(Some(key), |columns| columns.session_ended_there(&id));
-        let shown = crate::app().sessions.relock().remove(&id);
-        if let Some(shown) = shown {
-            shown.leave();
-        }
+        leave(&far, Columns::session_ended_there);
     }
     crate::notify_changed();
+}
+
+/// The person ended `far` here, and closed its tabs with it.
+pub(crate) fn end(far: &Elsewhere) {
+    leave(far, Columns::end_session);
+    crate::notify_changed();
+}
+
+/// Takes `far` out of the drive it is in by `ends`, and lets go of its terminal here.
+fn leave(far: &Elsewhere, ends: fn(&mut Columns, &str)) {
+    let id = far.id();
+    with_drive(Some(&far.computer), |columns| ends(columns, &id));
+    let shown = crate::app().sessions.relock().remove(&id);
+    if let Some(shown) = shown {
+        shown.leave();
+    }
 }
 
 /// Opens the file at `path`, on this computer, in this computer's drive, which the window shows

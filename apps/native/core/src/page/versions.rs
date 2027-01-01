@@ -242,6 +242,8 @@ impl<'a> Versions<'a> {
     /// Keeps what the page says now, and returns the version that is.
     fn see(&self) -> io::Result<usize> {
         let says = says(self.page)?;
+        // Its page is there, so what may be kept of when it went is of another time.
+        let _ = std::fs::remove_file(self.folder.join(GONE_SINCE));
         let mut all = self.all();
         if let Some(now) = self.find(&all, &says) {
             self.settle(&all, now)?;
@@ -567,6 +569,11 @@ mod tests {
             tidy(&it.store, GONE);
         }
         assert!(folder.exists());
+        // It is made again, and shown, and goes again.
+        it.shows("b", DAY + 60 * MINUTE);
+        fs::remove_file(&it.page).expect("removed");
+        tidy(&it.store, Duration::ZERO);
+        assert!(folder.exists(), "that counts anew");
         tidy(&it.store, Duration::ZERO);
         assert!(!folder.exists());
     }

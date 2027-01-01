@@ -293,6 +293,9 @@ The Mac a review runs on never runs this code.
   once linked, and again when it changes.
 - Something gone from a list taken for something the person took out of it (ADR-0039: a tab whose file
   is being written anew, and the sessions of a computer that is quitting, which lists none).
+- One way for what the person does and for what is heard of: a session they end here, and one that is
+  gone from the other computer, want different things of its tabs (before 1.28.0: one ended from here
+  came back). Follow each caller to the function that is changed.
 - A file's own time taken for when it came. What is moved or unpacked into its place brings an older
   time along (after 1.27.0: a widget's version was filed before the one it replaced, and lost).
 - Nothing found taken for nothing to keep. "It had none when we looked" is a fact of its own, or what

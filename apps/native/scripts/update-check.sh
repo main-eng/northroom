@@ -253,7 +253,7 @@ PS
 }
 # Windows: once <log> is there, which the installed app writes, starts <program> as soon as a setup
 # holds starts in its folder, as a person would who goes on with their work. Writes to <file> whether
-# that one ended by itself.
+# that one ended by itself, and the version in place once the setup held starts no more.
 start_meanwhile() {
   cat > "$scratch/start.ps1" <<'PS'
 param($log, $program, $file)
@@ -268,7 +268,12 @@ while (-not [Threading.EventWaitHandle]::TryOpenExisting("Local\northroom-setup-
 $held.Close()
 $started = Start-Process $program -PassThru
 $ended = if ($started.WaitForExit(15000)) { 'ended' } else { 'stayed' }
-$ended | Out-File -Encoding ascii $file
+while ([Threading.EventWaitHandle]::TryOpenExisting("Local\northroom-setup-$folder", [ref]$held)) {
+  $held.Close()
+  Start-Sleep -Milliseconds 20
+}
+$version = (Get-Content -Raw "$folder/Resources/release.json" | ConvertFrom-Json).version
+"$ended, then $version" | Out-File -Encoding ascii $file
 PS
   powershell.exe -NoProfile -Command "Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File \"$(cygpath -w "$scratch/start.ps1")\" \"$(cygpath -w "$1")\" \"$(cygpath -w "$2")\" \"$(cygpath -w "$3")\"'"
 }
@@ -363,7 +368,7 @@ for name in $cases; do
       new=$(running_at "$(program "$scratch/cases/reopened")")
       meanwhile=$(tr -d '\r' < "$scratch/meanwhile.txt" 2>/dev/null || true)
       ok=0
-      [ "$(installed_version "$scratch/cases/reopened")" = 0.0.2 ] && [ -n "$new" ] && [ "$meanwhile" = ended ] || ok=1
+      [ "$(installed_version "$scratch/cases/reopened")" = 0.0.2 ] && [ -n "$new" ] && [ "$meanwhile" = 'ended, then 0.0.2' ] || ok=1
       [ -n "$new" ] && windows_run taskkill /PID "$new" /F >/dev/null 2>&1
       verdict reopened $ok "started while the setup worked: $meanwhile; installed $(installed_version "$scratch/cases/reopened"); opened: process $new" ;;
     background)

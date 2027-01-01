@@ -1658,6 +1658,17 @@ fn what_is_said_while_signing_in_again_is_said_once_signed_in() {
     };
     assert_eq!(prompt["params"]["sessionId"], "theirs");
     assert_eq!(working, "activity=working");
+
+    // By the agent's program, in a conversation nothing was said in: in a new one, since the one open
+    // may go on as signed out for a while.
+    let mut client = opened_signed_out(claude_s_ways(), None);
+    client.found_signed_out();
+    client.told(&Order::SignIn("claude-ai-login".to_owned()));
+    client.say(words("Go on"));
+    let again = client.ran(None);
+    assert_eq!(sent(&again)["method"], "session/new");
+    let outs = client.heard(&answer(sent(&again), json!({ "sessionId": "signed-in" })));
+    assert_eq!(delivered(&outs)["params"]["sessionId"], "signed-in");
 }
 
 #[test]
