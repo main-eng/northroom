@@ -27,13 +27,23 @@ struct Playing {
     asked: Instant,
 }
 
+impl Playing {
+    /// The frame due now, for a frame of the window that draws it: the film plays on.
+    fn asked_for(&mut self) -> Option<Arc<RenderImage>> {
+        self.asked = Instant::now();
+        self.shown.clone()
+    }
+}
+
 type Shared = Arc<Mutex<Playing>>;
 
 /// The films playing, by their file and size.
 static PLAYING: Mutex<Option<HashMap<String, Shared>>> = Mutex::new(None);
 
 /// The frame of the film at `path` due now, at most `pixels` on a side; the film starts
-/// playing when it was not. `None` until its first frame is read, and when it can't be read.
+/// playing when it was not. Until its first frame is read, the one due at the size it plays at
+/// already, so it never blinks while its frame is resized; `None` while there is neither, and
+/// when it can't be read.
 pub fn frame(path: &str, pixels: u32) -> Option<Arc<RenderImage>> {
     let key = format!("{path}:{pixels}");
     let playing = {
@@ -52,9 +62,20 @@ pub fn frame(path: &str, pixels: u32) -> Option<Arc<RenderImage>> {
             }
         }
     };
-    let mut playing = playing.relock();
-    playing.asked = Instant::now();
-    playing.shown.clone()
+    let shown = playing.relock().asked_for();
+    shown.or_else(|| at_another_size(path))
+}
+
+/// The frame due now of the film at `path` at any size it plays at.
+fn at_another_size(path: &str) -> Option<Arc<RenderImage>> {
+    let all = PLAYING.relock();
+    all.as_ref()?
+        .iter()
+        .filter(|(key, _)| key.rsplit_once(':').is_some_and(|(of, _)| of == path))
+        .find_map(|(_, playing)| {
+            let mut playing = playing.relock();
+            playing.shown.is_some().then(|| playing.asked_for())?
+        })
 }
 
 /// Plays the film at `path` on a thread of its own until no frame draws it, then lets go
@@ -200,8 +221,34 @@ fn image_of(frame: crate::platform::Pixels) -> Option<Arc<RenderImage>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FRAME_LEAST, Round};
+    use super::{FRAME_LEAST, PLAYING, Playing, Round, frame, image_of};
+    use northroom_core::Relock;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_film_whose_frame_changes_size_shows_the_one_it_has_until_it_plays_at_that_size() {
+        // No such file, so it never plays at the size asked for.
+        let path = "test/no such film.mp4";
+        let image = image_of(crate::platform::Pixels {
+            width: 1,
+            height: 1,
+            bgra: vec![255; 4],
+        })
+        .expect("an image");
+        let playing = Playing {
+            shown: Some(Arc::clone(&image)),
+            asked: Instant::now(),
+        };
+        PLAYING
+            .relock()
+            .get_or_insert_with(HashMap::new)
+            .insert(format!("{path}:256"), Arc::new(Mutex::new(playing)));
+        let shown = frame(path, 512).expect("the frame it has");
+        assert!(Arc::ptr_eq(&shown, &image));
+        assert!(frame("test/another film.mp4", 512).is_none());
+    }
 
     #[test]
     fn a_film_comes_round_again_once_its_last_frame_has_shown_as_long_as_the_others() {

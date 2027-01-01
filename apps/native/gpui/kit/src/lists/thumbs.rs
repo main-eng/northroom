@@ -6,7 +6,8 @@
 //!
 //! A picture is kept only while on screen. One a frame did not draw is released with its atlas
 //! slot once that frame paints (`release_undrawn`), and one scrolled past before loading is
-//! never read.
+//! never read. One that fills a frame the window sets is drawn at the size it has until it is
+//! read at a new one (`read_to_fill`), so it never blinks while that frame is resized.
 
 use crate::core::{c, text};
 use crate::svg_picture::Drawn;
@@ -275,13 +276,7 @@ pub(crate) fn read_skin(id: &str, mode: Mode, pixels: u32) -> Option<crate::plat
 
 /// A thumbnail in the same queue and with the same lifetime as a personal picture.
 pub fn skin_scene(id: &str, mode: Mode, pixels: u32) -> Option<Arc<RenderImage>> {
-    let source = Source::Skin(mode);
-    read_into_slot(
-        format!("{id}:{pixels}:{}", source.tag()),
-        || Some(id.to_owned()),
-        pixels,
-        source,
-    )
+    read_to_fill(id, pixels, Source::Skin(mode))
 }
 
 /// The picture `make` makes, off the UI thread, for what is called `name`: made again when
@@ -401,40 +396,59 @@ pub fn forget(id: &str) {
 }
 
 /// The picture file at `path` outside the drive (a 3D model's still,
-/// `northroom_core::model_still`), at most `pixels`. `None` while loading or when unreadable.
-/// Counts as drawn in the current frame.
+/// `northroom_core::model_still`), at most `pixels`, or at the size it has until it is read at
+/// that one. `None` while there is neither or when unreadable. Counts as drawn in the current
+/// frame.
 pub fn picture_file(path: &str, pixels: u32) -> Option<Arc<RenderImage>> {
-    read_into_slot(
-        format!("{path}:{pixels}:{}", Source::Image.tag()),
-        || Some(path.to_owned()),
-        pixels,
-        Source::Image,
-    )
+    read_to_fill(path, pixels, Source::Image)
 }
 
 /// The first frame of the film at `path` outside the drive (a clip a conversation draws,
 /// `clips`), at most `pixels`. `None` while loading or when unreadable. Counts as drawn in the
 /// current frame.
 pub fn film_file(path: &str, pixels: u32) -> Option<Arc<RenderImage>> {
-    let source = Source::VideoFrame { at_millis: 0 };
-    read_into_slot(
-        format!("{path}:{pixels}:{}", source.tag()),
-        || Some(path.to_owned()),
-        pixels,
-        source,
-    )
+    read_to_fill(path, pixels, Source::VideoFrame { at_millis: 0 })
 }
 
 /// The diagram the core drew by `key` (`northroom_core::diagram::picture`, the hex a
-/// `NrMarkKind::Diagram` mark names), drawn `pixels` wide. `None` while it is drawn, or when the
-/// core no longer keeps it. Counts as drawn in the current frame.
+/// `NrMarkKind::Diagram` mark names), drawn `pixels` wide, or as wide as it was until it is drawn
+/// at that width. `None` while there is neither, or when the core no longer keeps it. Counts as
+/// drawn in the current frame.
 pub fn diagram(key: &str, pixels: u32) -> Option<Arc<RenderImage>> {
-    read_into_slot(
-        format!("{key}:{pixels}:{}", Source::Diagram.tag()),
-        || Some(key.to_owned()),
-        pixels,
-        Source::Diagram,
-    )
+    read_to_fill(key, pixels, Source::Diagram)
+}
+
+/// The picture at `path` from `source`, `pixels` large, for a frame the window sets whatever the
+/// picture's own size: until it is read at that size, the one kept nearest to it, which is drawn
+/// a little soft and not left out. A view that takes its layout from the picture's size asks
+/// `picture` instead, which gives the size asked for or none.
+fn read_to_fill(path: &str, pixels: u32, source: Source) -> Option<Arc<RenderImage>> {
+    let key = format!("{path}:{pixels}:{}", source.tag());
+    read_into_slot(key, || Some(path.to_owned()), pixels, source)
+        .or_else(|| at_nearest_size(path, pixels, source))
+}
+
+/// The picture at `path` from `source` kept at the size nearest to `pixels`. Counts as drawn in
+/// the current frame, so it is kept until the one it stands for is read.
+fn at_nearest_size(path: &str, pixels: u32, source: Source) -> Option<Arc<RenderImage>> {
+    let tag = source.tag();
+    kept(|kept| {
+        let sizes = kept.slots.iter().filter_map(|(key, slot)| {
+            let (sized, of) = key.rsplit_once(':')?;
+            let (owner, size) = sized.rsplit_once(':')?;
+            match slot {
+                Slot::Ready(Some(image)) if owner == path && of == tag => {
+                    Some((size.parse::<u32>().ok()?, key, image))
+                }
+                _ => None,
+            }
+        });
+        let (_, key, image) = sizes.min_by_key(|(size, ..)| size.abs_diff(pixels))?;
+        let (key, image) = (key.clone(), image.clone());
+        kept.shown.insert(key.clone());
+        kept.drawn.insert(key);
+        Some(image)
+    })
 }
 
 /// The system thumbnail Finder or Explorer shows for file `id`, at most `pixels`. `None` while
@@ -707,6 +721,35 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn a_picture_whose_frame_changes_size_shows_the_one_it_has_until_it_is_read_again() {
+        use northroom_core::diagram::{Colours, Drawn, drawn_now};
+        let colours = Colours::on([0xff; 3], [0; 3]);
+        let Drawn::Whole(drawing) = drawn_now("flowchart LR\n  Wide --> Narrow", colours) else {
+            panic!("the core draws it");
+        };
+        let key = format!("{:x}", drawing.key);
+        let shown = |pixels: i32| diagram(&key, pixels as u32).map(|image| image.size(0).width.0);
+        // Asked for in each frame until it is there, as a window does, and never blank meanwhile
+        // once there is one to show.
+        let ready = |pixels: i32, before: Option<i32>| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                let wide = shown(pixels);
+                if wide == Some(pixels) {
+                    return;
+                }
+                assert_eq!(wide, before, "while {pixels} is drawn");
+                assert!(std::time::Instant::now() < until, "it was never drawn");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        ready(300, None);
+        ready(340, Some(300));
+        // The nearest of those there are.
+        ready(330, Some(340));
     }
 
     #[test]

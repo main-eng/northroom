@@ -165,6 +165,10 @@ The Mac a review runs on never runs this code.
   start for each line, a file read again for each question. Time it on a file of a megabyte
   (1.17.0: a long JSON file froze as it opened, its whole text copied for each of its lines; and
   the pointer over a paragraph set it again for each of its links).
+- A picture read at the size it is drawn at: each new size is another picture, and there is none
+  until it is read, so it blinks at every step of a resize. Drag the sidebar and the window's edge
+  with it in sight. One that fills a frame the window sets shows the size it has meanwhile
+  (`thumbs::read_to_fill`; 2026-12-31: diagrams were gone for most of a drag of the sidebar).
 - Something that moves asking for the next frame: the whole window is drawn again at the display's
   rate for as long as it moves. It asks through `kit::motion::again_in`, at the rate it needs
   (1.17.0: an agent at work took close to half a processor core).
