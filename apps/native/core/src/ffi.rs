@@ -1066,12 +1066,12 @@ pub extern "C" fn nr_log_directory() -> NrText {
     )
 }
 
-/// Settings' page while the active tab is the Settings tab
-/// (`settings::page::TAB_APPEARANCE`), or -1 in any other tab.
+/// Settings' page while the active tab is the Settings tab (`settings::page::shown`), or -1 in any
+/// other tab.
 #[no_mangle]
 pub extern "C" fn nr_settings_tab() -> i32 {
     if with_columns(|columns| columns.active_settings()).unwrap_or(false) {
-        crate::settings::page::TAB_APPEARANCE as i32
+        crate::settings::page::shown() as i32
     } else {
         -1
     }

@@ -11,6 +11,8 @@ use gpui::{Action, KeyBinding, Keystroke, Modifiers, PlatformInput};
 use northroom_core::ffi::{
     NR_HELD_COMMAND, NR_HELD_CONTROL, NR_HELD_OPTION, NR_HELD_SHIFT, NrKey, NrKeyPress,
 };
+use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
 
 const MAC: bool = cfg!(target_os = "macos");
 
@@ -31,8 +33,43 @@ pub fn as_is(held: &Modifiers) -> Modifiers {
     turned(*held)
 }
 
+thread_local! {
+    static REPEATS: Cell<bool> = const { Cell::new(false) };
+    /// The key let go last, and when.
+    static LET_GO: RefCell<Option<(String, Instant)>> = const { RefCell::new(None) };
+}
+
+/// No finger lets a key go and presses it again in this time. X11 says so of one held down.
+const AT_ONCE: Duration = Duration::from_millis(20);
+
+/// Whether the key heard last is one held down that comes again, and not one pressed anew. GPUI
+/// says so only to the focused view (`KeyDownEvent::is_held`).
+pub fn repeats() -> bool {
+    REPEATS.get()
+}
+
+/// Says whether the next key heard `repeats`, where no system does: in a check's script.
+pub fn set_repeats(repeats: bool) {
+    REPEATS.set(repeats);
+}
+
+/// Takes note of a key that goes down or is let go at `now` (`repeats`).
+fn note(input: &PlatformInput, now: Instant) {
+    match input {
+        PlatformInput::KeyDown(event) => {
+            let again = LET_GO.take().is_some_and(|(key, at)| {
+                key == event.keystroke.key && now.saturating_duration_since(at) < AT_ONCE
+            });
+            set_repeats(event.is_held || again);
+        }
+        PlatformInput::KeyUp(event) => LET_GO.set(Some((event.keystroke.key.clone(), now))),
+        _ => {}
+    }
+}
+
 /// `input` from the system, in a Mac's keys.
 pub(crate) fn taken_in(mut input: PlatformInput) -> PlatformInput {
+    note(&input, Instant::now());
     let held = match &mut input {
         PlatformInput::KeyDown(event) => {
             let held = &mut event.keystroke.modifiers;
@@ -200,7 +237,7 @@ pub fn characters(keystroke: &Keystroke) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{KeyDownEvent, MouseDownEvent};
+    use gpui::{KeyDownEvent, KeyUpEvent, MouseDownEvent};
 
     fn key(mut keystroke: Keystroke, types: bool) -> Keystroke {
         keystroke.key_char = types.then(|| "@".to_owned());
@@ -243,6 +280,38 @@ mod tests {
             unreachable!("a press stays a press");
         };
         assert!(pressed.modifiers.platform && !pressed.modifiers.control);
+    }
+
+    #[test]
+    fn a_key_held_down_repeats_and_one_pressed_again_does_not() {
+        let start = Instant::now();
+        let keystroke = |key: &'static str| Keystroke::parse(key).expect("a keystroke");
+        let down = |key: &'static str, is_held, after: u64| {
+            let event = KeyDownEvent {
+                keystroke: keystroke(key),
+                is_held,
+                prefer_character_input: false,
+            };
+            let at = start + Duration::from_millis(after);
+            note(&PlatformInput::KeyDown(event), at);
+            repeats()
+        };
+        let up = |key: &'static str, after: u64| {
+            let event = KeyUpEvent {
+                keystroke: keystroke(key),
+            };
+            let at = start + Duration::from_millis(after);
+            note(&PlatformInput::KeyUp(event), at);
+        };
+        assert!(!down("k", false, 0));
+        assert!(down("k", true, 400), "the system says so");
+        // X11 lets it go and presses it again instead.
+        up("k", 430);
+        assert!(down("k", false, 430));
+        up("k", 460);
+        assert!(!down("j", false, 461), "another key");
+        up("j", 500);
+        assert!(!down("j", false, 590), "pressed again by a quick finger");
     }
 
     #[test]

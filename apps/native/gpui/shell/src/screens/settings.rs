@@ -1,4 +1,4 @@
-//! The Settings appearance page. The core describes it (`app_ffi::settings_page`) and lays it
+//! The Settings page shown. The core describes it (`app_ffi::settings_page`) and lays it
 //! out from its controls' sizes (`app_ffi::settings_window`), both as the core's own types. Each
 //! control is a `kit::controls` view placed where the core puts it. Input goes to the core as an
 //! action (`nr_settings_act`), and the page rebuilds from the core's new description.
@@ -11,19 +11,26 @@
 //! page's length and how far it has scrolled are kept at full precision. Their view outlives
 //! the page's other controls: it keeps what is typed, the collection shown and the keys while
 //! themes are tried on, and while the page shows the settings behind Customize.
+//!
+//! While the page asks for a command's keys (`Page::asked`) every key pressed in the window is
+//! the answer, before any view or shortcut hears it, and a press of the pointer elsewhere ends
+//! the asking.
 
 use super::{Ask, Screen, on_bubble};
+use crate::keys::{self, Said};
 use crate::script::probe::Probe;
 use gpui::{
     AnyView, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Hitbox,
-    HitboxBehavior, IntoElement, ParentElement, Pixels, Point, Render, ScrollEvent, Styled,
-    Subscription, Window, canvas, div,
+    HitboxBehavior, IntoElement, Keystroke, MouseUpEvent, ParentElement, Pixels, Point, Render,
+    ScrollEvent, Styled, Subscription, Window, canvas, div,
 };
 use kit::controls::button::{Button, Look, Pressed, Words};
+use kit::controls::keys::{self as key_cap, Keys};
 use kit::controls::picker::{self, ColourChanged, OpenPicker, Popover, Swatch};
 use kit::controls::select::{self, Choice, Opened, Select, Swatch as Dot};
 use kit::controls::skins::{self, InUse, Skins};
 use kit::controls::slider::{self, Moved, Released, Slider};
+use kit::controls::tabs::{self, Tabs};
 use kit::controls::theme_choice::{Picked, ThemeChoice};
 use kit::controls::{Drawn, Frame};
 use kit::core::{c, inset, offset};
@@ -36,6 +43,7 @@ use kit::text::{draw_line, width};
 use kit::theme::{self, Face, Token, color};
 use northroom_core::app_ffi::{settings_menu, settings_page, settings_window, theme_file};
 use northroom_core::dialog::layout::Size;
+use northroom_core::menus::shortcuts::page::{PRESS, STOP};
 use northroom_core::settings::appearance::sharing::SHARE_ACTION;
 use northroom_core::settings::appearance::text::FONT_ACTION;
 use northroom_core::settings::page::layout::{PageLayout, Window as Laid};
@@ -55,6 +63,9 @@ enum View {
     Slider(Entity<Slider>),
     Skins(Entity<Skins>),
     InUse(Entity<InUse>),
+    Tabs(Entity<Tabs>),
+    /// The keys of a command, and whether others are asked for.
+    Keys(Entity<Keys>, bool),
     Button(Entity<Button>),
 }
 
@@ -68,6 +79,8 @@ impl View {
             Self::Slider(view) => view.clone().into(),
             Self::Skins(view) => view.clone().into(),
             Self::InUse(view) => view.clone().into(),
+            Self::Tabs(view) => view.clone().into(),
+            Self::Keys(view, _) => view.clone().into(),
             Self::Button(view) => view.clone().into(),
         })
     }
@@ -82,6 +95,8 @@ impl View {
             Self::Swatch(view) => view.update(cx, |swatch, cx| swatch.place(at, cx)),
             Self::Slider(view) => view.update(cx, |slider, cx| slider.place(at, cx)),
             Self::InUse(view) => view.update(cx, |shown, cx| shown.place(at, cx)),
+            Self::Tabs(view) => view.update(cx, |tabs, cx| tabs.place(at, cx)),
+            Self::Keys(view, _) => view.update(cx, |keys, cx| keys.place(at, cx)),
             Self::Button(view) => view.update(cx, |button, cx| button.place(at, cx)),
         }
     }
@@ -175,6 +190,8 @@ pub struct Settings {
     /// The open colour picker.
     picker: Option<Entity<Popover>>,
     picker_events: Vec<Subscription>,
+    /// Hears every key while the page asks for a command's (`hear_keys`).
+    hears: Option<Subscription>,
     events: Vec<Subscription>,
 }
 
@@ -195,6 +212,7 @@ impl Settings {
             themes_scrolled: 0.0,
             picker: None,
             picker_events: Vec::new(),
+            hears: None,
             events: Vec::new(),
         };
         settings.reload(window, cx);
@@ -288,8 +306,12 @@ impl Settings {
 
     /// The screen is going, and the themes' field with it, which so never loses the keys: a
     /// theme tried on stays, as it does when the keys go elsewhere. It is on already, so
-    /// keeping it changes nothing drawn.
+    /// keeping it changes nothing drawn. No command's keys are asked for any longer.
     pub fn leave(&mut self, cx: &mut Context<Self>) {
+        self.hears = None;
+        let (stop, all) = (c(STOP), c(""));
+        // SAFETY: NUL-terminated strings.
+        unsafe { nr_settings_act(stop.as_ptr(), all.as_ptr()) };
         let tried = self
             .skins
             .as_ref()
@@ -343,6 +365,68 @@ impl Settings {
         if let Some(keys) = self.keys(cx) {
             window.focus(&keys, cx);
         }
+    }
+
+    /// Hears every key of the window before anything else does, from when the page asks for a
+    /// command's.
+    fn hear_keys(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.page.asked().is_none() || self.hears.is_some() {
+            return;
+        }
+        let settings = cx.weak_entity();
+        let here = window.window_handle();
+        self.hears = Some(cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != here {
+                return;
+            }
+            let pressed = &event.keystroke;
+            let taken = settings.update(cx, |settings, cx| settings.takes(pressed, window, cx));
+            if taken.unwrap_or(false) {
+                cx.stop_propagation();
+            }
+        }));
+    }
+
+    /// Takes a key while the page asks for a command's, and then the last one until it is let go:
+    /// held down it comes again, and is neither pressed twice nor to run the command it was just
+    /// given to. Returns whether nothing else is to hear it.
+    fn takes(&mut self, pressed: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if kit::keys::repeats() {
+            return true;
+        }
+        if self.page.asked().is_none() {
+            self.hears = None;
+            return false;
+        }
+        match keys::said(pressed) {
+            Said::Stop => self.act(STOP, "", true, window, cx),
+            Said::Keys(keys) => self.act(PRESS, &keys, true, window, cx),
+        }
+        true
+    }
+
+    /// Ends the asking for a command's keys once the pointer's button is let go anywhere but on
+    /// them. What was pressed there does its part first: it may have asked for another's.
+    fn end_with_a_press_elsewhere(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(asked) = self.page.asked().map(str::to_owned) else {
+            return;
+        };
+        let asking = |built: &&Built| matches!(built.view, View::Keys(_, true));
+        let Some(on) = self.built.iter().find(asking).map(|built| built.at) else {
+            return;
+        };
+        let settings = cx.entity();
+        on_bubble(window, move |event: &MouseUpEvent, window, cx| {
+            if kit::core::contains(&on, event.position) {
+                return;
+            }
+            let (settings, asked) = (settings.clone(), asked.clone());
+            window.defer(cx, move |window, cx| {
+                settings.update(cx, |settings, cx| {
+                    settings.act(STOP, &asked, true, window, cx)
+                });
+            });
+        });
     }
 
     /// The themes' tiles for the page as it is now: the view the screen keeps, told what
@@ -500,6 +584,44 @@ impl Settings {
                 let shown = InUse::new(tile);
                 let size = shown.size();
                 (View::InUse(cx.new(|_| shown)), size)
+            }
+            Control::Tabs {
+                action,
+                labels,
+                selected,
+            } => {
+                let names = Tabs::new(labels, selected);
+                let size = names.size();
+                let names = cx.new(|_| names);
+                self.events.push(cx.subscribe_in(
+                    &names,
+                    window,
+                    move |settings, _, picked: &tabs::Picked, window, cx| {
+                        settings.act(&action, &picked.0.to_string(), true, window, cx);
+                        settings.focus_themes(window, cx);
+                    },
+                ));
+                (View::Tabs(names), size)
+            }
+            Control::Keys {
+                action,
+                value,
+                of,
+                words,
+                set,
+                asked,
+            } => {
+                let keys = Keys::new(of, words, set, asked);
+                let size = keys.size();
+                let keys = cx.new(|_| keys);
+                self.events.push(cx.subscribe_in(
+                    &keys,
+                    window,
+                    move |settings, _, _: &key_cap::Pressed, window, cx| {
+                        settings.act(&action, &value, true, window, cx);
+                    },
+                ));
+                (View::Keys(keys, asked), size)
             }
             Control::Button {
                 action,
@@ -673,6 +795,7 @@ impl Settings {
                 settings.update(cx, |settings, cx| settings.scroll(event, cx));
             }
         });
+        self.end_with_a_press_elsewhere(window, cx);
     }
 
     /// Paints the controls the page draws as its own text.
@@ -763,6 +886,7 @@ impl Screen for Settings {
                 page_line: false,
             });
         }
+        self.hear_keys(window, cx);
         self.lay_out(cx);
         self.scroll_back(had_themes, scrolled, cx);
         // Settings just opened: what is typed finds a theme, without a press on the field.

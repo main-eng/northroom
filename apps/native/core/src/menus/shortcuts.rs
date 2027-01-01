@@ -9,6 +9,10 @@
 //! command are taken from the one that came with them. Those of the Edit menu can't be: text has
 //! them wherever it is. The menus are the one place that knows a command's keys (`menu_bar`), so
 //! they are set there, and what shows or hears a shortcut reads it from them.
+//!
+//! A person sets them in Settings (`page`), an agent in the file.
+
+pub mod page;
 
 use super::{Entry, Menu, Shortcut, COMMAND, CONTROL, FILE_ENTRY, OPTION, SHIFT};
 use crate::strings::{self, key};
@@ -208,8 +212,47 @@ struct Shipped {
     fixed: Vec<(String, Shortcut)>,
 }
 
+/// The keys the commands have: those they come with, and those given them instead.
+pub struct Held {
+    shipped: Shipped,
+    given: Vec<(usize, Option<Shortcut>)>,
+}
+
+impl Held {
+    /// The keys of `command`: what it was given, else what it came with and no other was given.
+    fn of(&self, command: usize) -> Option<Shortcut> {
+        let taken = |keys: &Shortcut| self.given.iter().any(|(_, other)| *other == Some(*keys));
+        match self.given.iter().find(|(of, _)| *of == command) {
+            Some((_, keys)) => *keys,
+            None => self.shipped.of(command).find(|keys| !taken(keys)),
+        }
+    }
+
+    /// Every command by name with its keys; empty for none.
+    pub fn now(&self) -> Map<String, Value> {
+        let keys = |command| self.of(command).map(|keys| written(keys, NAMES));
+        let named = COMMANDS.iter().enumerate();
+        named
+            .map(|(command, (name, _))| {
+                let keys = keys(command).unwrap_or_default();
+                ((*name).to_owned(), Value::String(keys))
+            })
+            .collect()
+    }
+}
+
 impl Shipped {
-    fn of(menus: &mut [Menu]) -> Self {
+    /// The keys `command` comes with, the ones it shows first.
+    fn of(&self, command: usize) -> impl Iterator<Item = Shortcut> + '_ {
+        let own = self.own.iter();
+        own.filter_map(move |(of, keys)| (*of == command).then_some(*keys))
+    }
+
+    fn first(&self, command: usize) -> Option<Shortcut> {
+        self.of(command).next()
+    }
+
+    fn in_bar(menus: &mut [Menu]) -> Self {
         let mut shipped = Self::default();
         each(menus, &mut |entry| {
             let Some(keys) = shortcut_of(entry) else {
@@ -275,9 +318,9 @@ impl Keys {
         let name = COMMANDS[command].0.to_owned();
         let given_as = said.trim().to_owned();
         let read = read(said, NAMES);
-        let mut own = shipped.own.iter().filter(|(of, _)| *of == command);
+        let mut own = shipped.of(command);
         // One it came with can be more than is read here (⌘⇧.).
-        if own.any(|(_, own)| Some(*own) == read || written(*own, NAMES) == given_as) {
+        if own.any(|own| Some(own) == read || written(own, NAMES) == given_as) {
             return Ok(None);
         }
         let Some(keys) = read else {
@@ -307,7 +350,7 @@ impl Keys {
         if self.0.is_empty() {
             return Vec::new();
         }
-        let (given, refused) = self.settle(&Shipped::of(bar));
+        let (given, refused) = self.settle(&Shipped::in_bar(bar));
         let taken = |keys: Shortcut| given.iter().any(|(_, other)| *other == Some(keys));
         each(bar, &mut |entry| {
             let Some(command) = command_of(entry) else {
@@ -322,29 +365,49 @@ impl Keys {
         refused
     }
 
-    /// Every command by name with the keys it has in `bar`, for the settings file to say: what the
-    /// file says already stays as it is written there.
-    pub fn listed(&self, bar: &mut [Menu]) -> Map<String, Value> {
-        let mut listed = now(bar);
-        for (name, said) in &self.0 {
-            listed.insert(name.clone(), said.clone());
+    /// The keys the commands of `bar` have, as it comes, before any are given (`give`).
+    pub fn held(&self, bar: &mut [Menu]) -> Held {
+        let shipped = Shipped::in_bar(bar);
+        let (given, _) = self.settle(&shipped);
+        Held { shipped, given }
+    }
+
+    /// These with `keys` for `command`, or none, where the commands have `held` now. One that was
+    /// given them before has its own again.
+    fn with(&self, held: &Held, command: usize, keys: Option<Shortcut>) -> Self {
+        let name = |command: usize| COMMANDS[command].0;
+        let mut set = self.0.clone();
+        for (other, had) in &held.given {
+            if *other != command && had.is_some() && *had == keys {
+                set.remove(name(*other));
+            }
         }
-        listed
+        // What it comes with is left out, as it is in a file nobody changed.
+        let as_it_comes = match keys {
+            Some(keys) => held.shipped.of(command).any(|own| own == keys),
+            None => held.shipped.first(command).is_none(),
+        };
+        if as_it_comes {
+            set.remove(name(command));
+        } else {
+            let said = keys.map(|keys| written(keys, NAMES)).unwrap_or_default();
+            set.insert(name(command).to_owned(), Value::String(said));
+        }
+        Self(set)
+    }
+
+    /// What the settings file is to say under `KEYS`.
+    pub fn said(self) -> Value {
+        Value::Object(self.0)
     }
 }
 
-/// Every command by name with the keys that run it in `bar`; empty for none.
-pub fn now(bar: &mut [Menu]) -> Map<String, Value> {
-    let mut has = vec![String::new(); COMMANDS.len()];
-    each(bar, &mut |entry| {
-        let keys = command_of(entry).zip(shortcut_of(entry));
-        if let Some((command, keys)) = keys.filter(|(command, _)| has[*command].is_empty()) {
-            has[command] = written(keys, NAMES);
-        }
-    });
-    let named = COMMANDS.iter().zip(has);
-    named
-        .map(|((name, _), keys)| ((*name).to_owned(), Value::String(keys)))
+/// The keys a press is, as the settings file has them: `key` by its name, with what is `held`.
+pub fn pressed(key: &str, held: u32) -> String {
+    let names = NAMES.iter().filter(|(bit, _)| held & bit != 0);
+    names
+        .map(|(_, called)| format!("{}+", called[0]))
+        .chain([key.to_owned()])
         .collect()
 }
 
@@ -494,7 +557,7 @@ mod tests {
             assert_eq!(named, 1, "{name}");
         }
         // What can't be set is the system's own: the Edit menu's, and a Mac's to hide the app.
-        let shipped = Shipped::of(&mut menu_bar(STATE));
+        let shipped = Shipped::in_bar(&mut menu_bar(STATE));
         let fixed: Vec<&str> = shipped.fixed.iter().map(|(by, _)| by.as_str()).collect();
         assert_eq!(
             fixed,
@@ -548,7 +611,7 @@ mod tests {
     #[test]
     fn a_file_that_lists_every_command_changes_nothing_and_can_be_edited() {
         let shipped = menu_bar(STATE);
-        let listed = Keys::default().listed(&mut shipped.clone());
+        let listed = Keys::default().held(&mut shipped.clone()).now();
         assert_eq!(listed.len(), COMMANDS.len());
         assert_eq!(listed["search"], written(crate::menus::SEARCH_KEYS, NAMES));
         assert_eq!(listed["rename"], "");
@@ -562,6 +625,24 @@ mod tests {
         assert_eq!(refused, []);
         assert_eq!(shown(&bar, "home"), Shortcut::command('k').text());
         assert_eq!(shown(&bar, "palette"), "", "⌘K was only what it came with");
+    }
+
+    #[test]
+    fn what_the_commands_have_is_told_also_of_one_no_menu_offers_now() {
+        let given = keys(json!({ "pin-widget": "cmd+e", "home": "cmd+k", "search": "cmd+c" }));
+        let mut bar = menu_bar(STATE);
+        assert!(bar
+            .iter()
+            .all(|menu| menu.find(crate::menus::PIN_WIDGET).is_none()));
+        let now = given.held(&mut bar).now();
+        assert_eq!(now["pin-widget"], written(Shortcut::command('e'), NAMES));
+        assert_eq!(now["home"], written(Shortcut::command('k'), NAMES));
+        assert_eq!(now["search"], "", "⌘K is home's, and ⌘C can't be given");
+        assert_eq!(now["back"], written(Shortcut::command('['), NAMES));
+        assert_eq!(
+            pressed("p", COMMAND | SHIFT),
+            written(Shortcut::with('p', COMMAND | SHIFT), NAMES)
+        );
     }
 
     #[test]

@@ -12,6 +12,7 @@ use crate::workspace::Workspace;
 use gpui::{Context, KeyDownEvent, Keystroke, Window};
 use kit::core::text;
 use kit::nr::*;
+use northroom_core::menus::shortcuts::pressed;
 
 /// Finds the entry in `menus` or their submenus with `shortcut`.
 fn with_shortcut<'a>(menus: &'a [BarMenu], shortcut: &str) -> Option<&'a BarEntry> {
@@ -30,20 +31,47 @@ fn with_shortcut<'a>(menus: &'a [BarMenu], shortcut: &str) -> Option<&'a BarEntr
 
 /// The shortcut `keystroke` is, as the menu bar writes it: one key held with ⌘ or Control.
 fn shortcut_of(keystroke: &Keystroke) -> Option<String> {
-    let press = kit::keys::press(keystroke);
-    if press.held & (NR_HELD_COMMAND | NR_HELD_CONTROL) == 0 {
+    let held = kit::keys::press(keystroke).held;
+    if held & (NR_HELD_COMMAND | NR_HELD_CONTROL) == 0 {
         return None;
     }
+    let (key, held) = one_key(keystroke, held)?;
+    Some(text(&nr_shortcut_text(u32::from(key), held)))
+}
+
+/// The key pressed and what is `held` with it, as the menu bar has them; none for a key with a
+/// name.
+fn one_key(keystroke: &Keystroke, held: u32) -> Option<(char, u32)> {
     let mut characters = keystroke.key.chars();
     let (Some(key), None) = (characters.next(), characters.next()) else {
         return None;
     };
-    let (key, held) = if cfg!(target_os = "macos") {
-        (key, press.held)
+    Some(if cfg!(target_os = "macos") {
+        (key, held)
     } else {
-        in_the_menu_bar(key, press.held)
-    };
-    Some(text(&nr_shortcut_text(u32::from(key), held)))
+        in_the_menu_bar(key, held)
+    })
+}
+
+/// What a press says while a command's keys are asked for (`shortcuts::page`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Said {
+    /// Escape: they stay as they are.
+    Stop,
+    /// These keys, as the settings file has them; Delete, or Backspace, is none.
+    Keys(String),
+}
+
+pub fn said(keystroke: &Keystroke) -> Said {
+    let held = kit::keys::press(keystroke).held;
+    match keystroke.key.as_str() {
+        "escape" if held == 0 => Said::Stop,
+        "backspace" | "delete" if held == 0 => Said::Keys(String::new()),
+        name => Said::Keys(match one_key(keystroke, held) {
+            Some((key, held)) => pressed(&key.to_string(), held),
+            None => pressed(name, held),
+        }),
+    }
 }
 
 /// A press off a Mac as the menu bar has it. There a key with Shift is named by what it types,
@@ -85,6 +113,28 @@ pub fn window_key(
 mod tests {
     use super::*;
     use gpui::Modifiers;
+
+    #[test]
+    fn a_press_while_keys_are_asked_for_is_those_keys_none_or_the_end_of_it() {
+        let press = |key: &str, modifiers: Modifiers| {
+            said(&Keystroke {
+                modifiers,
+                key: key.to_owned(),
+                key_char: None,
+            })
+        };
+        let none = Modifiers::default();
+        assert_eq!(press("escape", none), Said::Stop);
+        for key in ["backspace", "delete"] {
+            assert_eq!(press(key, none), Said::Keys(String::new()));
+        }
+        let command = pressed("", NR_HELD_COMMAND);
+        for key in ["k", ",", "escape", "enter", "f5"] {
+            let keys = Said::Keys(format!("{command}{key}"));
+            assert_eq!(press(key, Modifiers::command()), keys);
+        }
+        assert_eq!(press("a", none), Said::Keys("a".into()));
+    }
 
     #[test]
     fn a_shortcut_pressed_reads_as_the_menu_bar_writes_it() {

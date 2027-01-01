@@ -140,13 +140,18 @@ pub unsafe extern "C" fn nr_transport_done(id: u64, failure: *const c_char) {
 
 // MARK: Settings
 
-/// The settings page (`appearance::page`). The shell builds a control for each of
-/// `Page::controls` and lays the page out with `settings_window`.
+/// The settings page shown (`appearance::page`, `shortcuts::page`). The shell builds a control for
+/// each of `Page::controls` and lays the page out with `settings_window`.
 pub fn settings_page() -> crate::settings::page::Page {
-    // Its themes are the library's too, whose list is asked for once a day at most.
-    crate::skin::library::look();
     let language = crate::ffi::interface_language();
-    crate::ffi::with_appearance(|settings| settings.page(language))
+    let page = if crate::settings::page::shown() == crate::settings::page::TAB_SHORTCUTS {
+        crate::menus::ffi::shortcuts_page()
+    } else {
+        // Its themes are the library's too, whose list is asked for once a day at most.
+        crate::skin::library::look();
+        crate::ffi::with_appearance(|settings| settings.page(language))
+    };
+    page.among(crate::settings::page::shown(), language)
 }
 
 /// Keep the style dropdown in the same collections as the gallery.
@@ -206,7 +211,8 @@ pub enum NrSettingsActed {
 }
 
 /// Handles use of a settings control: `action` names it and `value` is its new value
-/// (`settings::page::Control`). Appearance controls save the choice and apply the theme.
+/// (`settings::page::Control`). Appearance controls save the choice and apply the theme; those of
+/// the shortcuts save the keys.
 ///
 /// # Safety
 /// `action` and `value` are NUL-terminated strings.
@@ -217,6 +223,15 @@ pub unsafe extern "C" fn nr_settings_act(
 ) -> NrSettingsActed {
     // SAFETY: the caller passes NUL-terminated strings.
     let (action, value) = unsafe { (text_of(action), text_of(value)) };
+    if action == crate::settings::page::SHOW_ACTION {
+        crate::menus::ffi::shortcuts_act(crate::menus::shortcuts::page::STOP, "");
+        crate::settings::page::show(value.parse().unwrap_or_default());
+        return NrSettingsActed::Nothing;
+    }
+    if action.starts_with(crate::menus::shortcuts::page::ACTIONS) {
+        crate::menus::ffi::shortcuts_act(&action, &value);
+        return NrSettingsActed::Nothing;
+    }
     if crate::settings::appearance::icon::asks_for_a_picture(&action, &value) {
         return NrSettingsActed::AskForIcon;
     }

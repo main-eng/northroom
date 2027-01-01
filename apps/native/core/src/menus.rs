@@ -463,8 +463,8 @@ const FORGET_PHONE_ID: &str = "forget-phone:";
 pub enum BarCommand {
     CheckForUpdates,
     ShowSettings,
-    /// Opens the settings file with the keys of every command in it (`shortcuts::Keys::listed`).
-    EditShortcuts,
+    /// Opens Settings at the keys of every command (`shortcuts::page`).
+    ShowShortcuts,
     /// Opens the system folder picker to choose another drive.
     ChooseDrive,
     /// Show the QR code a phone pairs with (ADR-0016).
@@ -562,7 +562,7 @@ pub const REOPEN_CLOSED_TAB_KEYS: Shortcut = Shortcut::with('t', COMMAND | SHIFT
 /// menu entry shows under View, and an empty tab names it, so the key can be found.
 pub const SEARCH_KEYS: Shortcut = Shortcut::command('k');
 
-/// The entry that opens the settings file at the keys of every command (`shortcuts`).
+/// The entry that opens Settings at the keys of every command (`shortcuts::page`).
 const SHORTCUTS_ENTRY: &str = "keyboard-shortcuts";
 /// The entries of two of the platform's commands (`Entry::system_named`).
 const FULL_SCREEN_ENTRY: &str = "full-screen";
@@ -960,7 +960,7 @@ pub fn bar_command(id: &str) -> Option<BarCommand> {
     Some(match id {
         "updates" => BarCommand::CheckForUpdates,
         "settings" => BarCommand::ShowSettings,
-        SHORTCUTS_ENTRY => BarCommand::EditShortcuts,
+        SHORTCUTS_ENTRY => BarCommand::ShowShortcuts,
         "change-drive" => BarCommand::ChooseDrive,
         "connect-phone" => BarCommand::ConnectPhone,
         "connect-machine" => BarCommand::ConnectMachine,

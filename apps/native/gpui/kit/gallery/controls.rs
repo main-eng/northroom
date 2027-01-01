@@ -12,10 +12,12 @@ use gpui::{
 };
 use kit::controls::button::{Button, Look, Words};
 use kit::controls::input::{Field, Placeholder};
+use kit::controls::keys::Keys;
 use kit::controls::picker::{Picker, Swatch};
 use kit::controls::select::{Choice, Select, Swatch as Dot};
 use kit::controls::skins::{InUse, Place, Skins, Themes};
 use kit::controls::slider::Slider;
+use kit::controls::tabs::Tabs;
 use kit::controls::theme_choice::ThemeChoice;
 use kit::controls::{Drawn, Frame};
 use kit::controls::{Line, Rect, spinner};
@@ -261,6 +263,24 @@ fn build(
                 let size = shown.size();
                 (size, Some(cx.new(|_| shown).into()))
             }
+            Control::Tabs {
+                labels, selected, ..
+            } => {
+                let names = Tabs::new(labels.clone(), *selected);
+                let size = names.size();
+                (size, Some(cx.new(|_| names).into()))
+            }
+            Control::Keys {
+                of,
+                words,
+                set,
+                asked,
+                ..
+            } => {
+                let keys = Keys::new(of.clone(), words.clone(), *set, *asked);
+                let size = keys.size();
+                (size, Some(cx.new(|_| keys).into()))
+            }
             Control::Button { title, glyph, .. } => {
                 let words = Words::Title {
                     title: title.clone(),
@@ -490,6 +510,10 @@ impl Stage {
             control.update(cx, |skins, cx| skins.place(place, cx));
         } else if let Ok(control) = view.clone().downcast::<InUse>() {
             control.update(cx, |shown, cx| shown.place(at, cx));
+        } else if let Ok(control) = view.clone().downcast::<Tabs>() {
+            control.update(cx, |tabs, cx| tabs.place(at, cx));
+        } else if let Ok(control) = view.clone().downcast::<Keys>() {
+            control.update(cx, |keys, cx| keys.place(at, cx));
         } else if let Ok(control) = view.clone().downcast::<Slider>() {
             control.update(cx, |slider, cx| slider.place(at, cx));
         }

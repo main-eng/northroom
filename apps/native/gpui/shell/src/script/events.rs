@@ -365,14 +365,16 @@ fn page_has_keys(window: &Window, cx: &App) -> bool {
 }
 
 fn key(step: &Step, _: &mut Pointer, window: &mut Window, cx: &mut App) -> Answer {
-    // Only the system tells a key that repeats from one pressed again.
+    let repeats = step.modifiers & northroom_core::script::REPEAT != 0;
+    // Only the system tells a view that a key repeats and is not pressed again.
     #[cfg(target_os = "macos")]
-    if step.modifiers & northroom_core::script::REPEAT != 0 {
+    if repeats {
         let held = kit::keys::held(&step.held());
         let down = kit::platform::Down::Repeats;
         kit::platform::post_key(window, step.key, &step.text, held, down);
         return Answer::Done;
     }
+    kit::keys::set_repeats(repeats);
     press_key(step.key, &step.text, step.held(), window, cx);
     Answer::Done
 }

@@ -1,11 +1,12 @@
-//! A settings page as a shell draws it: a title, the words under it, then sections of rows,
-//! each row a label with its controls. A page another opened has a control over its title that
-//! leads back, a title may have a control at its right, and a section may lay its rows on the
-//! page itself, with no box around them, as the themes' tiles are. The core says every word,
-//! which control goes where, how wide it is and what using it does (`action`, handed back to
-//! `app_ffi::nr_settings_act` with the control's new value) and where everything goes
-//! (`layout`); a shell builds the controls and draws the page where the layout says. The
-//! shell takes these values as they are (`app_ffi::settings_page`,
+//! A settings page as a shell draws it: a title, or the names of the pages there are (`TABS`) with
+//! its own lit, the words under it, then sections of rows, each row a label with its controls. A
+//! sheet of many short rows sets its sections in two columns. A page another opened has a control
+//! over its title that leads back, a title may have a control at its right, and a section may lay
+//! its rows on the page itself, with no box around them, as the themes' tiles are. The core says
+//! every word, which control goes where, how wide it is and what using it does (`action`, handed
+//! back to `app_ffi::nr_settings_act` with the control's new value) and where everything goes
+//! (`layout`); a shell builds the controls and draws the page where the layout says. The shell
+//! takes these values as they are (`app_ffi::settings_page`,
 //! `app_ffi::settings_window`): no JSON between them, so the compiler holds both sides to one
 //! description.
 
@@ -13,10 +14,31 @@ pub mod find;
 pub mod layout;
 
 use crate::skin::glass::Glass;
+use crate::strings::{self, key, Key};
 use crate::theme::{derive, hex_to_oklch, Appearance, Backdrop, Mode, Theme};
+use std::sync::atomic::{AtomicU32, Ordering};
 
-/// Settings' one page: the appearance choices (`appearance::page`).
+/// Settings' pages, as places in `TABS`: the look (`appearance::page`), and the keys of the app's
+/// commands (`menus::shortcuts::page`).
 pub const TAB_APPEARANCE: u32 = 0;
+pub const TAB_SHORTCUTS: u32 = 1;
+const TABS: [Key; 2] = [key::APPEARANCE_PAGE_TITLE, key::SETTINGS_SHORTCUTS];
+
+/// Shows another of the pages: `act` is handed its place in `TABS`.
+pub const SHOW_ACTION: &str = "settings.show";
+
+/// The page shown, which is the one Settings open at until the app ends.
+static SHOWN: AtomicU32 = AtomicU32::new(TAB_APPEARANCE);
+
+pub fn shown() -> u32 {
+    SHOWN.load(Ordering::Relaxed)
+}
+
+/// Shows the page at `tab`, or the first when there is none.
+pub fn show(tab: u32) {
+    let there = (tab as usize) < TABS.len();
+    SHOWN.store(if there { tab } else { TAB_APPEARANCE }, Ordering::Relaxed);
+}
 
 /// Dropdown width, in points.
 pub const SELECT_WIDTH: f64 = 192.0;
@@ -26,6 +48,10 @@ pub const CONTROL_GAP: f64 = 8.0;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Page {
     pub title: String,
+    /// The names of the pages there are, in the title's place (`among`).
+    pub tabs: Option<Control>,
+    /// Many short rows: they stand close, and the sections in two columns where there is room.
+    pub sheet: bool,
     /// Words under the title, wrapped to the page.
     pub summary: Option<String>,
     /// A control over the title, which leads back to the page this one was opened from.
@@ -163,6 +189,26 @@ pub enum Control {
     },
     /// The theme in use: its tile, small, beside its name and its collection.
     InUse { tile: SkinTile },
+    /// The names of Settings' pages side by side, the one shown lit; `act` is handed the place of
+    /// the one pressed.
+    Tabs {
+        action: String,
+        labels: Vec<String>,
+        selected: usize,
+    },
+    /// The keys that run a command, on a cap. A press hands `act` the command, `value`, and it is
+    /// `asked` for others: until it is not, the shell hands `shortcuts::page::PRESS` each press.
+    Keys {
+        action: String,
+        value: String,
+        /// What the command is called, for who can't see its row.
+        of: String,
+        /// The keys, or what is said in their place.
+        words: String,
+        /// It has keys.
+        set: bool,
+        asked: bool,
+    },
     /// A button; `act` is handed `value`.
     Button {
         action: String,
@@ -291,6 +337,8 @@ impl Control {
             | Self::Color { action, .. }
             | Self::Slider { action, .. }
             | Self::Skins { action, .. }
+            | Self::Tabs { action, .. }
+            | Self::Keys { action, .. }
             | Self::Button { action, .. } => action,
             Self::InUse { .. } => "",
         }
@@ -305,6 +353,30 @@ impl Page {
         }
     }
 
+    /// This page, at `shown` among those there are, whose names are its title. One that another
+    /// opened has a way back there, and its own.
+    pub fn among(mut self, shown: u32, language: &str) -> Self {
+        if self.back.is_none() {
+            let name = |tab: &Key| strings::text(language, *tab).to_owned();
+            self.tabs = Some(Control::Tabs {
+                action: SHOW_ACTION.to_owned(),
+                labels: TABS.iter().map(name).collect(),
+                selected: shown as usize,
+            });
+        }
+        self
+    }
+
+    /// The command whose keys are asked for, by its name.
+    pub fn asked(&self) -> Option<&str> {
+        self.controls().find_map(|control| match control {
+            Control::Keys {
+                value, asked: true, ..
+            } => Some(value.as_str()),
+            _ => None,
+        })
+    }
+
     /// The last section, which rows are added to.
     pub fn section(&mut self) -> &mut Section {
         self.sections.last_mut().expect("a row goes in a section")
@@ -314,8 +386,8 @@ impl Page {
         self.section().rows.push(row);
     }
 
-    /// Every control on the page, the headings' too: the one that leads back, the title's,
-    /// then each section's heading control and its rows' controls, a row's lead first.
+    /// Every control on the page, the headings' too: the one that leads back, the pages' names, the
+    /// title's, then each section's heading control and its rows' controls, a row's lead first.
     pub fn controls(&self) -> impl Iterator<Item = &Control> {
         let sections = self.sections.iter().flat_map(|section| {
             section.action.iter().chain(
@@ -325,7 +397,8 @@ impl Page {
                     .flat_map(|row| row.lead.iter().chain(row.controls.iter())),
             )
         });
-        self.back.iter().chain(self.action.iter()).chain(sections)
+        let title = self.tabs.iter().chain(self.action.iter());
+        self.back.iter().chain(title).chain(sections)
     }
 
     /// The control whose action is `action`.
@@ -387,6 +460,7 @@ mod tests {
         };
         let mut page = Page::titled("Kingdom");
         page.back = Some(button("back"));
+        page.tabs = Some(button("tabs"));
         page.action = Some(button("title"));
         let mut section = Section::open();
         section.action = Some(button("heading"));
@@ -395,6 +469,22 @@ mod tests {
             .push(Row::led_by(button("lead")).with(button("row")));
         page.sections.push(section);
         let order: Vec<&str> = page.controls().map(Control::action).collect();
-        assert_eq!(order, ["back", "title", "heading", "lead", "row"]);
+        assert_eq!(order, ["back", "tabs", "title", "heading", "lead", "row"]);
+    }
+
+    #[test]
+    fn the_pages_are_named_in_the_title_s_place_but_not_on_one_opened_from_another() {
+        let page = Page::titled("Shortcuts").among(TAB_SHORTCUTS, "en");
+        let Some(Control::Tabs {
+            labels, selected, ..
+        }) = &page.tabs
+        else {
+            panic!("the names");
+        };
+        assert_eq!(labels[*selected], page.title);
+        assert_eq!(labels.len(), 2);
+        let mut opened = Page::titled("Kingdom");
+        opened.back = Some(Control::words("Themes"));
+        assert_eq!(opened.among(TAB_APPEARANCE, "en").tabs, None);
     }
 }

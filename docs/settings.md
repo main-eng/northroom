@@ -1,12 +1,11 @@
 # Settings
 
-Northroom keeps its settings in one JSON file, for you and your AI to edit:
+What you choose in **Settings** is kept in one JSON file, which your AI can edit too:
 
 - on a Mac and on Linux, `~/.config/northroom/settings.json`
 - on Windows, `%APPDATA%\Northroom\settings.json`
 
-**Keyboard Shortcuts…** in the menu opens it in your text editor, with every command and its keys
-written in. Or ask the AI in Northroom: "make search Ctrl+P".
+Ask the AI in Northroom for what you want changed, such as "make search Ctrl+P".
 
 A change applies as soon as the file is saved. Any key can be left out, and Northroom's own then
 applies. What Northroom does not know is kept as it is. A file that is not valid JSON changes nothing:
@@ -30,10 +29,14 @@ the settings in use stay, and Northroom says which line is wrong.
 
 ## Keyboard shortcuts
 
-`keys` gives a command its shortcut, by the command's name. Write what is held and then one letter,
-digit or sign: `ctrl+p`, `ctrl+alt+1`, `cmd+shift+k`. Control has to be held, or Command on a Mac.
-With Shift it has to be a letter, since what Shift makes of a digit goes by the keyboard. An empty one,
-`""`, is no shortcut.
+**Settings ▸ Shortcuts** lists every command with its keys. Press the keys, then press the ones you
+want; Delete is none, and Reset gives back Northroom's own. Keys another command has are pressed
+twice, and that one loses them.
+
+In the file, `keys` gives a command its shortcut, by the command's name. Write what is held and then
+one letter, digit or sign: `ctrl+p`, `ctrl+alt+1`, `cmd+shift+k`. Control has to be held, or Command
+on a Mac. With Shift it has to be a letter, since what Shift makes of a digit goes by the keyboard.
+An empty one, `""`, is no shortcut.
 
 - A shortcut you give to one command is taken from the command that came with it.
 - Undo, cut, copy, paste and select all keep theirs, and can't be given away.

@@ -146,7 +146,7 @@ fn menu_command(entry: &menus::Entry, menu: &str, submenu: Option<&str>) -> Opti
     }
     let (glyph, keywords): (Glyph, &[&str]) = match menus::bar_command(&entry.id)? {
         BarCommand::ShowSettings => (Glyph::Gear, &["preferences", "theme", "appearance"]),
-        BarCommand::EditShortcuts => (Glyph::Gear, &["keys", "keybindings", "hotkeys", "bindings"]),
+        BarCommand::ShowShortcuts => (Glyph::Gear, &["keys", "keybindings", "hotkeys", "bindings"]),
         BarCommand::CheckForUpdates => (Glyph::ArrowCircleUp, &["version", "upgrade"]),
         BarCommand::ConnectPhone => (Glyph::Monitor, &["pair", "phone", "computer", "code"]),
         BarCommand::ConnectMachine => (Glyph::Monitor, &["server", "remote"]),

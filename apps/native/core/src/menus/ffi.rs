@@ -367,47 +367,50 @@ pub(crate) fn load_shortcuts(file: &Path) -> Result<bool, String> {
 /// The keys of every command as they are now, by what the settings file calls it, and what is
 /// wrong with the ones it gives, for an agent that is to change them.
 pub(crate) fn shortcuts_now() -> (serde_json::Map<String, serde_json::Value>, Vec<String>) {
-    let (mut bar, refused) = keyed_bar();
+    let refused = keyed_bar().1;
     let wrong = refused.iter().map(|one| one.say(language())).collect();
-    (shortcuts::now(&mut bar), wrong)
+    let held = shortcuts::set().held(&mut bar_as_it_comes());
+    (held.now(), wrong)
 }
 
-/// Opens the settings file for the person to change the keys in, every command and its keys
-/// written there first: what the file did not say yet is what they have now.
-fn edit_shortcuts() -> Effect {
-    let file = crate::paths::get().settings_file;
-    let listed = shortcuts::set().listed(&mut menu_bar());
-    let keys = [(shortcuts::KEYS, serde_json::Value::Object(listed))];
-    match crate::settings::file::write_keys(&file, keys) {
-        Ok(()) => edit(file),
-        Err(why) => Effect::Toast(menus::update_failed(language()), why.to_string()),
+/// The command whose keys Settings ▸ Shortcuts asks for.
+static ASKING: Mutex<Option<shortcuts::page::Asking>> = Mutex::new(None);
+
+fn shortcuts_sheet() -> shortcuts::page::Sheet<'static> {
+    let mut computers: Vec<String> = crate::remote::app::computers()
+        .into_iter()
+        .map(|computer| computer.name)
+        .collect();
+    // This one alone is no choice.
+    if !computers.is_empty() {
+        computers.insert(0, crate::remote::run::computer_name());
     }
+    let mut bar = bar_as_it_comes();
+    shortcuts::page::Sheet::of(shortcuts::set(), &mut bar, &computers, language())
 }
 
-/// The program that edits plain text on this system, and what it is told before the file. A
-/// file's own kind leads elsewhere: JSON opens Xcode on a Mac that has it, Visual Studio on
-/// Windows, and nothing on a new PC. On Linux JSON is a kind of text.
-const TEXT_EDITOR: Option<(&str, &[&str])> = if cfg!(target_os = "macos") {
-    Some(("/usr/bin/open", &["-t"]))
-} else if cfg!(windows) {
-    Some(("notepad.exe", &[]))
-} else {
-    None
-};
+/// Settings ▸ Shortcuts (`shortcuts::page`).
+pub(crate) fn shortcuts_page() -> crate::settings::page::Page {
+    shortcuts_sheet().page(ASKING.relock().as_ref())
+}
 
-/// Opens `file` for the person to edit as text.
-fn edit(file: PathBuf) -> Effect {
-    let started = TEXT_EDITOR.map(|(program, told)| {
-        let mut editor = std::process::Command::new(program);
-        editor.args(told).arg(northroom_bridge::plain(&file));
-        editor.spawn()
-    });
-    let Some(Ok(mut editor)) = started else {
-        return Effect::OpenWithSystem(file);
+/// Handles use of a control of Settings ▸ Shortcuts, and writes the keys that changes into the
+/// settings file. They are in use at once; a file that can't be written keeps the ones before.
+pub(crate) fn shortcuts_act(action: &str, value: &str) {
+    let file = crate::paths::get().settings_file;
+    // The watch on the file may not have told of an agent's change yet, which is not written
+    // over. A file that does not read says why when it is written.
+    let _ = load_shortcuts(&file);
+    let changed = shortcuts_sheet().act(&mut ASKING.relock(), action, value);
+    let Some(keys) = changed else {
+        return;
     };
-    // Waited for elsewhere, so that nothing of it is left once it ends.
-    std::thread::spawn(move || editor.wait());
-    Effect::Nothing
+    let kept = crate::settings::file::write(&file, shortcuts::KEYS, keys.said())
+        .map_err(|why| why.to_string())
+        .and_then(|()| load_shortcuts(&file));
+    if let Err(why) = kept {
+        leave_notice(menus::update_failed(language()), why);
+    }
 }
 
 /// The tooltip on the menu bar's Northroom icon.
@@ -427,7 +430,11 @@ fn run_bar(command: BarCommand) -> Effect {
             nr_settings_open();
             Effect::Changed
         }
-        BarCommand::EditShortcuts => edit_shortcuts(),
+        BarCommand::ShowShortcuts => {
+            crate::settings::page::show(crate::settings::page::TAB_SHORTCUTS);
+            nr_settings_open();
+            Effect::Changed
+        }
         BarCommand::ChooseDrive => Effect::ChooseDrive,
         BarCommand::ConnectPhone => connect_phone(),
         BarCommand::ConnectMachine => connect_machine(),

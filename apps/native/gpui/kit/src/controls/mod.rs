@@ -1,19 +1,21 @@
-//! Form controls for settings and dialogs: buttons, selects, one-line fields, the slider, the
-//! theme choice, the colour swatch and picker, and the spinner. Each is a GPUI view placed at
-//! the core's layout frame (`place`) that draws its state and reports input through events.
-//! The core owns each control's value, states and input handling. A dialog decides which
-//! control shows the focus ring (`nr_dialog_focus`).
+//! Form controls for settings and dialogs: buttons, selects, one-line fields, the slider, the theme
+//! choice, the pages' names, a command's keys, the colour swatch and picker, and the spinner. Each
+//! is a GPUI view placed at the core's layout frame (`place`) that draws its state and reports
+//! input through events. The core owns each control's value, states and input handling. A dialog
+//! decides which control shows the focus ring (`nr_dialog_focus`).
 
 pub mod button;
 pub mod close;
 pub mod edit;
 pub mod heard;
 pub mod input;
+pub mod keys;
 pub mod picker;
 pub mod select;
 pub mod skins;
 pub mod slider;
 pub mod spinner;
+pub mod tabs;
 pub mod theme_choice;
 
 use crate::draw::stroke;
