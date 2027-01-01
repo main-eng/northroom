@@ -70,8 +70,8 @@
         }
 
         private func type(_ words: String, in window: NSWindow) throws {
-            let editor = try #require(editor(in: window))
-            editor.insertText(words, replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+            let text = try #require(editor(in: window))
+            text.insertText(words, replacementRange: NSRange(location: text.string.utf16.count, length: 0))
         }
 
         @Test func whatAnAgentWroteWhileThePhoneWasAwayIsReadAndNotWrittenOver() async throws {
