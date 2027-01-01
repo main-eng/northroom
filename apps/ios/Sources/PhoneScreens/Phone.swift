@@ -1277,8 +1277,8 @@ public final class Phone {
 
     /// Lists the folders down to `folder`, or the top for `nil`, that were not over this link.
     private func list(downTo folder: String?) {
-        let way = folder.map { way(to: $0)?.map(\.id) ?? [$0] } ?? []
-        for id in [nil] + way where listedNow.insert(id ?? Phone.top).inserted { send(.list(folder: id)) }
+        let down = folder.map { way(to: $0)?.map(\.id) ?? [$0] } ?? []
+        for id in [nil] + down where listedNow.insert(id ?? Phone.top).inserted { send(.list(folder: id)) }
     }
 
     /// Lists `folder` and waits for the answer, for a few seconds.
