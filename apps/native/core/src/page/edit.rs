@@ -897,7 +897,8 @@ pub(super) fn text_mut(kind: &mut BlockKind) -> Option<&mut String> {
     }
 }
 
-/// A page snapshot stored as one undo step.
+/// A page snapshot stored as one undo step. Its title goes back only where the file states it: any
+/// other is the file's name, which a step of the page leaves as it is.
 #[derive(Clone)]
 struct Step {
     title: String,
@@ -913,7 +914,9 @@ impl Step {
     }
 
     fn restore(self, page: &mut Page) {
-        page.title = self.title;
+        if page.states_title {
+            page.title = self.title;
+        }
         page.blocks = self.blocks;
         page.derive();
     }
@@ -1296,5 +1299,18 @@ mod tests {
         history.record(&page);
         page.set_text(0, "three");
         assert!(!history.redo(&mut page));
+    }
+
+    #[test]
+    fn undo_takes_back_a_title_the_file_states_and_leaves_one_that_is_the_files_name() {
+        for (markdown, title) in [("# Notes\n\none\n", "Notes"), ("one\n", "Renamed")] {
+            let mut page = page(markdown);
+            let mut history = History::default();
+            history.record(&page);
+            page.set_text(0, "two");
+            page.title = "Renamed".into();
+            assert!(history.undo(&mut page));
+            assert_eq!((page.title.as_str(), page.text(0)), (title, Some("one")));
+        }
     }
 }

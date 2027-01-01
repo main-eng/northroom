@@ -244,6 +244,12 @@ The Mac a review runs on never runs this code.
 - A filtered or paged list must use the item shown for both selecting and sharing. Check the
   last partial page, keep the arrows in place and switch appearance while browsing another collection.
 - A select that clips its longest label after accounting for its swatch and caret.
+- A name shown in two places and changed in one. The other still holds the old one, and writes it
+  back when it is next left, though nobody typed in it (2027-01-01: a page renamed in the tree was
+  called "Untitled" again after a press on its heading).
+- A field that takes another's place. Try each key the old one took: Return, Escape, Tab, undo, a
+  paste of several lines, and where the keys go once it closes (2027-01-01: Escape in a new page's
+  heading named the page by what was half typed, where in the tree it had dropped it).
 - A choice made in one place, undone when the settings file is next read (1.13.0).
 - A choice the app makes for a person, or lets them try, counted as theirs. What is newest wins
   between their computers, so a new one's defaults would replace the look made on the other

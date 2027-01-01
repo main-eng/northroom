@@ -202,6 +202,8 @@ pub struct Page {
     focus: FocusHandle,
     /// The text field's focus.
     field_focus: FocusHandle,
+    /// The tree's focus, which has the keys again when a page just made is left unnamed (`name`).
+    tree: Option<FocusHandle>,
     /// Where the window placed the page.
     frame: Bounds<Pixels>,
     scroller: Scroller,
@@ -284,6 +286,7 @@ impl Page {
         Self {
             focus,
             field_focus,
+            tree: None,
             frame: Bounds::default(),
             scroller: Scroller::default(),
             kept: KeptScroll::opened(),
@@ -465,6 +468,7 @@ impl Page {
                 }
                 Effect::Trace { step } => self.trace(step),
                 Effect::TakeKeys => window.focus(&self.focus, cx),
+                Effect::GiveKeys => self.give_keys(window, cx),
                 Effect::Beep => window.play_system_bell(),
                 Effect::Copy { text } => write_clipboard(&text, cx),
                 Effect::Paste => self.paste_blocks(window, cx),
@@ -524,6 +528,13 @@ impl Page {
     fn end_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.field.take().is_some() && self.field_focus.is_focused(window) {
             window.blur(cx);
+        }
+    }
+
+    /// Gives the keys back to the tree. While the sidebar is hidden the window takes them.
+    fn give_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tree) = self.tree.take() {
+            window.focus(&tree, cx);
         }
     }
 
@@ -1974,6 +1985,17 @@ pub fn menu_chosen(window: &mut Window, cx: &mut App) {
     });
 }
 
+/// Starts typing in the open page's title (`page_name`), for a page just made. Escape there gives
+/// the keys back to `tree`, the focus of the sidebar's tree while it shows.
+pub fn name(tree: Option<FocusHandle>, window: &mut Window, cx: &mut App) {
+    if let Some(page) = open_page(cx) {
+        page.update(cx, |page, cx| {
+            page.tree = tree;
+            page.run(page_name(), window, cx);
+        });
+    }
+}
+
 impl EventEmitter<Ask> for Page {}
 
 impl Screen for Page {
@@ -2319,13 +2341,12 @@ pub fn save_before_quit(cx: &mut App) {
 }
 
 impl Page {
-    /// Saves what the field holds (`page_save_typing`) while the core still holds this page:
-    /// another file takes the window, or the app quits. The view is going, so nothing is drawn
-    /// of the answer, and a save waiting for a pause is let go.
+    /// Saves what the field holds (`page_leave`) while the core still holds this page: another
+    /// file takes the window, or the app quits. A save waiting for a pause is let go.
     fn save_before_going(&mut self) {
         self.save_asked += 1;
         if let Some(field) = &self.field {
-            page_save_typing(&field.typing());
+            page_leave(&field.typing());
         }
     }
 }

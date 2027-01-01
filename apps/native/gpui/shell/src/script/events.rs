@@ -41,7 +41,7 @@ pub fn register(table: &mut Table) {
     for (event, handler) in events {
         table.answer(Route::Event(event), handler);
     }
-    let kinds: [(NrScriptKind, Handler); 9] = [
+    let kinds: [(NrScriptKind, Handler); 10] = [
         (K::At, at),
         (K::Window, window_picture),
         (K::Quit, quit),
@@ -49,6 +49,7 @@ pub fn register(table: &mut Table) {
         (K::Look, look),
         (K::Dialog, dialog),
         (K::Rename, rename),
+        (K::NamePage, name_page),
         (K::RightClick, report_right_click),
         (K::ReportMenus, report_menus),
     ];
@@ -578,5 +579,11 @@ fn dialog(_: &Step, _: &mut Pointer, window: &mut Window, cx: &mut App) -> Answe
 fn rename(step: &Step, _: &mut Pointer, window: &mut Window, cx: &mut App) -> Answer {
     let id = step.text.clone();
     workspace(window).update(cx, |workspace, cx| workspace.rename(&id, window, cx));
+    Answer::Done
+}
+
+/// Starts typing in the title of the page just made, as after New Page.
+fn name_page(_: &Step, _: &mut Pointer, window: &mut Window, cx: &mut App) -> Answer {
+    workspace(window).update(cx, |workspace, cx| workspace.name_page(window, cx));
     Answer::Done
 }

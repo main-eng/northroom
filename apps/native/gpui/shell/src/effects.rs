@@ -24,6 +24,7 @@ pub fn carry_out(
         NrEffect::Prompt => workspace.show_dialog(window, cx),
         NrEffect::TogglePalette => workspace.overlay.toggle_palette(window, cx),
         NrEffect::Rename => workspace.rename(&said.text, window, cx),
+        NrEffect::NamePage => workspace.name_page(window, cx),
         NrEffect::OpenAddress => cx.open_url(&said.text),
         NrEffect::CheckForUpdates => crate::updates::request(true, cx),
         NrEffect::ChooseDrive => choose_drive(window, cx),

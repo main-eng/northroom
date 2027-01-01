@@ -1106,6 +1106,13 @@ impl Page {
         page
     }
 
+    /// The title `name`, its file's name now, gives the page when it shows another: the file was
+    /// renamed while the page was open. `None` for a page whose file states its title.
+    pub fn renamed<'a>(&self, name: &'a str) -> Option<&'a str> {
+        let name = name.trim();
+        (!self.states_title && !name.is_empty() && name != self.title).then_some(name)
+    }
+
     /// Recomputes what is derived from the blocks, after they change.
     pub fn derive(&mut self) {
         self.segments = self

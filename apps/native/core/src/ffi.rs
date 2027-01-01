@@ -2819,25 +2819,34 @@ fn page_shows(id: &str) -> bool {
             .is_some_and(|(open, _)| open == id)
 }
 
+/// Where the page file `id` is now, and the name its page goes by while it states no title.
+fn page_file_now(id: &str) -> Option<(PathBuf, String)> {
+    let path = with_columns(|columns| columns.workspace().path_of(id).ok()).flatten()?;
+    let name = path.file_name()?.to_string_lossy();
+    let name = crate::workspace::format_title(&name).to_owned();
+    Some((path, name))
+}
+
 /// Brings the open page up to its file when someone else changed the file since the page last
 /// read or wrote it: their change and the page's own not yet written are both kept
 /// (`page::merge`), and the result is written back when it holds something of the page's the
-/// file lacks. The undo steps are forgotten, as when a file changes under a page. Returns where
-/// each of the page's blocks went; `None` when the file had not changed, or cannot be read as a
-/// page, which leaves the page as it is.
+/// file lacks. The undo steps are forgotten, as when a file changes under a page. A file only
+/// renamed renames the page (`follow_page_name`). Returns where each of the page's blocks went;
+/// `None` when the file had not changed, or cannot be read as a page, which leaves the page as
+/// it is.
 pub(crate) fn follow_page_file() -> Option<Vec<Option<usize>>> {
     let app = app();
     let (id, base) = app.page_file.relock().clone()?;
-    // A file without a title line is titled by its name, which is the page's title.
-    let title = app.page.relock().as_ref()?.title.clone();
-    let path = with_columns(|columns| columns.workspace().path_of(&id).ok()).flatten()?;
+    let (path, name) = page_file_now(&id)?;
     let disk = read_page_file(&path)?;
     if disk == base {
-        return None;
+        return follow_page_name(&name);
     }
-    let read = |text: &str| {
+    // A file without a title line is titled by its name, which is the page's title.
+    let title = app.page.relock().as_ref()?.title.clone();
+    let read = |title: &str, text: &str| {
         crate::page::Page::from_file(
-            &title,
+            title,
             text,
             interface_language(),
             &mut crate::page::create_block_id,
@@ -2850,7 +2859,8 @@ pub(crate) fn follow_page_file() -> Option<Vec<Option<usize>>> {
         if file.as_ref() != Some(&(id.clone(), base.clone())) {
             return None;
         }
-        let merged = crate::page::merge::merge(&read(&base), page.as_ref()?, read(&disk));
+        let (base, theirs) = (read(&title, &base), read(&name, &disk));
+        let merged = crate::page::merge::merge(&base, page.as_ref()?, theirs);
         let text = merged.page.to_file();
         *page = Some(merged.page);
         *file = Some((id.clone(), disk.clone()));
@@ -2861,6 +2871,17 @@ pub(crate) fn follow_page_file() -> Option<Vec<Option<usize>>> {
         write_page_file(&id, merged);
     }
     Some(moved)
+}
+
+/// Titles the open page by `name`, what its file is called now, when it was renamed from outside
+/// the page (`Page::renamed`): in the tree, or by another program. Left with the title of before,
+/// the page would give its file the old name back as soon as the person left the title. Its blocks
+/// and undo steps stay as they are. Returns what `follow_page_file` does.
+fn follow_page_name(name: &str) -> Option<Vec<Option<usize>>> {
+    let mut page = app().page.relock();
+    let page = page.as_mut()?;
+    page.title = page.renamed(name)?.to_owned();
+    Some((0..page.blocks.len()).map(Some).collect())
 }
 
 /// Writes `text` as the open page's file `id`, only while the file still holds what the page
@@ -2896,17 +2917,18 @@ fn write_page_file(id: &str, text: String) -> bool {
     }
 }
 
-/// Whether someone else changed the open page's file since the page last read or wrote it.
+/// Whether someone else changed the open page's file since the page last read or wrote it, or
+/// gave it another name than the page shows.
 fn page_file_changed() -> bool {
     let Some((id, base)) = app().page_file.relock().clone() else {
         return false;
     };
-    with_columns(|columns| {
-        let path = columns.workspace().path_of(&id).ok()?;
-        Some(!file_holds(&path, &base))
-    })
-    .flatten()
-    .unwrap_or(false)
+    let Some((path, name)) = page_file_now(&id) else {
+        return false;
+    };
+    let page = app().page.relock();
+    let renamed = page.as_ref().and_then(|page| page.renamed(&name));
+    renamed.is_some() || !file_holds(&path, &base)
 }
 
 /// Whether the file at `path` holds exactly `text`.
@@ -4064,10 +4086,20 @@ pub fn page_end_typing(typing: &crate::page::editor::Typing) -> crate::page::edi
     with_page_editor(|editor, pages| editor.end_typing(pages, typing))
 }
 
-/// What the field holds is saved and it stays open (`Editor::save_typing`): typing paused, the
-/// view is going away or the app quits.
+/// What the field holds is saved and it stays open (`Editor::save_typing`): typing paused.
 pub fn page_save_typing(typing: &crate::page::editor::Typing) -> crate::page::editor::Answer {
     with_page_editor(|editor, pages| editor.save_typing(pages, typing))
+}
+
+/// The page's view is going away or the app quits while the field holds `typing`
+/// (`Editor::leave`).
+pub fn page_leave(typing: &crate::page::editor::Typing) {
+    with_page_editor(|editor, pages| editor.leave(pages, typing));
+}
+
+/// Typing starts in the title of the page just made (`Editor::name`).
+pub fn page_name() -> crate::page::editor::Answer {
+    with_page_editor(|editor, pages| editor.name(pages))
 }
 
 /// Something in the drive changed while the field holds `typing` (`Editor::file_changed`):
@@ -4257,8 +4289,9 @@ fn undo_page(redo: bool) -> bool {
 }
 
 /// Gives the open page a new title. A page whose file states its title keeps the file's
-/// name; any other page is its file's name, so the file is renamed. Returns false when the
-/// drive refused the new name.
+/// name; any other page is its file's name, so the file is renamed, and the page is titled by
+/// the name it got. Returns false when the drive refused the new name, which a notice explains:
+/// the page may be going away, and then no view waits for the answer.
 fn set_page_title(title: &str) -> bool {
     let title = title.trim().to_owned();
     if title.is_empty() {
@@ -4278,12 +4311,18 @@ fn set_page_title(title: &str) -> bool {
             let Some(id) = app().page_file.relock().as_ref().map(|file| file.0.clone()) else {
                 return true;
             };
-            let refusal = file_operation(|columns| columns.rename_id(&id, &title));
-            if refusal.length > 0 {
+            let renamed = with_columns(|columns| columns.rename_id(&id, &title)).unwrap_or(Ok(()));
+            watch_open_columns();
+            if let Err(why) = renamed {
+                let language = interface_language();
+                crate::menus::ffi::leave_notice(
+                    crate::menus::update_failed(language),
+                    why.say(language),
+                );
                 return false;
             }
-            if let Some(page) = app().page.relock().as_mut() {
-                page.title = title;
+            if let Some((_, name)) = page_file_now(&id) {
+                follow_page_name(&name);
             }
             true
         }

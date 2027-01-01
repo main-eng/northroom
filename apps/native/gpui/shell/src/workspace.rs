@@ -505,6 +505,16 @@ impl Workspace {
         }
     }
 
+    /// Starts typing in the title of the page just made. Syncs first so its tab shows it, and
+    /// places it, since a page without its room has no line to type in yet.
+    pub fn name_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync(window, cx);
+        let laid = self.layout(window);
+        self.place_screens(&laid, window, cx);
+        let tree = self.sidebar.read(cx).keys(cx);
+        screens::page::name(tree.filter(|_| !laid.sidebar_hidden), window, cx);
+    }
+
     pub fn palette_event(
         &mut self,
         _: &Entity<kit::lists::palette::Palette>,

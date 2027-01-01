@@ -18,6 +18,8 @@ struct Memory {
     /// until the page follows it, a save is not written over it.
     written: Vec<crate::page::Block>,
     disk: Option<Vec<BlockKind>>,
+    /// The name someone else gave the file, until the page follows it.
+    renamed: Option<String>,
 }
 
 impl Pages for Memory {
@@ -71,10 +73,14 @@ impl Pages for Memory {
     }
 
     fn file_changed(&self) -> bool {
-        self.disk.is_some()
+        self.disk.is_some() || self.renamed.is_some()
     }
 
     fn follow_file(&mut self) -> Option<Vec<Option<usize>>> {
+        if let Some(name) = self.renamed.take() {
+            self.page.title = name;
+            return Some((0..self.page.blocks.len()).map(Some).collect());
+        }
         let theirs = self.disk.take()?;
         let base = page_of(
             self.written
@@ -169,6 +175,7 @@ fn page(kinds: Vec<BlockKind>) -> Memory {
         read_only: false,
         refuse_title: false,
         disk: None,
+        renamed: None,
     }
 }
 
@@ -1689,6 +1696,76 @@ fn the_titles_return_goes_to_the_first_block_and_a_refused_title_beeps() {
 }
 
 #[test]
+fn a_page_just_made_is_named_in_its_title_and_return_goes_on_to_a_line_to_write_in() {
+    let mut pages = page(Vec::new());
+    pages.page.states_title = false;
+    let mut editor = Editor::new();
+    assert_eq!(
+        editor.name(&pages).effects,
+        [
+            Effect::Relayout,
+            begin(-1, "Notes", 5),
+            Effect::Select { start: 0, end: 5 }
+        ],
+        "the first words typed take the place of the name it was made with"
+    );
+    let answer = editor.command(&mut pages, Command::Newline, &typing("Ideas", 5, 5));
+    assert_eq!(
+        answer.effects,
+        [Effect::EndEdit, Effect::Relayout, begin(0, "", 0)]
+    );
+    assert_eq!(pages.page.title, "Ideas");
+    assert_eq!(pages.saves, 0, "an empty line is no change to the file");
+}
+
+#[test]
+fn a_page_being_named_takes_the_keys_the_trees_rename_field_does() {
+    let mut pages = page(Vec::new());
+    pages.page.states_title = false;
+    let mut editor = Editor::new();
+    editor.name(&pages);
+    for command in [Command::Tab, Command::Backtab] {
+        let answer = editor.command(&mut pages, command, &typing("Ide", 3, 3));
+        assert!(
+            answer.taken && answer.effects.is_empty(),
+            "no tab in a name"
+        );
+    }
+    let pasted = editor.typed(&mut pages, 3, 3, "as\nfor", false, &typing("Ide", 3, 3));
+    assert_eq!(
+        pasted.effects,
+        [Effect::Insert {
+            text: "as for".into(),
+            start: 3,
+            end: 3
+        }],
+        "a name is one line"
+    );
+    let put = |text: &str, caret| Effect::Apply {
+        text: text.into(),
+        caret,
+    };
+    let mut undo = |held, typed: &str| {
+        let typed = typing(typed, 0, 0);
+        let answer = editor.field_shortcut(&mut pages, letter('z'), held, &typed);
+        assert!(answer.taken);
+        answer.effects
+    };
+    assert_eq!(undo(COMMAND, "Notes"), [], "nothing was typed");
+    let all = Effect::Select { start: 0, end: 5 };
+    assert_eq!(undo(COMMAND, "Ide"), [put("Notes", 5), all]);
+    assert_eq!(undo(COMMAND_SHIFT, "Notes"), [put("Ide", 3)]);
+    assert_eq!(undo(COMMAND_SHIFT, "Notes"), [], "redone once");
+    let answer = editor.command(&mut pages, Command::Cancel, &typing("Ide", 3, 3));
+    assert_eq!(
+        answer.effects,
+        [Effect::EndEdit, Effect::Relayout, Effect::GiveKeys]
+    );
+    assert_eq!(editor.editing, None);
+    assert_eq!(pages.page.title, "Notes", "Escape drops what was typed");
+}
+
+#[test]
 fn return_splits_the_block_except_in_code() {
     let mut pages = page(vec![words("Hello world"), code("a")]);
     let mut editor = typing_in(&pages, Field::Block(0));
@@ -2398,6 +2475,52 @@ fn a_title_that_is_the_files_name_is_not_renamed_at_a_pause() {
         pages.page.title, "Plans",
         "a title line in the file is saved"
     );
+}
+
+#[test]
+fn a_file_renamed_under_its_open_title_keeps_that_name_unless_the_person_typed_one() {
+    let renamed = || {
+        let mut pages = page(vec![words("A")]);
+        pages.page.states_title = false;
+        pages.renamed = Some("Theirs".into());
+        pages
+    };
+    let mut pages = renamed();
+    let mut editor = typing_in(&pages, Field::Title);
+    let answer = editor.file_changed(&mut pages, &typing("Notes", 5, 5));
+    assert!(
+        answer.effects.contains(&Effect::Apply {
+            text: "Theirs".into(),
+            caret: 6
+        }),
+        "the field left as it was takes the new name: {:?}",
+        answer.effects
+    );
+    let mut pages = renamed();
+    let mut editor = typing_in(&pages, Field::Title);
+    let answer = editor.file_changed(&mut pages, &typing("Mine", 4, 4));
+    let applies = |effect: &Effect| matches!(effect, Effect::Apply { .. });
+    assert!(
+        !answer.effects.iter().any(applies),
+        "what is typed is not taken away"
+    );
+    editor.end_typing(&mut pages, &typing("Mine", 4, 4));
+    assert_eq!(pages.page.title, "Mine");
+}
+
+#[test]
+fn a_page_left_while_its_title_is_typed_in_gets_the_name_typed_and_no_other() {
+    let left_with = |typed: &str, renamed: Option<&str>| {
+        let mut pages = page(vec![words("A")]);
+        pages.page.states_title = false;
+        pages.renamed = renamed.map(str::to_owned);
+        let mut editor = typing_in(&pages, Field::Title);
+        editor.leave(&mut pages, &typing(typed, 0, 0));
+        pages.page.title
+    };
+    assert_eq!(left_with("Plans", None), "Plans");
+    assert_eq!(left_with("Plans", Some("Theirs")), "Plans");
+    assert_eq!(left_with("Notes", Some("Theirs")), "Theirs");
 }
 
 #[test]

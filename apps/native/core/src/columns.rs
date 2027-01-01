@@ -1746,8 +1746,9 @@ impl Columns {
     }
 
     /// Makes an empty page named "Untitled" in `language` ("Untitled 2"… when taken) in the
-    /// folder the tree's commands act in, listed and selected, ready to rename in place. The
-    /// file gets the `.md` extension people never type. Returns its id.
+    /// folder the tree's commands act in, listed, selected and shown, ready to be named in its
+    /// title (`page::editor::Editor::name`). The file gets the `.md` extension people never
+    /// type. Returns its id.
     pub fn create_page(&mut self, language: &str) -> DriveResult<String> {
         let location = self.command_folder();
         let title = crate::strings::text(language, crate::strings::key::DIALOG_NEW_PAGE_NAME);

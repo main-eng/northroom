@@ -120,6 +120,7 @@ enum Shell {
     Dialog,
     /// Start an inline rename of the file with this id.
     Rename(String),
+    NamePage,
     EditFirst,
     Media(String),
     OpenLogs,
@@ -175,6 +176,8 @@ pub enum NrScriptKind {
     Dialog,
     /// Start an inline rename of the file with id `text` (`NrEffect::Rename`).
     Rename,
+    /// Start typing in the open page's title (`NrEffect::NamePage`).
+    NamePage,
     /// Start typing in the page's first block.
     EditFirst,
     /// The page's media step `name` on block `number`.
@@ -382,6 +385,7 @@ fn handed(shell: Shell) -> Handed {
         },
         Shell::Dialog => H::kind(NrScriptKind::Dialog),
         Shell::Rename(id) => H::text(NrScriptKind::Rename, &id),
+        Shell::NamePage => H::kind(NrScriptKind::NamePage),
         Shell::EditFirst => H::kind(NrScriptKind::EditFirst),
         Shell::Media(name) => H {
             name,
@@ -702,10 +706,11 @@ fn new_step(command: &str) -> Shell {
     let effect = unsafe {
         crate::menus::ffi::nr_menu_run(crate::menus::ffi::NrMenu::Background, command.as_ptr())
     };
-    if effect.effect == crate::menus::ffi::NrEffect::Rename {
-        return Shell::Rename(owned(effect.text));
+    match effect.effect {
+        crate::menus::ffi::NrEffect::Rename => Shell::Rename(owned(effect.text)),
+        crate::menus::ffi::NrEffect::NamePage => Shell::NamePage,
+        _ => Shell::Nothing,
     }
-    Shell::Nothing
 }
 
 /// Opens the naming dialog for the drive's first file, for the shell to show when it is

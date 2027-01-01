@@ -49,10 +49,12 @@ pub trait Pages {
     fn read_only(&self) -> bool;
     /// Brings the page up to its file when someone else changed the file since the page last
     /// read or wrote it, merging the two (`page::merge`) and writing the result when it holds
-    /// something of the page's the file lacks. Returns where each of the page's blocks went
-    /// (`None` for one the other side removed); `None` when the file had not changed.
+    /// something of the page's the file lacks. A page titled by its file's name takes the name
+    /// the file has now. Returns where each of the page's blocks went (`None` for one the other
+    /// side removed); `None` when the file had not changed.
     fn follow_file(&mut self) -> Option<Vec<Option<usize>>>;
-    /// Whether someone else changed the page's file since the page last read or wrote it.
+    /// Whether someone else changed or renamed the page's file since the page last read or
+    /// wrote it.
     fn file_changed(&self) -> bool;
 }
 
@@ -178,6 +180,11 @@ pub(super) fn last_field(page: &Page) -> Option<Field> {
             }),
             _ => first_field(page, Some(block)),
         })
+}
+
+/// The open page's title.
+fn title_of<P: Pages>(pages: &P) -> String {
+    pages.read(|page| page.title.clone()).unwrap_or_default()
 }
 
 /// A field's raw text, inline marks included.
@@ -323,6 +330,8 @@ pub enum Effect {
     },
     /// The page takes keyboard focus.
     TakeKeys,
+    /// The tree takes keyboard focus, as it had it before a page just made was named.
+    GiveKeys,
     Beep,
     /// Copy `text` to the clipboard.
     Copy {
@@ -400,6 +409,9 @@ pub struct Editor {
     menu_block: Option<usize>,
     menu_cell: Option<(usize, usize, usize)>,
     handle: Option<Handle>,
+    /// The open field is the title of a page just made, being named (`name`): what undo took out
+    /// of it, for redo. Its keys are those of the tree's rename field.
+    naming: Option<String>,
     effects: Vec<Effect>,
 }
 
@@ -417,6 +429,7 @@ impl Editor {
             menu_block: None,
             menu_cell: None,
             handle: None,
+            naming: None,
             effects: Vec::new(),
         }
     }
@@ -513,6 +526,7 @@ impl Editor {
         };
         self.media = None;
         self.words = None;
+        self.naming = None;
         self.editing = Some(field);
         let (block, row, column) = match field {
             Field::Title => (-1, -1, -1),
@@ -598,10 +612,11 @@ impl Editor {
         }
     }
 
-    /// Brings the page up to its file when someone else changed it (`Pages::follow_file`). The
-    /// field moves with its block; blocks chosen, focused or under a menu by their place are
-    /// let go, since their places changed.
-    fn follow<P: Pages>(&mut self, pages: &mut P) {
+    /// Brings the page up to its file when someone else changed or renamed it
+    /// (`Pages::follow_file`). The field, which holds `typed`, moves with its block; blocks
+    /// chosen, focused or under a menu by their place are let go, since their places changed.
+    fn follow<P: Pages>(&mut self, pages: &mut P, typed: &str) {
+        let titled = title_of(pages);
         let Some(moved) = pages.follow_file() else {
             return;
         };
@@ -627,7 +642,20 @@ impl Editor {
                 }
             }
         }
+        if self.editing == Some(Field::Title) && typed.trim() == titled {
+            self.retitle(pages, &titled);
+        }
         self.emit(Effect::Relayout);
+    }
+
+    /// The title's field, where nothing was typed since the page was titled `before`, takes the
+    /// title the page has now. Holding the old one, it would put it back as typing ends.
+    fn retitle<P: Pages>(&mut self, pages: &P, before: &str) {
+        let text = title_of(pages);
+        if text != before {
+            let caret = text.encode_utf16().count();
+            self.emit(Effect::Apply { text, caret });
+        }
     }
 
     /// Ends editing and saves the text.
@@ -750,13 +778,18 @@ impl Editor {
             self.begin(pages, field, Caret::End);
             self.emit(Effect::Forward);
         } else if hit.below {
-            // An empty line is not written to the file, so it is not a change to save or undo.
-            let line = pages
-                .edit(|page| (false, page.ensure_trailing_paragraph()))
-                .unwrap_or(0);
-            self.edit(pages, Some(line), Caret::Start);
+            self.edit_last_line(pages);
         }
         self.answer(true)
+    }
+
+    /// Edits the empty line the page ends in, or one put there. An empty line is not written to
+    /// the file, so it is not a change to save or undo.
+    fn edit_last_line<P: Pages>(&mut self, pages: &mut P) {
+        let line = pages
+            .edit(|page| (false, page.ensure_trailing_paragraph()))
+            .unwrap_or(0);
+        self.edit(pages, Some(line), Caret::Start);
     }
 
     /// A drag has gone from `from` to `to`, two places in the page's words. Inside one field the
@@ -1284,6 +1317,9 @@ impl Editor {
         let (start, end) = (typing.start, typing.end);
         let words = self.formatted(pages);
         match (intent, field) {
+            (FieldKey::Undo { redo }, Field::Title) if self.naming.is_some() => {
+                self.undo_naming(pages, redo, typing.text);
+            }
             (FieldKey::Undo { redo }, _) => {
                 self.store(pages, typing.text);
                 pages.undo(redo);
@@ -1369,6 +1405,9 @@ impl Editor {
         let Some(field) = self.editing else {
             return self.answer(false);
         };
+        if self.naming.is_some() && self.naming_command(command) {
+            return self.answer(true);
+        }
         let block = match self.field_command(pages, command, typing, field) {
             ControlFlow::Break(answer) => return answer,
             ControlFlow::Continue(block) => block,
@@ -1389,6 +1428,49 @@ impl Editor {
             return answer;
         }
         self.answer(false)
+    }
+
+    /// `command` while a page just made is named, as in the tree's rename field: Escape drops what
+    /// was typed, so the page keeps the name it was made with, and gives the keys back to the
+    /// tree; Tab does nothing. Returns whether it was one of these.
+    fn naming_command(&mut self, command: Command) -> bool {
+        match command {
+            Command::Cancel => {
+                self.editing = None;
+                self.emit(Effect::EndEdit);
+                self.emit(Effect::Relayout);
+                self.emit(Effect::GiveKeys);
+            }
+            Command::Tab | Command::Backtab => {}
+            _ => return false,
+        }
+        true
+    }
+
+    /// Undo while a page just made is named puts back the name it was made with, and redo what
+    /// was `typed` over it. The file is not renamed until typing ends.
+    fn undo_naming<P: Pages>(&mut self, pages: &P, redo: bool, typed: &str) {
+        let made = title_of(pages);
+        match (redo, typed == made) {
+            (false, false) => {
+                self.naming = Some(typed.to_owned());
+                let end = made.encode_utf16().count();
+                self.emit(Effect::Apply {
+                    text: made,
+                    caret: end,
+                });
+                self.emit(Effect::Select { start: 0, end });
+            }
+            (true, true) => {
+                let text = self.naming.replace(String::new()).unwrap_or_default();
+                if !text.is_empty() {
+                    let caret = text.encode_utf16().count();
+                    self.emit(Effect::Apply { text, caret });
+                }
+            }
+            // Nothing was typed to take back, or something was typed since.
+            _ => {}
+        }
     }
 
     /// Field-level handling of `command` before the block's: the answer when the field handles it,
@@ -1418,9 +1500,14 @@ impl Editor {
                 ControlFlow::Break(self.cell_command(pages, command, block, row, column, typing))
             }
             Field::Title if command == Command::Newline => {
-                // The title is one line, so Return saves it and moves to the first block.
+                // The title is one line, so Return saves it and moves to the first block, or in
+                // a page with none, such as one just made, to a line to write in.
                 self.store(pages, typing.text);
-                self.edit(pages, Some(0), Caret::Start);
+                if pages.read(|page| page.blocks.is_empty()) == Some(true) {
+                    self.edit_last_line(pages);
+                } else {
+                    self.edit(pages, Some(0), Caret::Start);
+                }
                 ControlFlow::Break(self.answer(true))
             }
             Field::Title => ControlFlow::Break(self.answer(false)),
@@ -1758,10 +1845,10 @@ impl Editor {
     // Typing -----------------------------------------------------------------------------------
 
     /// `replacement` is about to replace `start..end` of the field (typed, deleted or pasted). A
-    /// caption joins pasted lines into one; multi-line pastes into a block become blocks; typing
-    /// into formatted text goes through the core's rules so no half mark is left behind (unless an
-    /// input method is composing, `marked`). Returns whether the page applied the change, in which
-    /// case the field must not.
+    /// caption and the title join pasted lines into one; multi-line pastes into a block become
+    /// blocks; typing into formatted text goes through the core's rules so no half mark is left
+    /// behind (unless an input method is composing, `marked`). Returns whether the page applied
+    /// the change, in which case the field must not.
     pub fn typed<P: Pages>(
         &mut self,
         pages: &mut P,
@@ -1771,7 +1858,8 @@ impl Editor {
         marked: bool,
         typing: &Typing,
     ) -> Answer {
-        if matches!(self.editing, Some(Field::Caption(_))) && replacement.chars().any(is_newline) {
+        let one_line = matches!(self.editing, Some(Field::Title | Field::Caption(_)));
+        if one_line && replacement.chars().any(is_newline) {
             // A one-line field joins pasted lines, replacing each break with a space.
             let joined = replacement
                 .split(is_newline)
@@ -1875,15 +1963,37 @@ impl Editor {
         self.answer(true)
     }
 
+    /// Starts typing in the title with all of it selected. A page just made is named there: the
+    /// first words typed take the place of the name it was made with, and Escape leaves it that
+    /// name (`naming_command`).
+    pub fn name<P: Pages>(&mut self, pages: &P) -> Answer {
+        self.edit(pages, None, Caret::End);
+        self.naming = Some(String::new());
+        let end = title_of(pages).encode_utf16().count();
+        self.emit(Effect::Select { start: 0, end });
+        self.answer(true)
+    }
+
     /// Saves what the open field holds and keeps it open: typing paused
-    /// (`TYPING_SAVED_AFTER`), the page's file changed on disk, the view is going away or the
-    /// app quits. A change someone else made to the file meanwhile is merged in first
-    /// (`Pages::follow_file`), so nothing of theirs is written over, and the field moves with
-    /// its block.
+    /// (`TYPING_SAVED_AFTER`) or the page's file changed on disk. A change someone else made to
+    /// the file meanwhile is merged in first (`Pages::follow_file`), so nothing of theirs is
+    /// written over, and the field moves with its block.
     pub fn save_typing<P: Pages>(&mut self, pages: &mut P, typing: &Typing) -> Answer {
         self.keep_typing(pages, typing.text);
-        self.follow(pages);
+        self.follow(pages, typing.text);
         self.emit(Effect::Trace { step: "save" });
+        self.answer(true)
+    }
+
+    /// The view is going away or the app quits: what the open field holds is saved as at a pause
+    /// (`save_typing`), and a title typed that is the file's name, which waits for typing to end,
+    /// names the file now.
+    pub fn leave<P: Pages>(&mut self, pages: &mut P, typing: &Typing) -> Answer {
+        let untyped = typing.text.trim() == title_of(pages);
+        self.save_typing(pages, typing);
+        if self.editing == Some(Field::Title) && !untyped {
+            self.store(pages, typing.text);
+        }
         self.answer(true)
     }
 

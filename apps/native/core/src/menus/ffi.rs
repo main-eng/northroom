@@ -56,6 +56,8 @@ enum Effect {
     /// Rename the file with this id, inline where the view supports it, else via
     /// `nr_prompt_rename`.
     Rename(String),
+    /// Name the page just made in its own title, which its tab shows (`ffi::page_name`).
+    NamePage,
     /// A dialog is ready (`nr_prompt`).
     Prompt,
     /// Open the platform's open panel to pick files to copy into the folder, with this button
@@ -107,6 +109,8 @@ pub enum NrEffect {
     Open,
     /// Rename the file `text`.
     Rename,
+    /// Start typing in the open page's title (`ffi::page_name`).
+    NamePage,
     /// Show the dialog `nr_prompt` describes.
     Prompt,
     /// Show the open panel with button label `text`.
@@ -159,6 +163,7 @@ fn hand_over(effect: Effect) -> NrMenuEffect {
         Effect::Toast(title, detail) => (NrEffect::Toast, title.to_owned(), detail),
         Effect::Open => (NrEffect::Open, String::new(), String::new()),
         Effect::Rename(id) => (NrEffect::Rename, id, String::new()),
+        Effect::NamePage => (NrEffect::NamePage, String::new(), String::new()),
         Effect::Prompt => (NrEffect::Prompt, String::new(), String::new()),
         Effect::Import(button) => (NrEffect::ImportFiles, button.to_owned(), String::new()),
         Effect::Stays => (NrEffect::Stays, String::new(), String::new()),
@@ -188,14 +193,14 @@ fn joined(paths: &[PathBuf]) -> String {
         .join("\n")
 }
 
-/// Starts an inline rename of a newly created page, folder or terminal (by id), as Finder's
-/// New Folder does (`Effect::Rename`), or reports a refusal.
-fn made(outcome: Option<DriveResult<Option<String>>>) -> Effect {
+/// The effect of making a page or a folder: a person names it at once, as `naming` its id says,
+/// or a notice says why the drive refused it.
+fn made(outcome: Option<DriveResult<String>>, naming: impl FnOnce(String) -> Effect) -> Effect {
     watch_open_columns();
     match outcome {
         Some(Err(error)) => Effect::Toast(menus::update_failed(language()), error.say(language())),
-        Some(Ok(Some(id))) => Effect::Rename(id),
-        Some(Ok(None)) | None => Effect::Changed,
+        Some(Ok(id)) => naming(id),
+        None => Effect::Changed,
     }
 }
 
@@ -1103,12 +1108,16 @@ fn run_folder(menu: &FolderMenu, command: FolderCommand) -> Effect {
         FolderCommand::Reveal => with_paths(group, |files| once_here(files, Effect::Reveal)),
         FolderCommand::Trash => changed(with_columns(|columns| columns.trash(group))),
         FolderCommand::Paste => Effect::Paste,
-        FolderCommand::NewPage => made(with_columns(|columns| {
-            columns.create_page(language()).map(Some)
-        })),
-        FolderCommand::NewFolder => made(with_columns(|columns| {
-            columns.create_folder(language()).map(Some)
-        })),
+        // A page shows at once, so it is named where it is read, and written in next. A folder
+        // has no place but its row, where Finder's New Folder is named too.
+        FolderCommand::NewPage => made(
+            with_columns(|columns| columns.create_page(language())),
+            |_| Effect::NamePage,
+        ),
+        FolderCommand::NewFolder => made(
+            with_columns(|columns| columns.create_folder(language())),
+            Effect::Rename,
+        ),
         FolderCommand::NewTerminal => start_in(
             |columns| columns.command_folder(),
             last_started().as_deref(),
