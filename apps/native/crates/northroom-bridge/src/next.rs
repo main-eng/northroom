@@ -770,7 +770,9 @@ mod tests {
         assert_eq!(to_set(&grouped, MODEL, "old"), None);
     }
 
-    /// The lock of the file kept for "claude", held as by a bridge that was stopped there.
+    /// The lock of the file kept for "claude", held as by a bridge that was stopped there. It is
+    /// unlocked, not only closed: a program another test is just starting holds it too until it
+    /// runs.
     fn hold(folder: &Path) -> fs::File {
         let file = file(folder, "claude").expect("a file");
         let held = fs::File::open(file.with_extension("lock")).expect("the lock");
@@ -807,7 +809,7 @@ mod tests {
         is_kept(&read(folder, "claude"), &commands);
         let file = file(folder, "claude").expect("a file");
         assert_eq!(notes(&file).len(), 5);
-        drop(held);
+        held.unlock().expect("let go");
         let commands = json!([{ "name": "compact" }]);
         keep_commands(folder, "claude", &commands).expect("kept");
         assert_eq!(notes(&file), [] as [PathBuf; 0]);
@@ -827,14 +829,14 @@ mod tests {
         let earlier = note_now(&file);
         let held = hold(folder);
         pick(folder, "claude", "model", "fable").expect("noted");
-        drop(held);
+        held.unlock().expect("let go");
         keep_with(&file, PATIENCE, &earlier, &pick_of("opus")).expect("kept");
         assert_eq!(picks(&read(folder, "claude")), [("model", "fable")]);
         assert_eq!(notes(&file), [] as [PathBuf; 0]);
         // One picked after what was noted takes its place.
         let held = hold(folder);
         pick(folder, "claude", "model", "fable").expect("noted");
-        drop(held);
+        held.unlock().expect("let go");
         pick(folder, "claude", "model", "opus").expect("kept");
         assert_eq!(picks(&read(folder, "claude")), [("model", "opus")]);
     }

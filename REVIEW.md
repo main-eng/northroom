@@ -158,6 +158,9 @@ The Mac a review runs on never runs this code.
 
 - A test that waits a fixed time. A slow runner keeps it waiting: count against the time the test
   really waited, and inject the clock (1.6.1).
+- A test that closes a locked file and expects the lock to be free at once. A program another test
+  is just starting holds the file too until it runs: unlock it, or wait for it (after 1.28.0: a test
+  of the bridge failed on a Mac now and then).
 - A download or read with no limit of its own. Give up once nothing has come for a minute (1.6.1).
 - A machine's name, a user's name or a path in a test's expected output (1.8.0: a runner's hostname
   held "6c").

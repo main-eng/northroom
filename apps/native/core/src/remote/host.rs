@@ -875,8 +875,16 @@ mod tests {
         assert_eq!(holder.process, std::process::id() as i32);
         assert_eq!(holder.version, VERSION);
         drop(held);
-        // The file still names the last holder, but nobody holds it.
-        assert_eq!(Serving::holder(folder.path()), None);
-        assert!(Serving::take(folder.path(), Who::App).is_some());
+        // The file still names the last holder, but nobody holds it: at the latest when a program
+        // another test is just starting runs, which holds it too until then.
+        let until = Instant::now() + Duration::from_secs(5);
+        let soon = |is_so: &dyn Fn() -> bool| {
+            while !is_so() {
+                assert!(Instant::now() < until, "it is still held");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        soon(&|| Serving::holder(folder.path()).is_none());
+        soon(&|| Serving::take(folder.path(), Who::App).is_some());
     }
 }
