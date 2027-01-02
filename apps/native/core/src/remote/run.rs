@@ -178,7 +178,7 @@ fn read_still(path: &Path) -> Option<Vec<u8>> {
 
 /// The path `file` is, when it is one from the root that goes nowhere but down. A device writes `/`
 /// between names (`service::told_path`), which Windows does not read in the paths it gives whole.
-fn path_from_root(file: &str) -> Option<PathBuf> {
+pub(super) fn path_from_root(file: &str) -> Option<PathBuf> {
     let path = PathBuf::from(file.replace('/', MAIN_SEPARATOR_STR));
     let mut parts = path.components();
     let down = parts.all(|part| !matches!(part, std::path::Component::ParentDir));

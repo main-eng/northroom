@@ -101,6 +101,10 @@ The Mac a review runs on never runs this code.
   ordinary one (`northroom_bridge::plain`). `cmd` works in no such folder and the Recycle Bin takes
   no such file, and tests in `%TEMP%` have ordinary paths, so resolve theirs (1.22.0: no file could
   be deleted, shared or shown in File Explorer, and a terminal's `cmd` ran in `C:\Windows`).
+- A path another device names, used as it came. It is told with `/` (`service::told_path`) and read
+  back by `run::path_from_root`; without that no file of a drive on Windows is found by it (after
+  1.28.0: moving one widget on the laptop took all of them off the PC's Home). A link's tests in
+  `reach/tests.rs` run on a Mac and Linux only: test what a message does in `service/tests.rs`.
 - A Windows path written into Markdown, a URL or JSON, where `\` before punctuation is an escape
   (1.13.0: `…\Temp\.tmp…`).
 - A file name with a quote, a colon or a trailing dot, which Windows can't have. Make one in a test

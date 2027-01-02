@@ -24,6 +24,7 @@ use crate::remote::protocol::{
     Session, Stamp, Tell, Wrote,
 };
 use crate::remote::reach::Reach;
+use crate::remote::run::path_from_root;
 use crate::remote::screen::Screen;
 use crate::remote::set::{At, Member, Set};
 use crate::remote::tables::{self, Head, Row, ROWS_MOST};
@@ -529,6 +530,15 @@ const LISTING_PART_BYTES: usize = 1024 * 1024;
 /// since a device builds on it. `run::path_from_root` reads it back.
 pub(super) fn told_path(path: &Path) -> Option<String> {
     Some(path.to_str()?.replace(MAIN_SEPARATOR, "/"))
+}
+
+/// `look` as a device names its widgets' files, by the paths those have here. `None` when one is no
+/// path: nothing is changed then, since a widget left out would be one taken off.
+fn look_from_root(mut look: DriveLook) -> Option<DriveLook> {
+    for widget in &mut look.widgets.pages {
+        widget.path = path_from_root(widget.path.to_str()?)?;
+    }
+    Some(look)
 }
 
 /// A file in transit belongs to a single paired link. It enters the drive
@@ -2081,7 +2091,9 @@ impl Service {
         look: DriveLook,
         desk: &dyn Desk,
     ) -> Vec<Out> {
-        let ok = self.order(&token, || desk.set_drive_look(look));
+        let ok = self.order(&token, || {
+            look_from_root(look).is_some_and(|look| desk.set_drive_look(look))
+        });
         if let Some(linked) = self.links.get_mut(&link) {
             linked.drive_look_told = None;
         }

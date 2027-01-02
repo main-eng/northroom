@@ -1,4 +1,5 @@
 use super::*;
+use crate::columns::Columns;
 use crate::remote::devices::FILE;
 use crate::remote::pages::{Drawn, Pages};
 use crate::remote::protocol::{Item, Piece, Stamp, Wrote};
@@ -38,6 +39,8 @@ struct FakeDesk {
     grows_from: Cell<Option<usize>>,
     /// Every session has a full-screen program on its screen.
     full_screen: Cell<bool>,
+    /// The drive as the window shows it, when a device may look at it.
+    window: RefCell<Option<Columns>>,
 }
 
 impl FakeDesk {
@@ -105,6 +108,22 @@ fn said_parts() -> Vec<Part> {
 }
 
 impl Desk for FakeDesk {
+    fn show_folders(&self, _link: u64, _folders: Vec<String>, _sink: ViewSink) -> bool {
+        self.window.borrow().is_some()
+    }
+
+    fn drive_look(&self) -> Option<DriveLook> {
+        self.window.borrow().as_ref().map(Columns::look)
+    }
+
+    fn set_drive_look(&self, look: DriveLook) -> bool {
+        let mut window = self.window.borrow_mut();
+        window
+            .as_mut()
+            .map(|window| window.take_look(look))
+            .is_some()
+    }
+
     fn look(&self) -> Option<Arc<crate::remote::protocol::Looks>> {
         self.look.borrow().clone().map(Arc::new)
     }
@@ -2528,4 +2547,55 @@ fn the_pictures_the_person_sent_come_with_their_size_and_their_names_for_an_olde
         serde_json::to_value(&plain[0]).unwrap(),
         serde_json::json!({ "part": "you", "text": "Sort them" })
     );
+}
+
+/// Another computer names a widget's file as it was told it, with `/` between the names, and on
+/// Windows that is no path of the drive: each change made there took every widget off here.
+#[test]
+fn home_arranged_on_another_computer_keeps_its_widgets_here() {
+    use crate::window::widgets::Cells;
+    let (drive, kept) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::create_dir(drive.path().join("Tasks")).unwrap();
+    for page in ["Daily reports.html", "Tasks/To do.html"] {
+        std::fs::write(drive.path().join(page), "<p>x</p>").unwrap();
+    }
+    let workspace = crate::workspace::Workspace::open(drive.path(), kept.path()).unwrap();
+    let mut window = Columns::open(workspace).unwrap();
+    for page in ["Daily reports.html", "Tasks/To do.html"] {
+        let id = window.workspace().id_at(&drive.path().join(page)).unwrap();
+        assert!(window.pin_widget(&id, None));
+    }
+    let mut pinned = window.look().widgets;
+    pinned.pages[1].cells = Cells::new(30, 20, 12, 8);
+
+    let mut computer = fixture(&[]);
+    *computer.desk.window.borrow_mut() = Some(window);
+    computer.paired(1);
+    let told = computer.ask(1, r#"{"type":"folders","folders":[]}"#);
+    let mut look = told
+        .iter()
+        .find_map(|out| match out {
+            Out::Tell(_, tell @ Tell::DriveLook { .. }) => serde_json::to_value(tell).ok(),
+            _ => None,
+        })
+        .expect("how its Home is");
+    let home = |desk: &FakeDesk| {
+        let mut now = desk.drive_look().unwrap().widgets;
+        now.pages.iter_mut().for_each(|page| page.id.clear());
+        now
+    };
+    pinned.pages.iter_mut().for_each(|page| page.id.clear());
+
+    // One widget is moved there, which says how all of Home is from then on.
+    look["token"] = "moved".into();
+    look["widgets"]["pages"][1]["cells"] =
+        serde_json::json!({"x": 30, "y": 20, "width": 12, "height": 8, "page": 0});
+    computer.ask(1, &look.to_string());
+    assert_eq!(home(&computer.desk), pinned);
+
+    // What can't be read as a path changes nothing, rather than take that widget off.
+    look["token"] = "unread".into();
+    look["widgets"]["pages"][0]["path"] = "Daily reports.html".into();
+    computer.ask(1, &look.to_string());
+    assert_eq!(home(&computer.desk), pinned);
 }
