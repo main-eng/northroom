@@ -65,12 +65,6 @@ pub fn on_glass(frame: Bounds<Pixels>, laid: &NrWindowLayout) -> Bounds<Pixels> 
     kit::scene::inset_in(whole(laid), frame)
 }
 
-/// Home's `room` as its widgets fill it, as far from what is around it as one pane is from
-/// another (`kit::scene::stood_in`).
-pub fn home_room(room: Bounds<Pixels>, laid: &NrWindowLayout) -> Bounds<Pixels> {
-    kit::scene::stood_in(whole(laid), room)
-}
-
 fn whole(laid: &NrWindowLayout) -> gpui::Size<Pixels> {
     let content = &laid.content;
     size(

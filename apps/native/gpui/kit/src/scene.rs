@@ -453,18 +453,32 @@ pub fn inset_in(whole: gpui::Size<Pixels>, area: Bounds<Pixels>) -> Bounds<Pixel
     }
 }
 
-/// `area` as what fills it with panes of its own is given it: drawn in as a pane over a scene,
-/// and without one by as much as is between panes. What is under its foot has a place of its own,
-/// so the foot has the whole of what is between panes.
-pub fn stood_in(whole: gpui::Size<Pixels>, area: Bounds<Pixels>) -> Bounds<Pixels> {
-    let gap = glass().spacing as f32;
-    let mut stands = crate::core::inset(area, gap, gap);
+/// `area`, which is under the title bar, out to the panes it stands between: all that is free there
+/// for what has a space of its own round it, whatever the theme has between its panes.
+pub fn free_in(area: Bounds<Pixels>) -> Bounds<Pixels> {
     if live() {
-        let foot = stands.bottom();
-        stands = drawn_in(area, whole, gap);
-        stands.size.height = foot - stands.top();
+        out_to_panes(area, glass().spacing as f32)
+    } else {
+        area
     }
-    stands
+}
+
+/// `area` out to the title bar over it and to the pane at its left, unless that is the window's
+/// edge, when `gap` is between panes.
+fn out_to_panes(area: Bounds<Pixels>, gap: f32) -> Bounds<Pixels> {
+    let beside = if area.left() < px(1.0) {
+        0.0
+    } else {
+        gap / 2.0
+    };
+    let bar = strip(
+        Bounds::from_corners(gpui::point(area.left(), px(0.0)), area.top_right()),
+        gap,
+    );
+    Bounds::from_corners(
+        gpui::point(area.left() - px(beside), bar.bottom()),
+        area.bottom_right(),
+    )
 }
 
 /// `area` drawn in from its neighbours by half of the `gap` between two panes, and from the edges
@@ -732,6 +746,20 @@ mod tests {
             ] {
                 assert_eq!(edge, px(gap * TO_EDGE));
             }
+        }
+    }
+
+    #[test]
+    fn what_is_free_between_panes_ends_where_they_do() {
+        for gap in [0.0, 8.0, 24.0] {
+            let bar = strip(area(0.0, 0.0, 1000.0, 42.0), gap);
+            let side = drawn_in(area(0.0, 42.0, 240.0, 700.0), WHOLE, gap);
+            let beside = area(240.0, 42.0, 1000.0, 600.0);
+            let free = out_to_panes(beside, gap);
+            assert_eq!((free.left(), free.top()), (side.right(), bar.bottom()));
+            assert_eq!(free.bottom_right(), beside.bottom_right());
+            let alone = out_to_panes(area(0.0, 42.0, 1000.0, 600.0), gap);
+            assert_eq!(alone.left(), px(0.0), "the sidebar is put away");
         }
     }
 

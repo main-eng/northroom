@@ -26,8 +26,9 @@ pub const DOWN: u16 = 32;
 pub const LEAST: (u16, u16) = (6, 5);
 /// What a new pin takes where there is room: a third of Home by a half.
 const NEW: (u16, u16) = (16, 16);
-/// The points between two widgets, as the person has it, and never more than the most: at first
-/// what is between the window's panes in a theme that says nothing of it (`skin::glass`).
+/// The points between two widgets and round all of them, as the person has it, and never more than
+/// the most: at first what is between the window's panes in a theme that says nothing of it
+/// (`skin::glass`).
 pub const SPACE: u16 = 8;
 pub const MOST_SPACE: u16 = 48;
 /// What one press on the spacing's buttons changes it by.
@@ -121,8 +122,9 @@ pub fn close_up(places: &[Cells], page: u16) -> (Vec<Cells>, u16) {
     (closed.collect(), before(page))
 }
 
-/// The grid as it is laid in a window: the room its widgets fill to the edge, and the points the
-/// person wants between two of them.
+/// The grid as it is laid in a window: the room there is, from one thing beside Home to the other,
+/// and the points the person wants between two widgets, which are between them and the room's edge
+/// too.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Grid {
     pub room: Rect,
@@ -154,13 +156,18 @@ impl Grid {
     }
 
     /// The grid's top left corner and a cell's points across and down. Half the space is on each
-    /// side of a widget, and at the room's edge that half is outside it.
+    /// side of a widget, and the other half is between the grid and the room's edge.
     fn laid(self) -> (f64, f64, f64, f64) {
         let space = f64::from(self.space());
-        let across = (self.room.width.max(0.0) + space) / f64::from(ACROSS);
-        let down = (self.room.height.max(0.0) + space) / f64::from(DOWN);
+        let across = (self.room.width - space).max(0.0) / f64::from(ACROSS);
+        let down = (self.room.height - space).max(0.0) / f64::from(DOWN);
         let half = space / 2.0;
-        (self.room.x - half, self.room.y - half, across, down)
+        (self.room.x + half, self.room.y + half, across, down)
+    }
+
+    /// How far it is from one page to the next, whose widgets are as far apart as two on one page.
+    pub fn stride(self) -> f64 {
+        (self.room.width - f64::from(self.space())).max(1.0)
     }
 
     /// Where a widget with `cells` is, in whole points.
@@ -416,13 +423,19 @@ mod tests {
     const HALVES: [Cells; 2] = [Cells::new(0, 0, 24, 32), Cells::new(24, 0, 24, 32)];
 
     #[test]
-    fn the_grid_fills_home_with_the_space_the_person_chose() {
+    fn the_space_the_person_chose_is_between_widgets_round_them_and_between_pages() {
         for space in [0, 4, SPACE, MOST_SPACE] {
             let grid = Grid { room: ROOM, space };
-            let whole = grid.tile(Cells::new(0, 0, ACROSS, DOWN));
-            assert_eq!(whole, ROOM);
             let [left, right] = HALVES.map(|cells| grid.tile(cells));
-            assert_eq!(right.x - left.max_x(), f64::from(space));
+            let round = [
+                right.x - left.max_x(),
+                left.x - ROOM.x,
+                left.y - ROOM.y,
+                ROOM.max_x() - right.max_x(),
+                ROOM.max_y() - left.max_y(),
+                left.x + grid.stride() - right.max_x(),
+            ];
+            assert_eq!(round, [f64::from(space); 6]);
         }
     }
 
@@ -608,10 +621,11 @@ mod tests {
     #[test]
     fn four_that_no_one_arranged_fill_home() {
         let tiles: Vec<Rect> = evenly(4).into_iter().map(|at| GRID.tile(at)).collect();
-        assert_eq!((tiles[0].x, tiles[0].y), (ROOM.x, ROOM.y));
+        let space = f64::from(SPACE);
+        assert_eq!((tiles[0].x, tiles[0].y), (ROOM.x + space, ROOM.y + space));
         assert_eq!(
             (tiles[3].max_x(), tiles[3].max_y()),
-            (ROOM.max_x(), ROOM.max_y())
+            (ROOM.max_x() - space, ROOM.max_y() - space)
         );
         assert_eq!(tiles[2].y - tiles[0].max_y(), f64::from(SPACE));
     }

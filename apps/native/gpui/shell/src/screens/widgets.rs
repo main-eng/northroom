@@ -491,11 +491,6 @@ impl Widgets {
         self.turn(page, window, cx);
     }
 
-    /// How far from one page to the next is.
-    fn stride(&self) -> f64 {
-        (self.grid.room.width + f64::from(self.grid.space())).max(1.0)
-    }
-
     /// How far to the right of its place the pin at `at` is drawn.
     fn aside(&self, at: usize) -> f64 {
         if self.in_hand(at) {
@@ -503,7 +498,7 @@ impl Widgets {
         }
         let held = self.held.as_ref().map(|held| held.places[at]);
         let cells = held.unwrap_or(self.pins[at].file.cells);
-        (f64::from(cells.page) - self.stands) * self.stride()
+        (f64::from(cells.page) - self.stands) * self.grid.stride()
     }
 
     /// Whether the pin at `at` is where the hand that drags it is.
@@ -722,7 +717,7 @@ impl Widgets {
         let share = if past { PAST_END } else { 1.0 };
         // One swipe turns one page.
         let from = f64::from(self.page);
-        let to = self.stands - across * share / self.stride();
+        let to = self.stands - across * share / self.grid.stride();
         self.stands = to.clamp(from - 1.0, from + 1.0);
         cx.notify();
         true
@@ -801,7 +796,7 @@ impl Widgets {
         let page = f64::from(self.page);
         let left = page - self.stands;
         // Less than half a point from its place it is there.
-        let there = left.abs() * self.stride() < 0.5;
+        let there = left.abs() * self.grid.stride() < 0.5;
         self.stands = if there {
             page
         } else {

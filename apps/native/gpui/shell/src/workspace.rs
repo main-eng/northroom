@@ -724,7 +724,7 @@ impl Workspace {
                 let grows = self.begin.read(cx).grows(rect(&laid.opened), cx);
                 room.size.height -= gpui::px(grows as f32);
             }
-            self.widgets.place(screens::home_room(room, laid), laid, cx);
+            self.widgets.place(kit::scene::free_in(room), laid, cx);
         } else {
             let widgets = self.widgets.read(cx);
             if widgets.has_keys(window, cx) || widgets.waits_for_escape(window) {

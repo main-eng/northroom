@@ -68,13 +68,17 @@
   that had room stays. An outline shows where the one in the hand will land. Empty places stay
   empty.
 - The space between them is one number for all, 0 to 48 points by fours, 8 at first: what is between
-  the window's own panes, and Home's edge is that far from the sidebar and the header whatever the
-  number is (amended 2026-12-22; it was 16, and the owner: "reduce the padding for the widgets so it
-  matches the sidebar and everything else"). In a small window the most is less, so the least widget
-  can still be picked up. Its buttons are on a bar where the message box is, only while the widgets
-  are edited, with the tick that ends it: at Home's top right the tick would now cover a widget.
-  What was being written in the box is there again after. The sizes and Move Earlier and Move Later
-  are gone from the widget's menu. Pins kept in the old sizes share Home evenly, once.
+  the window's own panes in a theme that says nothing of it (amended 2026-12-22; it was 16, and the
+  owner: "reduce the padding for the widgets so it matches the sidebar and everything else"). It is
+  round all of them too, to the sidebar, the title bar, the window's edge and the message box
+  (amended 2027-01-01, `Grid::laid`, kit `scene::free_in`). The edge had what the theme has between
+  its panes, so with that at 0 the widgets stood apart from each other and touched everything else.
+  The owner: "there is padding inbetween the widgets but for some reason not on the outside. It
+  should be the same thing". In a small window the most is less, so the least widget can still be
+  picked up. Its buttons are on a bar where the message box is, only while the widgets are edited,
+  with the tick that ends it: at Home's top right the tick would now cover a widget. What was being
+  written in the box is there again after. The sizes and Move Earlier and Move Later are gone from
+  the widget's menu. Pins kept in the old sizes share Home evenly, once.
 - While the message box has more than one line the grid is that much shorter, and all of it stays in
   sight. The box stood over the widgets at first, and on a skin its glass is under them, so its
   words ran through theirs.

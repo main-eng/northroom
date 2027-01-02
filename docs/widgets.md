@@ -49,7 +49,7 @@ Widgets**. The widgets shake while you can move them.
 | Move one          | Drag it. The others make way as you go.                                                       |
 | Move it to a page | Hold it at Home's left or right edge until that page comes. **←** and **→** turn pages too.   |
 | Change its size   | Drag its bottom right corner, to any shape. The others give it room.                          |
-| Space them        | Press **−** or **+** at the bottom, from 0 to 48 points between them, less in a small window. |
+| Space them        | Use **−** or **+** at the bottom: 0–48 points between and round them, less in a small window. |
 | Take one off      | Press the **−** at its top left. Its file stays.                                              |
 | Finish            | Press the **✓** at the bottom, press Escape, or click beside them.                            |
 | Undo a change     | On Home, press **⌘Z** (Ctrl+Z on a PC). One you took off comes back where it was.             |
