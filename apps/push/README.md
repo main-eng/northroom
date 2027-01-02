@@ -1,8 +1,8 @@
 # Northroom push relay
 
-A Cloudflare Worker at `push.northroom.com` that passes a notification from a person's computer
-to Apple's push service (APNs) for the Northroom iPhone app. The computer has no Apple key; this
-Worker holds it.
+A Cloudflare Worker at `push.northroom.com` that passes a notification from a person's computer to
+Apple's push service (APNs) for the Northroom iPhone app. The computer has no Apple key; this Worker
+holds it.
 
 The Worker sees only a device token and a sealed blob. It can't read the blob: it wraps it in a
 fixed payload, and the phone opens it in a notification service extension. It logs neither.
@@ -67,7 +67,10 @@ For an `alarm` the phone then rings by itself, once it has opened the sealed par
 
 ## Secrets
 
-The secrets are set by hand, once. They are not in `wrangler.jsonc`. Apple gives a key that is for one app either for its real service or for its test one (the one an app run from Xcode uses), so there is a pair for each: `APNS_KEY` and `APNS_KEY_ID` for the real service, `APNS_SANDBOX_KEY` and `APNS_SANDBOX_KEY_ID` for the test one. A push for a service with no pair is answered `503`.
+The secrets are set by hand, once. They are not in `wrangler.jsonc`. Apple gives a key that is for
+one app either for its real service or for its test one (the one an app run from Xcode uses), so
+there is a pair for each: `APNS_KEY` and `APNS_KEY_ID` for the real service, `APNS_SANDBOX_KEY` and
+`APNS_SANDBOX_KEY_ID` for the test one. A push for a service with no pair is answered `503`.
 
 ```bash
 bunx wrangler secret put APNS_KEY_ID   # the 10-character Key ID of the APNs key

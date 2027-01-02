@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 const GIT_FILE_LIST_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 const FILES_PER_PROCESS = 400;
+/** The longest line of a document that an agent's search shows; it leaves out a longer one. */
+const DOCUMENT_LINE_MAX_BYTES = 500;
 
 const sourceExtensions = new Set([
   ".astro",
@@ -88,7 +90,28 @@ function runInBatches(files: readonly string[], runBatch: (batch: string[]) => v
   }
 }
 
-const files = listCandidateFiles().filter(
+/** The lines of documents that a search would leave out, as `file:line`. */
+function listLongLines(documents: readonly string[]): string[] {
+  return documents.flatMap((file) =>
+    readFileSync(file, "utf8")
+      .split("\n")
+      .flatMap((line, index) =>
+        Buffer.byteLength(line) > DOCUMENT_LINE_MAX_BYTES ? [`${file}:${index + 1}`] : [],
+      ),
+  );
+}
+
+const candidates = listCandidateFiles();
+const longLines = listLongLines(candidates.filter((file) => file.endsWith(".md")));
+if (longLines.length > 0) {
+  console.error(
+    `Lines over ${DOCUMENT_LINE_MAX_BYTES} bytes, which an agent's search leaves out. Put ` +
+      `sentences in a list, not in a table:\n${longLines.join("\n")}`,
+  );
+  process.exit(1);
+}
+
+const files = candidates.filter(
   (file) =>
     sourceExtensions.has(file.slice(file.lastIndexOf("."))) &&
     !unownedSourceTrees.some((tree) => file.startsWith(tree)) &&

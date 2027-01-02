@@ -134,7 +134,7 @@ permissions. A test that fails early on one platform hides its later asserts the
   {
     key: 'decisions',
     label: 'Against DECISIONS.md',
-    brief: `The project's own rules: DECISIONS.md (every ADR and the Design rules), CONTEXT.md, and
+    brief: `The project's own rules: every ADR in docs/decisions, the Design rules in DECISIONS.md, CONTEXT.md, and
 .claude/skills/code-standards/SKILL.md. Look for: a replaced part not deleted in the same change; a
 reader kept for an old format; a magic value; a boolean flag parameter; a catch-all arm on a domain
 enum; module-level state; a clock that is not injected; an error swallowed; a dependency without its

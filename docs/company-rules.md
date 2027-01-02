@@ -18,9 +18,9 @@ can write to. The person who works there can't change it or get round it in Nort
 | macOS   | `/Library/Application Support/Northroom/rules.json` |
 | Linux   | `/etc/northroom/rules.json`                         |
 
-The folder is not there until you make it. Any tool that can put a file on a computer will do.
-On macOS and Linux, make the folder and the file as root, readable by everyone and writable by
-nobody else.
+The folder is not there until you make it. Any tool that can put a file on a computer will do. On
+macOS and Linux, make the folder and the file as root, readable by everyone and writable by nobody
+else.
 
 Northroom hears of the file while it runs. Links that are open end within a second or so, and
 nothing has to be restarted. Take the file away, or say `true`, and the devices paired before come
@@ -55,6 +55,7 @@ nothing off. A file that can't be read, or is not JSON, or says something other 
   delete the file.
 - **It covers Northroom alone.** It stops no other remote control, no file sharing and nothing an AI
   agent does by itself. Agents such as Claude Code have settings of their own for companies. It does
-  not turn SSH off either: whoever may sign in to the computer that way can still run programs there.
+  not turn SSH off either: whoever may sign in to the computer that way can still run programs
+  there.
 - **It takes nothing back.** Files opened from another computer before stay on this one.
 - **The other device is not told why.** It sees a computer that is out of reach.

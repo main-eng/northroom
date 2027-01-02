@@ -1467,7 +1467,7 @@ mod tests {
     /// again. On the alternate screen, where full-screen programs and Claude Code's fullscreen
     /// renderer draw, the copies it replaced are gone. On the main screen a full clear keeps
     /// what it cleared in the scrollback, as a shell's `clear` should, so a program that
-    /// redrew there this way would leave a copy for each resize (DECISIONS, Open).
+    /// redrew there this way would leave a copy for each resize (`docs/decisions/open.md`).
     #[test]
     fn a_screen_drawn_again_on_every_resize_leaves_no_copies_on_the_alternate_screen() {
         assert_eq!(redrawn_on_every_resize("\x1b[?1049h"), (1, 0));

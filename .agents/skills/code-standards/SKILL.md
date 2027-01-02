@@ -1,6 +1,6 @@
 ---
 name: code-standards
-description: Northroom's coding standards for its Rust (core, GPUI shell, crates) and its small TypeScript build scripts. Names that say what a function does, one name per concept, no magic values, parse at the boundary and trust the types, one owner per default, exhaustive matches, no boolean flag parameters, tests through seams, named errors, no hidden global state, an injected clock, live views that follow events instead of polling. Use it whenever writing, editing, refactoring or reviewing code in this repo, even if standards aren't mentioned.
+description: Northroom's coding standards for its Rust (core, GPUI shell, crates) and its small TypeScript build scripts: names, magic values, parsing at the boundary, one owner per default, exhaustive matches, no boolean flag parameters, tests through seams, named errors, no hidden state, small functions, live views that follow events. Use it whenever writing, editing, refactoring or reviewing code in this repo, even if standards aren't mentioned.
 ---
 
 # Northroom code standards

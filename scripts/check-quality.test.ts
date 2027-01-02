@@ -13,8 +13,12 @@ interface ToolCall {
   readonly args: readonly string[];
 }
 
-/** Runs the real gate with fake `git` and `prettier`, and returns what each was asked. */
-function runQualityGate(changedFiles: readonly string[], flags: readonly string[]): ToolCall[] {
+/** Runs the real gate with fake `git` and `prettier`: how it ended, and what each was asked. */
+function runGate(
+  changedFiles: readonly string[],
+  flags: readonly string[],
+  content = "",
+): { status: number | null; stderr: string; calls: ToolCall[] } {
   const directory = mkdtempSync(join(tmpdir(), "northroom-quality-"));
   try {
     const binaries = join(directory, "bin");
@@ -35,24 +39,30 @@ function runQualityGate(changedFiles: readonly string[], flags: readonly string[
     }
     for (const file of changedFiles) {
       mkdirSync(join(directory, file, ".."), { recursive: true });
-      writeFileSync(join(directory, file), "");
+      writeFileSync(join(directory, file), content);
     }
     const result = spawnSync("bun", [QUALITY_SCRIPT, ...flags], {
       cwd: directory,
       env: { ...process.env, PATH: `${binaries}:${process.env.PATH}`, GITHUB_BASE_REF: "" },
       encoding: "utf8",
     });
-    assert.equal(result.status, 0, result.stderr);
-    return readFileSync(record, "utf8")
+    const calls = readFileSync(record, "utf8")
       .split("\n")
       .filter(Boolean)
       .map((line) => {
         const [command, ...args] = line.split("\t");
         return { command: command!, args };
       });
+    return { status: result.status, stderr: result.stderr, calls };
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+}
+
+function runQualityGate(changedFiles: readonly string[], flags: readonly string[]): ToolCall[] {
+  const { status, stderr, calls } = runGate(changedFiles, flags);
+  assert.equal(status, 0, stderr);
+  return calls;
 }
 
 test("the gate checks the format of source files it owns", () => {
@@ -67,6 +77,14 @@ test("--write formats in place", () => {
   assert.deepEqual(runQualityGate(["a.ts"], ["--all", "--write"]), [
     { command: "prettier", args: ["--write", "a.ts"] },
   ]);
+});
+
+test("a document's line that a search would leave out is refused", () => {
+  const line = `| a | ${"word ".repeat(100)}|\n`;
+  const refused = runGate(["docs/page.md", ".agents/skills/rule.md", "a.ts"], ["--all"], line);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /docs\/page\.md:1\n\.agents\/skills\/rule\.md:1/u);
+  assert.doesNotMatch(refused.stderr, /a\.ts/u);
 });
 
 test("upstream vendor files are left alone", () => {

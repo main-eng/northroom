@@ -8,8 +8,8 @@ What you choose in **Settings** is kept in one JSON file, which your AI can edit
 Ask the AI in Northroom for what you want changed, such as "make search Ctrl+P".
 
 A change applies as soon as the file is saved. Any key can be left out, and Northroom's own then
-applies. What Northroom does not know is kept as it is. A file that is not valid JSON changes nothing:
-the settings in use stay, and Northroom says which line is wrong.
+applies. What Northroom does not know is kept as it is. A file that is not valid JSON changes
+nothing: the settings in use stay, and Northroom says which line is wrong.
 
 ```json
 {
@@ -61,8 +61,9 @@ The commands:
 - `theme` is `light`, `dark` or `system`. With `system`, `"followDay": true` goes by the sun.
 - `skin` is the theme's id, such as `ronin`.
 - `changes` holds your changes to a theme by its id, for `light` and `dark`: `accent`, `cta`,
-  `background`, `foreground`, `needsYou`, `finished`, `working` and `idle` as `#RRGGBB`, and `contrast`
-  from 0 to 100. For both, `picture` is how much of the theme's picture shows, from 0 to 100.
+  `background`, `foreground`, `needsYou`, `finished`, `working` and `idle` as `#RRGGBB`, and
+  `contrast` from 0 to 100. For both, `picture` is how much of the theme's picture shows, from 0
+  to 100.
 - `rotate` is `collection` or `all`, for a new theme each day.
 - `"playGif": false` stills the themes that move.
 - `textSize` is 80, 90, 100, 110, 125, 150, 175 or 200 per cent.
