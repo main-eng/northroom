@@ -1093,7 +1093,8 @@ impl<'a, S: Sink> Interpreter<'a, S> {
     // --- Pictures and forms ----------------------------------------------------------------
 
     /// Whether a picture can be left to the system: a JPEG drawn upright, opaque, unmasked and
-    /// clipped at most to a rectangle. A JPEG 2000 never is, as only some systems decode it.
+    /// clipped at most to a rectangle. A JPEG 2000 never is, as only some systems decode it, nor
+    /// a JPEG in ink, which they all turn round.
     fn placement(&self, stream: &Stream) -> Placement {
         let matrix = self.state.ctm;
         let codec = super::filter::codec(stream, Some(self.document));
@@ -1112,7 +1113,9 @@ impl<'a, S: Sink> Interpreter<'a, S> {
             && !self.state.masked
             && self.grouped == 0;
         match codec {
-            Some("jpeg") if plain => system_placement(matrix, self.state.clip_area),
+            Some("jpeg") if plain && !super::image::in_ink(self.document, stream) => {
+                system_placement(matrix, self.state.clip_area)
+            }
             _ => Placement::Drawn,
         }
     }

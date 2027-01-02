@@ -7,6 +7,7 @@
 use super::blend::Blend;
 use super::stroke::Pen;
 use crate::deck::Command;
+use std::borrow::Cow;
 
 /// How far a flattened curve may stray from the true curve, in pixels.
 const TOLERANCE: f64 = 0.2;
@@ -286,6 +287,90 @@ fn bounds(polygons: &Polygons, width: usize, height: usize) -> Option<(i64, i64,
         .then(|| (left, top, (right - left) as usize, (bottom - top) as usize))
 }
 
+/// A picture's straight-alpha RGBA pixels as they are sampled: its own, or, where it is drawn
+/// smaller than it is, the average of each block of them, so a thin line isn't stepped over.
+struct Samples<'a> {
+    pixels: Cow<'a, [u8]>,
+    columns: usize,
+    rows: usize,
+    /// The picture's size in blocks, the last of which may be a part of one.
+    width: f64,
+    height: f64,
+}
+
+impl<'a> Samples<'a> {
+    /// Of a picture of `size` drawn by `matrix`.
+    fn of(pixels: &'a [u8], size: (usize, usize), matrix: [f64; 6]) -> Self {
+        let block = |pixels: usize, drawn: f64| {
+            let whole = (pixels as f64 / drawn).floor();
+            whole.min(pixels as f64).max(1.0) as usize
+        };
+        let across = block(size.0, matrix[0].hypot(matrix[1]));
+        let down = block(size.1, matrix[2].hypot(matrix[3]));
+        let pixels = if (across, down) == (1, 1) {
+            Cow::Borrowed(pixels)
+        } else {
+            Cow::Owned(averaged(pixels, size.0, across, down))
+        };
+        Self {
+            pixels,
+            columns: size.0.div_ceil(across),
+            rows: size.1.div_ceil(down),
+            width: size.0 as f64 / across as f64,
+            height: size.1 as f64 / down as f64,
+        }
+    }
+
+    /// The colour `u` across and `v` up the picture, each from 0 to 1, blended from the four
+    /// samples around it.
+    fn at(&self, u: f64, v: f64) -> Rgba {
+        let x = (u * self.width - 0.5).clamp(0.0, self.columns as f64 - 1.0);
+        let y = ((1.0 - v) * self.height - 0.5).clamp(0.0, self.rows as f64 - 1.0);
+        let (x0, y0) = (x.floor() as usize, y.floor() as usize);
+        let (x1, y1) = ((x0 + 1).min(self.columns - 1), (y0 + 1).min(self.rows - 1));
+        let (fx, fy) = ((x - x0 as f64) as f32, (y - y0 as f64) as f32);
+        let sample = |x: usize, y: usize, channel: usize| {
+            f32::from(self.pixels[(y * self.columns + x) * 4 + channel]) / 255.0
+        };
+        std::array::from_fn(|channel| {
+            let top = sample(x0, y0, channel) * (1.0 - fx) + sample(x1, y0, channel) * fx;
+            let bottom = sample(x0, y1, channel) * (1.0 - fx) + sample(x1, y1, channel) * fx;
+            top * (1.0 - fy) + bottom * fy
+        })
+    }
+}
+
+/// RGBA pixels, `width` a row, with each block of `across` by `down` averaged into one. A
+/// pixel's colour counts by its alpha, so a clear one's never shows.
+fn averaged(pixels: &[u8], width: usize, across: usize, down: usize) -> Vec<u8> {
+    let mut blocks = Vec::new();
+    for rows in pixels.chunks(width * 4 * down) {
+        let mut sums = vec![[0u64; 5]; width.div_ceil(across)];
+        for row in rows.chunks(width * 4) {
+            for (sum, block) in sums.iter_mut().zip(row.chunks(across * 4)) {
+                add_block(sum, block);
+            }
+        }
+        blocks.extend(sums.iter().flat_map(|[red, green, blue, alpha, count]| {
+            let colour = [red, green, blue].map(|channel| (channel / (*alpha).max(1)) as u8);
+            [colour[0], colour[1], colour[2], (alpha / count) as u8]
+        }));
+    }
+    blocks
+}
+
+/// Adds pixels to a block's sum: each colour times its alpha, the alphas, and how many.
+fn add_block(sum: &mut [u64; 5], pixels: &[u8]) {
+    for [red, green, blue, alpha] in pixels.as_chunks::<4>().0 {
+        let alpha = u64::from(*alpha);
+        for (total, channel) in sum.iter_mut().zip([red, green, blue]) {
+            *total += u64::from(*channel) * alpha;
+        }
+        sum[3] += alpha;
+        sum[4] += 1;
+    }
+}
+
 impl Canvas {
     pub fn new(width: usize, height: usize) -> Self {
         Self {
@@ -468,7 +553,7 @@ impl Canvas {
         mask
     }
 
-    /// Draws straight-alpha RGBA pixels `width` × `height`, the unit square mapped to pixels by
+    /// Draws straight-alpha RGBA pixels `size` wide and high, the unit square mapped to pixels by
     /// `matrix` (the image's top row at y = 1), sampled smoothly.
     pub fn image(
         &mut self,
@@ -478,7 +563,6 @@ impl Canvas {
         alpha: f32,
         clip: Option<&Mask>,
     ) {
-        let (width, height) = size;
         let Some(inverse) = super::render::invert(matrix) else {
             return;
         };
@@ -489,21 +573,7 @@ impl Canvas {
         else {
             return;
         };
-        let sample = |u: f64, v: f64| -> Rgba {
-            let x = (u * width as f64 - 0.5).clamp(0.0, width as f64 - 1.0);
-            let y = ((1.0 - v) * height as f64 - 0.5).clamp(0.0, height as f64 - 1.0);
-            let (x0, y0) = (x.floor() as usize, y.floor() as usize);
-            let (x1, y1) = ((x0 + 1).min(width - 1), (y0 + 1).min(height - 1));
-            let (fx, fy) = ((x - x0 as f64) as f32, (y - y0 as f64) as f32);
-            let at = |px: usize, py: usize, channel: usize| {
-                f32::from(pixels[(py * width + px) * 4 + channel]) / 255.0
-            };
-            std::array::from_fn(|channel| {
-                let top_row = at(x0, y0, channel) * (1.0 - fx) + at(x1, y0, channel) * fx;
-                let bottom_row = at(x0, y1, channel) * (1.0 - fx) + at(x1, y1, channel) * fx;
-                top_row * (1.0 - fy) + bottom_row * fy
-            })
-        };
+        let samples = Samples::of(pixels, size, matrix);
         for row in top as usize..top as usize + box_height {
             for column in left as usize..left as usize + box_width {
                 let (u, v) = super::render::apply(inverse, (column as f64 + 0.5, row as f64 + 0.5));
@@ -512,8 +582,7 @@ impl Canvas {
                 }
                 let index = row * self.width + column;
                 let clipped = clip.map_or(1.0, |mask| f32::from(mask[index]) / 255.0);
-                let colour = sample(u, v);
-                self.blend(index, colour, alpha * clipped);
+                self.blend(index, samples.at(u, v), alpha * clipped);
             }
         }
     }
@@ -676,5 +745,33 @@ mod tests {
         canvas.image(&pixels, (1, 2), [4.0, 0.0, 0.0, -4.0, 0.0, 4.0], 1.0, None);
         assert_eq!(canvas.pixel(1, 0)[0], 255);
         assert_eq!(canvas.pixel(1, 3)[2], 255);
+    }
+
+    /// A page scanned at 600 dots an inch has more pixels than are drawn of it: read one in
+    /// eight, its thin lines were gone and its letters ragged.
+    #[test]
+    fn a_picture_drawn_small_keeps_its_thin_lines() {
+        // White, with a black line one pixel wide, drawn an eighth as large.
+        let pixels: Vec<u8> = (0..64 * 64)
+            .flat_map(|at| match at % 64 {
+                30 => [0, 0, 0, 255],
+                _ => [255; 4],
+            })
+            .collect();
+        let mut canvas = Canvas::new(8, 8);
+        canvas.image(
+            &pixels,
+            (64, 64),
+            [8.0, 0.0, 0.0, -8.0, 0.0, 8.0],
+            1.0,
+            None,
+        );
+        assert_eq!(canvas.pixel(3, 4), [223, 223, 223, 255]);
+        assert_eq!(canvas.pixel(5, 4), [255; 4]);
+        // A clear pixel's colour is no part of the average.
+        let edge = [255, 0, 0, 255, 0, 255, 0, 0];
+        let mut canvas = Canvas::new(1, 1);
+        canvas.image(&edge, (2, 1), [1.0, 0.0, 0.0, -1.0, 0.0, 1.0], 1.0, None);
+        assert_eq!(canvas.pixel(0, 0), [127, 0, 0, 127]);
     }
 }

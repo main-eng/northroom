@@ -113,6 +113,28 @@ impl Sfnt {
         self.face().charmap().map(character).map(GlyphId::to_u32)
     }
 
+    /// The glyph the font's Macintosh map gives a byte: the only map in the fonts a Mac and
+    /// LibreOffice write into a PDF.
+    fn glyph_by_mac_code(&self, code: u32) -> Option<u32> {
+        use skrifa::raw::tables::cmap::{CmapSubtable, PlatformId};
+        let code = u16::try_from(code).ok()?;
+        let face = self.face();
+        let cmap = face.cmap().ok()?;
+        let record = cmap.encoding_records().iter().find(|record| {
+            record.platform_id() == PlatformId::Macintosh && record.encoding_id() == 0
+        })?;
+        let glyph = match record.subtable(cmap.offset_data()).ok()? {
+            CmapSubtable::Format0(map) => u32::from(*map.glyph_id_array().get(usize::from(code))?),
+            CmapSubtable::Format4(map) => map.map_codepoint(code)?.to_u32(),
+            CmapSubtable::Format6(map) => {
+                let at = code.checked_sub(map.first_code())?;
+                u32::from(map.glyph_id_array().get(usize::from(at))?.get())
+            }
+            _ => return None,
+        };
+        (glyph != 0).then_some(glyph)
+    }
+
     fn outline(&self, glyph: u32) -> Option<Vec<Command>> {
         let face = self.face();
         let units = f64::from(face.head().ok()?.units_per_em().max(1));
@@ -614,6 +636,13 @@ impl Font {
         let symbol = || {
             sfnt.glyph_by_char(0xF000 + code)
                 .or_else(|| sfnt.glyph_by_char(code))
+                .or_else(|| sfnt.glyph_by_mac_code(code))
+        };
+        // The character's own place in the Macintosh map, for a text font that has no other.
+        let by_mac = || {
+            let character = self.chars.get(&code)?;
+            let place = (0..=255u8).find(|at| Base::MacRoman.char_of(*at) == Some(*character))?;
+            sfnt.glyph_by_mac_code(u32::from(place))
         };
         let built_in = || match &sfnt.encoding {
             Some(super::cff::Encoding::Glyphs(glyphs)) => glyphs.get(&code).copied(),
@@ -626,7 +655,11 @@ impl Font {
         let found = if self.symbolic {
             symbol().or_else(built_in).or(named).or_else(by_char)
         } else {
-            named.or_else(by_char).or_else(built_in).or_else(symbol)
+            named
+                .or_else(by_char)
+                .or_else(by_mac)
+                .or_else(built_in)
+                .or_else(symbol)
         };
         found.filter(|glyph| *glyph != 0)
     }
@@ -748,16 +781,103 @@ fn scaled(command: Command, scale: f64) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pdf::tests::{hex, pdf_of};
+    use std::collections::BTreeMap;
+
+    /// A bare CFF program with one glyph, a square called `square`.
+    const SQUARE: &[u8] = include_bytes!("../../tests/fixtures/pdf/square.cff");
+
+    fn is_the_square(outline: &[Command]) -> bool {
+        outline.contains(&Command::Move(0.1, 0.0)) && outline.contains(&Command::Line(0.4, 0.3))
+    }
+
+    /// Whether `code` draws the square in a font that embeds `program`.
+    fn draws_the_square(program: &[u8], flags: i64, encoding: &str, code: u32) -> bool {
+        let program = hex(program);
+        let document = Document::open(pdf_of(&[
+            format!("<< /Type /Font /Subtype /TrueType /FontDescriptor 2 0 R {encoding} >>"),
+            format!("<< /Type /FontDescriptor /Flags {flags} /FontFile3 3 0 R >>"),
+            format!(
+                "<< /Filter /ASCIIHexDecode /Length {} >>\nstream\n{program}\nendstream",
+                program.len()
+            ),
+        ]))
+        .expect("open");
+        let font = document.get(1);
+        Font::load(&document, font.as_dict().expect("a font"))
+            .outline(code)
+            .is_some_and(|outline| is_the_square(&outline))
+    }
+
+    /// The square as OpenType whose only character map is `map`, a Macintosh one.
+    fn with_mac_map(map: &[u8]) -> Vec<u8> {
+        let plain = wrap_cff(SQUARE).expect("wrapped");
+        let face = FontRef::new(&plain).expect("readable");
+        let mut tables: BTreeMap<[u8; 4], Vec<u8>> = face
+            .table_directory
+            .table_records()
+            .iter()
+            .map(|record| {
+                let data = face.table_data(record.tag()).expect("in the font");
+                (record.tag().to_be_bytes(), data.as_bytes().to_vec())
+            })
+            .collect();
+        // Version 0, one map: platform 1 (Macintosh), encoding 0 (Roman), 12 bytes in.
+        let mut maps = vec![0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 12];
+        maps.extend_from_slice(map);
+        tables.insert(*b"cmap", maps);
+        crate::text::woff2::open_type(&tables)
+    }
+
+    /// The three ways a Macintosh map is written, each giving `code` glyph 1.
+    fn mac_maps(code: u8) -> [Vec<u8>; 3] {
+        let mut table = vec![0, 0, 1, 6, 0, 0];
+        table.extend((0..=255).map(|at| u8::from(at == code)));
+        let [high, low] = 1u16.wrapping_sub(u16::from(code)).to_be_bytes();
+        let segments = [
+            // Its format, length and language, and how to search its two segments.
+            vec![0, 4, 0, 32, 0, 0, 0, 4, 0, 4, 0, 1, 0, 0],
+            // Where they end and start, and how far each glyph is from its code.
+            vec![0, code, 255, 255, 0, 0, 0, code, 255, 255],
+            vec![high, low, 0, 1, 0, 0, 0, 0],
+        ];
+        let run = vec![0, 6, 0, 12, 0, 0, 0, code, 0, 1, 0, 1];
+        [table, segments.concat(), run]
+    }
 
     #[test]
     fn a_bare_cff_program_draws_its_glyphs_by_name() {
-        let wrapped =
-            wrap_cff(include_bytes!("../../tests/fixtures/pdf/square.cff")).expect("wrapped");
-        let sfnt = Sfnt::new(wrapped).expect("readable");
+        let sfnt = Sfnt::new(wrap_cff(SQUARE).expect("wrapped")).expect("readable");
         let glyph = sfnt.glyph_by_name("square").expect("named");
         let outline = sfnt.outline(glyph).expect("an outline");
-        assert!(outline.contains(&Command::Move(0.1, 0.0)), "{outline:?}");
-        assert!(outline.contains(&Command::Line(0.4, 0.3)), "{outline:?}");
+        assert!(is_the_square(&outline), "{outline:?}");
+    }
+
+    /// Fonts call a digit by its word: the tax office's forms lost every number here.
+    #[test]
+    fn a_digit_draws_the_glyph_named_by_its_word() {
+        // The same program, its square under the standard name 18, `one`.
+        let mut digit = SQUARE.to_vec();
+        digit[0x3a..0x3c].copy_from_slice(&18u16.to_be_bytes());
+        for encoding in ["", "/Encoding /WinAnsiEncoding"] {
+            assert!(draws_the_square(&digit, 32, encoding, 0x31), "{encoding:?}");
+        }
+    }
+
+    /// The fonts a Mac and LibreOffice write into a PDF have the old Macintosh map alone.
+    #[test]
+    fn a_font_with_a_macintosh_map_alone_draws_its_letters() {
+        for map in mac_maps(0x21) {
+            let program = with_mac_map(&map);
+            assert!(draws_the_square(&program, SYMBOLIC, "", 0x21), "{map:?}");
+            assert!(!draws_the_square(&program, SYMBOLIC, "", 0x22), "{map:?}");
+        }
+        // A text font's code is a character first: “ is 0x93 on Windows, 0xD2 on a Mac.
+        for map in mac_maps(0xd2) {
+            let program = with_mac_map(&map);
+            let windows = "/Encoding /WinAnsiEncoding";
+            assert!(draws_the_square(&program, 32, windows, 0x93), "{map:?}");
+        }
     }
 
     #[test]

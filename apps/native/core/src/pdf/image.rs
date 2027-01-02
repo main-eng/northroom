@@ -3,7 +3,7 @@
 //! mask as its alpha.
 //!
 //! A JPEG is decoded here only when it can't be left to the system (`render::Interpreter::
-//! placement`): when it is see-through, masked, turned or clipped to a shape.
+//! placement`): when it is see-through, masked, turned, clipped to a shape or in ink.
 //!
 //! CCITT fax and JBIG2 images, common in scanned pages, come out of their filters as 1-bit
 //! samples (`filter`); JPEG 2000 is decoded here and always drawn into the page, as only some
@@ -80,7 +80,11 @@ pub fn read(
     resources: Option<&Dict>,
 ) -> Option<Picture> {
     let mut picture = match filter::codec(stream, Some(document)) {
-        Some("jpeg") => decode_jpeg(&filter::decode(stream, Some(document)).ok()?)?,
+        Some("jpeg") => {
+            let bytes = filter::decode(stream, Some(document)).ok()?;
+            decode_ink(&bytes, &decode_array(document, &stream.dict))
+                .or_else(|| decode_jpeg(&bytes))?
+        }
         Some(_) => decode_jpx(&filter::decode(stream, Some(document)).ok()?)?,
         None => read_samples(document, stream, fill, resources)?,
     };
@@ -88,8 +92,74 @@ pub fn read(
     Some(picture)
 }
 
+/// Whether a picture's colours are the four inks of print.
+pub fn in_ink(document: &Document, stream: &Stream) -> bool {
+    named_space(
+        document,
+        stream.dict.get("ColorSpace").unwrap_or(&Object::Null),
+        None,
+    )
+    .is_some_and(|space| space.components() == 4)
+}
+
+/// The pixels of a JPEG in the four inks of print, if it is one. In a PDF they say how much ink
+/// there is, the other way round only when its `decode` array says so; a JPEG on its own is
+/// always the other way round.
+fn decode_ink(bytes: &[u8], decode: &[f32]) -> Option<Picture> {
+    use zune_jpeg::zune_core::{
+        bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions,
+    };
+    let mut first = zune_jpeg::JpegDecoder::new(ZCursor::new(bytes));
+    first.decode_headers().ok()?;
+    let stored = first.input_colorspace()?;
+    if !matches!(stored, ColorSpace::CMYK | ColorSpace::YCCK) {
+        return None;
+    }
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(stored);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    let raw = decoder.decode().ok()?;
+    let info = decoder.info()?;
+    let (width, height) = (usize::from(info.width), usize::from(info.height));
+    if width * height * 4 != raw.len() || width * height > PIXELS_MAX {
+        return None;
+    }
+    let turned = decode.first() == Some(&1.0);
+    let rgba = raw
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|stored_ink| {
+            let ink = match stored {
+                ColorSpace::YCCK => ink_of_ycck(*stored_ink),
+                _ => *stored_ink,
+            };
+            let ink = ink.map(|amount| if turned { 255 - amount } else { amount });
+            let [r, g, b] = Space::Cmyk.rgb(&ink.map(|amount| f32::from(amount) / 255.0));
+            [(r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8, 255]
+        })
+        .collect();
+    Some(Picture {
+        rgba,
+        width,
+        height,
+    })
+}
+
+/// Cyan, magenta, yellow and black from a brightness, its two colour differences and black, as
+/// Adobe's programs store ink in a JPEG: the first three are what red, green and blue leave.
+fn ink_of_ycck([y, cb, cr, black]: [u8; 4]) -> [u8; 4] {
+    let (y, cb, cr) = (f32::from(y), f32::from(cb) - 128.0, f32::from(cr) - 128.0);
+    let left = |light: f32| 255 - light.round().clamp(0.0, 255.0) as u8;
+    [
+        left(y + 1.402 * cr),
+        left(y - 0.344_136 * cb - 0.714_136 * cr),
+        left(y + 1.772 * cb),
+        black,
+    ]
+}
+
 /// A JPEG's pixels.
-fn decode_jpeg(bytes: &[u8]) -> Option<Picture> {
+pub fn decode_jpeg(bytes: &[u8]) -> Option<Picture> {
     use zune_jpeg::zune_core::{
         bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions,
     };

@@ -62,6 +62,9 @@ Skins, SVGs, fonts, pictures, documents and every path an agent names are untrus
   depth, a set of what it has read, or a total; then add a file that broke it to
   `tests/fixtures/damaged` and run `NORTHROOM_DAMAGE_ROUNDS=500` on the `contained` tests (after
   1.18.0: a PDF of 251 bytes froze the app and one of 394 ended it).
+- A reader of a format other programs write, tested only on files its own tests wrote: both have the
+  same idea of the format. Draw files by the programs people use, beside another reader (up to
+  1.28.0: tax forms without digits, pages saved on a Mac without words; `pdf::beside`).
 - `clamp` with bounds from a file. It panics when they are the wrong way round or not numbers.
 - A file for the person alone, such as a log, is mode 0600 (1.6.1).
 - A folder the tree lists as a file, such as an `.app` package (1.8.0).

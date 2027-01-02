@@ -2,14 +2,13 @@
 //! system.
 //!
 //! A PDF opens as a deck of pages. Each page is planned when the file opens (`render::Planner`):
-//! its drawn marks fall into layers, and each plain JPEG or JPEG 2000 picture sits between them,
-//! decoded by the system (ADR-0004) and cut to a rectangular clip. A JPEG that is see-through,
-//! masked, turned or clipped to a shape is drawn into its layer instead. A layer is drawn by
-//! the core's own rasterizer into a picture when a view first shows it (`render_layer`), and
-//! kept in the app's caches like any deck picture.
+//! its drawn marks fall into layers, and each plain JPEG sits between them, decoded by the
+//! system (ADR-0004) and cut to a rectangular clip. Any other picture is drawn into its layer
+//! (`image`). A layer is drawn by the core's own rasterizer into a picture when a view first
+//! shows it (`render_layer`), and kept in the app's caches like any deck picture.
 //!
-//! Left out: text selection and search, links and forms' interaction, page zoom beyond the
-//! page view's, and what `render`, `image`, `font` and `raster` say they leave out.
+//! Left out: page zoom beyond the page view's, and what `render`, `image`, `font` and
+//! `raster` say they leave out.
 
 pub mod blend;
 pub mod ccitt;
@@ -31,6 +30,9 @@ pub mod render;
 pub mod shading;
 pub mod stroke;
 pub mod type1;
+
+#[cfg(test)]
+mod beside;
 
 use crate::deck::Command;
 use crate::deck::{Colour, Deck, Fit, Item, Placed, Slide, Source};
@@ -643,7 +645,7 @@ pub(crate) mod tests {
 
     /// A PDF of `objects` (numbered from 1, the first the catalog) with a correct cross-reference
     /// table.
-    fn pdf_of(objects: &[String]) -> Vec<u8> {
+    pub(crate) fn pdf_of(objects: &[String]) -> Vec<u8> {
         let mut bytes = b"%PDF-1.4\n".to_vec();
         let mut offsets = Vec::new();
         for (index, object) in objects.iter().enumerate() {
@@ -670,6 +672,15 @@ pub(crate) mod tests {
             "<< /Length {} >>\nstream\n{content}\nendstream",
             content.len()
         )
+    }
+
+    /// `bytes` as `ASCIIHexDecode` reads them, so the PDF stays text.
+    pub(crate) fn hex(bytes: &[u8]) -> String {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02X}"))
+            .collect::<String>()
+            + ">"
     }
 
     /// Two pages: a red square and a line of text, then a page turned a quarter.
@@ -735,20 +746,20 @@ pub(crate) mod tests {
         assert_eq!(pixel(&renderer.canvas, 5, 195)[3], 0);
     }
 
-    /// A 16-pixel blue JPEG as an image stream, written in hex so the PDF stays text, with
-    /// `extra` entries.
-    fn blue_jpeg(extra: &str) -> String {
-        let hex: String = include_bytes!("../../tests/fixtures/pdf/blue.jpg")
-            .iter()
-            .map(|byte| format!("{byte:02X}"))
-            .collect::<String>()
-            + ">";
+    /// A 16-pixel JPEG as an image stream in colour space `space`, with `extra` entries.
+    fn jpeg(bytes: &[u8], space: &str, extra: &str) -> String {
+        let hex = hex(bytes);
         format!(
-            "<< /Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceRGB \
+            "<< /Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /{space} \
              /BitsPerComponent 8 /Filter [/ASCIIHexDecode /DCTDecode] {extra} /Length {} >>\n\
              stream\n{hex}\nendstream",
             hex.len()
         )
+    }
+
+    fn blue_jpeg(extra: &str) -> String {
+        let bytes = include_bytes!("../../tests/fixtures/pdf/blue.jpg");
+        jpeg(bytes, "DeviceRGB", extra)
     }
 
     /// Four pages of the same JPEG: plain and cut by a rectangle, half see-through, clipped to
@@ -776,8 +787,8 @@ pub(crate) mod tests {
         ])
     }
 
-    fn drawn(page: usize) -> raster::Canvas {
-        let document = Document::open(pictures()).expect("open");
+    fn drawn(pdf: Vec<u8>, page: usize) -> raster::Canvas {
+        let document = Document::open(pdf).expect("open");
         let pages = pages_of(&document);
         let mut renderer = render::Renderer::new(200, 100, 0);
         run_page(&document, &pages[page], &mut renderer, 1.0);
@@ -819,19 +830,51 @@ pub(crate) mod tests {
             ));
         }
         // Half see-through: premultiplied blue at half alpha.
-        let half = drawn(1).pixel(50, 50);
+        let half = drawn(pictures(), 1).pixel(50, 50);
         assert!(
             (120..=136).contains(&half[3]) && half[2].abs_diff(half[3]) < 8,
             "{half:?}"
         );
         // Clipped to the triangle below the diagonal from top left to bottom right.
-        let triangle = drawn(2);
+        let triangle = drawn(pictures(), 2);
         assert!(is_blue(triangle.pixel(10, 90)));
         assert_eq!(triangle.pixel(90, 10)[3], 0);
         // The soft mask hides the left half.
-        let masked = drawn(3);
+        let masked = drawn(pictures(), 3);
         assert_eq!(masked.pixel(25, 50)[3], 0);
         assert!(is_blue(masked.pixel(75, 50)));
+    }
+
+    /// In a PDF, a JPEG in the four inks of print says how much ink there is. On its own it
+    /// says how much is missing, so a system's decoder draws a page's photo as a negative.
+    #[test]
+    fn a_jpeg_in_ink_is_drawn_here_and_turned_only_when_the_page_says_so() {
+        let page = |extra: &str| {
+            pdf_of(&[
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] \
+                 /Resources << /XObject << /Im0 5 0 R >> >> >>"
+                    .into(),
+                "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".into(),
+                stream("q 200 0 0 100 0 0 cm /Im0 Do Q"),
+                jpeg(
+                    include_bytes!("../../tests/fixtures/pdf/ink.jpg"),
+                    "DeviceCMYK",
+                    extra,
+                ),
+            ])
+        };
+        // Full magenta and yellow with half black is a dark red; turned, a dark cyan.
+        for (extra, colour) in [
+            ("", [127u8, 0, 0, 255]),
+            ("/Decode [1 0 1 0 1 0 1 0]", [0, 128, 128, 255]),
+        ] {
+            let deck = parse(page(extra), None).expect("a deck");
+            assert_eq!(deck.pictures, [Source::PdfLayer { page: 0, layer: 0 }]);
+            let drawn = drawn(page(extra), 0).pixel(100, 50);
+            let near = drawn.iter().zip(colour).all(|(a, b)| a.abs_diff(b) < 4);
+            assert!(near, "{extra}: {drawn:?}");
+        }
     }
 
     #[test]

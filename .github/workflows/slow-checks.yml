@@ -76,6 +76,12 @@ jobs:
           echo "$failed of 25 failed" | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$failed" = 0 ]
 
+      - name: Draw public PDFs beside another reader
+        # Forms, papers and reports as their programs wrote them: what hayro shows of them and our
+        # reader doesn't is a fault. It draws the same on every system, so one of them is enough.
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: cargo test --locked -j 4 -p northroom-core --lib pdf::beside -- --ignored --nocapture
+
       - name: Get the real agents ready
         # The agents as their makers publish them, each on a computer that never had one. A
         # failure can be theirs or the network's: read which agent it names.

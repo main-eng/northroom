@@ -230,9 +230,10 @@ pub fn char_of_name(name: &str) -> Option<char> {
     }
 }
 
-/// A glyph name for a character: the list's, a letter's or digit's own, else `uniXXXX`.
+/// A glyph name for a character: a letter's own, the list's (a digit is `one`, never `1`),
+/// else `uniXXXX`.
 pub fn name_of_char(character: char) -> String {
-    if character.is_ascii_alphanumeric() {
+    if character.is_ascii_alphabetic() {
         return character.to_string();
     }
     NAMES
